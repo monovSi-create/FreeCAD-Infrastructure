@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect x="4" y="4"  width="34" height="26" rx="3" fill="none" stroke="#4488FF" stroke-width="1.5"/>
+  <rect x="4" y="34" width="34" height="26" rx="3" fill="none" stroke="#44AA44" stroke-width="1.5"/>
+  <rect x="42" y="4" width="18" height="56" rx="3" fill="none" stroke="#CC3333" stroke-width="1.5"/>
+  <text x="21" y="20" text-anchor="middle" font-size="7" fill="#4488FF" font-family="Arial">PLAN</text>
+  <text x="21" y="50" text-anchor="middle" font-size="7" fill="#44AA44" font-family="Arial">PROFILE</text>
+  <text x="51" y="34" text-anchor="middle" font-size="7" fill="#CC3333" font-family="Arial" transform="rotate(-90,51,34)">SECTION</text>
+</svg>

@@ -1,0 +1,10 @@
+﻿__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.vs/
+*.user
+*.suo
+infrastructure.sln
+infrastructure.pyproj
+stubs/

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect x="4"  y="4"  width="26" height="26" rx="3" fill="none" stroke="#4488FF" stroke-width="1.5"/>
+  <rect x="34" y="4"  width="26" height="26" rx="3" fill="none" stroke="#44AA44" stroke-width="1.5"/>
+  <rect x="4"  y="34" width="26" height="26" rx="3" fill="none" stroke="#CC3333" stroke-width="1.5"/>
+  <rect x="34" y="34" width="26" height="26" rx="3" fill="none" stroke="#888"    stroke-width="1.5"/>
+  <text x="17" y="20" text-anchor="middle" font-size="6" fill="#4488FF" font-family="Arial">PLAN</text>
+  <text x="47" y="20" text-anchor="middle" font-size="6" fill="#44AA44" font-family="Arial">PROF</text>
+  <text x="17" y="50" text-anchor="middle" font-size="6" fill="#CC3333" font-family="Arial">SECT</text>
+  <text x="47" y="50" text-anchor="middle" font-size="6" fill="#888"    font-family="Arial">3D</text>
+</svg>

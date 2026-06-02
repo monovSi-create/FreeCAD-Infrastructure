@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Polyline being drawn -->
+  <polyline points="6,50 22,34 42,30" fill="none" stroke="#E87722" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Dashed continuation -->
+  <line x1="42" y1="30" x2="58" y2="18" stroke="#E87722" stroke-width="2" stroke-dasharray="4,3"/>
+  <!-- Existing points -->
+  <circle cx="6"  cy="50" r="3.5" fill="#E87722"/>
+  <circle cx="22" cy="34" r="3.5" fill="#E87722"/>
+  <circle cx="42" cy="30" r="3.5" fill="#E87722"/>
+  <!-- New point being added (cursor) -->
+  <circle cx="58" cy="18" r="4" fill="none" stroke="#FF4400" stroke-width="2"/>
+  <line x1="54" y1="18" x2="62" y2="18" stroke="#FF4400" stroke-width="1.5"/>
+  <line x1="58" y1="14" x2="58" y2="22" stroke="#FF4400" stroke-width="1.5"/>
+</svg>

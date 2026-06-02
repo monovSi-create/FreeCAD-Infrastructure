@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Structure axis: blue line -->
+  <line x1="8" y1="32" x2="56" y2="32" stroke="#1E82FF" stroke-width="4" stroke-linecap="round"/>
+  <!-- Arrow -->
+  <polygon points="56,32 46,27 46,37" fill="#1E82FF"/>
+  <!-- Structure box above -->
+  <rect x="18" y="16" width="28" height="12" rx="2" fill="none" stroke="#1E82FF" stroke-width="2"/>
+  <!-- Connector lines -->
+  <line x1="22" y1="28" x2="22" y2="32" stroke="#1E82FF" stroke-width="1.5"/>
+  <line x1="42" y1="28" x2="42" y2="32" stroke="#1E82FF" stroke-width="1.5"/>
+  <!-- Vertex dots -->
+  <circle cx="8"  cy="32" r="3" fill="#1E82FF"/>
+  <circle cx="56" cy="32" r="3" fill="#1E82FF"/>
+</svg>

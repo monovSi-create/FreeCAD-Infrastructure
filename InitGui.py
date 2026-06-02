@@ -1,0 +1,151 @@
+# -*- coding: utf-8 -*-
+# Infrastructure Workbench - InitGui.py
+
+import os
+import sys
+import FreeCAD as App
+import FreeCADGui as Gui
+
+# Safe path detection - __file__ may not be defined in all FreeCAD load contexts
+try:
+    INFRA_PATH = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    # Fallback: search sys.path for our InitGui.py
+    INFRA_PATH = None
+    for p in sys.path:
+        candidate = os.path.join(p, "InitGui.py")
+        if os.path.exists(candidate):
+            # Check it's ours by looking for InfraAlignment subfolder
+            if os.path.exists(os.path.join(p, "InfraAlignment")):
+                INFRA_PATH = p
+                break
+    if INFRA_PATH is None:
+        # Last resort: look in standard Mod directories
+        for mod_dir in [
+            os.path.join(
+                os.path.dirname(sys.executable), "..", "Mod", "infrastructure"
+            ),
+            r"C:\Program Files\FreeCAD 1.0\Mod\infrastructure",
+            r"C:\Program Files\FreeCAD\Mod\infrastructure",
+        ]:
+            if os.path.exists(os.path.join(mod_dir, "InfraAlignment")):
+                INFRA_PATH = os.path.abspath(mod_dir)
+                break
+
+if INFRA_PATH is None:
+    App.Console.PrintError(
+        "[Infrastructure] Could not determine addon path!\n"
+    )
+else:
+    App.Console.PrintLog(
+        "[Infrastructure] Path: %s\n" % INFRA_PATH
+    )
+    if INFRA_PATH not in sys.path:
+        sys.path.insert(0, INFRA_PATH)
+    Gui.addIconPath(os.path.join(INFRA_PATH, "Icons"))
+
+
+class InfrastructureWorkbench(Gui.Workbench):
+    MenuText = "Infrastructure"
+    ToolTip  = "Workbench for linear infrastructure structures"
+    Icon     = "infra_workbench.svg"
+
+    def Initialize(self):
+        from InfraAlignment.InfraAlignmentCommands import register_commands as reg_align
+        from CrossSection.CrossSectionCommands import register_commands as reg_cs
+        from Views.ViewCommands import (
+            register_commands as reg_views,
+            SINGLE_VIEW_COMMANDS,
+            MENU_SINGLE, MENU_DOUBLE, MENU_TRIPLE, MENU_ALL,
+        )
+
+        reg_align()
+        reg_cs()
+        reg_views()
+
+        self.appendToolbar("Alignment", [
+            "Infra_CreateAlignment_Interactive",
+            "Infra_CreateAlignment_FromSelection",
+        ])
+
+        self.appendToolbar("Cross Sections", [
+            "Infra_AddCrossSection",
+            "Infra_AddCrossSectionSeries",
+        ])
+
+        self.appendToolbar("Views", SINGLE_VIEW_COMMANDS)
+
+        self.appendMenu("Infrastructure", [
+            "Infra_CreateAlignment_Interactive",
+            "Infra_CreateAlignment_FromSelection",
+            "Separator",
+            "Infra_AddCrossSection",
+            "Infra_AddCrossSectionSeries",
+        ])
+
+        views_menu = ["Infrastructure", "Views"]
+        self.appendMenu(views_menu, MENU_SINGLE)
+        self.appendMenu(views_menu, ["Separator"])
+        self.appendMenu(views_menu, MENU_DOUBLE)
+        self.appendMenu(views_menu, ["Separator"])
+        self.appendMenu(views_menu, MENU_TRIPLE)
+        self.appendMenu(views_menu, ["Separator"])
+        self.appendMenu(views_menu, MENU_ALL)
+
+        App.Console.PrintLog("[Infrastructure] Workbench initialized\n")
+
+    def Activated(self):
+        from Views.ViewSyncBus import ViewSyncBus
+        ViewSyncBus.instance().attach_document_observer()
+
+        from InfraModel import InfraDocumentObserver
+        InfraDocumentObserver.attach()
+
+        App.Console.PrintLog("[Infrastructure] Activated\n")
+
+    def Deactivated(self):
+        from Views.ViewSyncBus import ViewSyncBus
+        ViewSyncBus.instance().detach_document_observer()
+
+        from InfraModel import InfraDocumentObserver
+        InfraDocumentObserver.detach()
+
+        App.Console.PrintLog("[Infrastructure] Deactivated\n")
+
+    def setupContextMenu(self, recipient, menu):
+        try:
+            selection = Gui.Selection.getSelection()
+            if not selection and recipient is not None:
+                selection = [recipient]
+
+            if not selection:
+                return
+
+            has_infra = any(
+                hasattr(obj, "Proxy") and
+                getattr(obj.Proxy, "PROXY_TYPE", "") in (
+                    "InfraAlignmentFeature",
+                    "CrossSectionFeature"
+                )
+                for obj in selection
+            )
+
+            if not has_infra:
+                return
+
+            menu.addSeparator()
+            infra_menu = menu.addMenu("Infrastructure")
+
+            from ContextMenu.InfraContextMenu import build_context_menu
+            build_context_menu(infra_menu, selection)
+
+        except Exception as e:
+            App.Console.PrintError(
+                "[Infrastructure] Context menu error: %s\n" % str(e)
+            )
+
+    def GetClassName(self):
+        return "Gui::PythonWorkbench"
+
+
+Gui.addWorkbench(InfrastructureWorkbench())
