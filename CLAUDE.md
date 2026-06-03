@@ -1,0 +1,124 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What This Is
+
+A **FreeCAD Workbench addon** (Python) for parametric linear infrastructure design — alignments (axes), cross-sections, and coordinated engineering views. There is no build step; the workbench runs directly inside FreeCAD.
+
+## CRITICAL: Encoding Rules
+- NO Cyrillic characters in string literals, docstrings, f-strings, or variable names
+- Only ASCII in all executable code
+- Cyrillic allowed ONLY in # comments
+- Reason: FreeCAD on Windows reads .py files as cp1251, UTF-8 Cyrillic bytes cause UnicodeDecodeError
+
+## Testing
+- Tests run in FreeCAD Python Console via: exec(open(r"path\to\test.py").read())
+- No pytest - FreeCAD has its own isolated Python environment
+- After code changes: restart FreeCAD to reload modules
+
+## Git workflow
+- Branch per feature: git checkout -b feature/name  
+- Commit after each working feature
+- main branch must always load without errors in FreeCAD
+
+## Development Setup
+
+**Installation:** Copy this folder to FreeCAD's `Mod/` directory:
+- Windows: `C:\Users\<username>\AppData\Roaming\FreeCAD\Mod\infrastructure`
+- Linux: `~/.FreeCAD/Mod/infrastructure`
+
+**Requirements:** FreeCAD 1.0+, Python 3.8+
+
+**IDE:** The project includes `infrastructure.sln` / `infrastructure.pyproj` for Visual Studio with Python Tools. Type stubs in `stubs/` provide FreeCAD/FreeCADGui autocomplete.
+
+**Testing:** There is no test suite. Changes are validated by running FreeCAD and exercising the feature manually.
+
+**Reloading during development** (in FreeCAD Python console):
+```python
+import importlib, InfraAlignment.InfraAlignmentFeature as m; importlib.reload(m)
+```
+Only the explicitly reloaded module is refreshed — deep imports are not re-executed. For changes to `InitGui.py` or entry-point wiring, restart FreeCAD.
+
+## Architecture
+
+### Entry Points
+
+- `Init.py` — module load, sets `INFRASTRUCTURE_PATH` and version
+- `InitGui.py` — `InfrastructureWorkbench` class: `Initialize()` registers commands/menus/toolbars; `Activated()` attaches `InfraDocumentObserver` and creates the `ViewSyncBus` singleton
+
+### Core Modules
+
+**`InfraModel/`** — singleton document registry. `InfraModel.get_or_create(doc)` is the entry point for all object lookups. Tracks alignment and section objects; all queries go through here (`get_alignments()`, `nearest_section()`, etc.). InfraModel is **not** a FreeCAD FeaturePython object — it reads from `doc.Objects` on every call (no internal cache), so it's always in sync with the document and needs no separate save.
+
+**`InfraAlignment/`** — the primary geometric object (a `FeaturePython` storing a `Part.Wire` in world coordinates). Two subtypes: `Route` (free-standing) and `Structure` (linked to a parent Route via `ParentAlignment`). Interactive point creation is handled by `AlignmentInteractiveHandler` (LMB = add point, RMB = finish).
+
+**`CrossSection/`** — a cutting plane defined by `(ParentAlignment, Station, Angle)`. Rendered as a flat rectangle in 3D. Station is distance along the alignment axis.
+
+**`CoordinateManager/`** — math-only module for transforms between world XYZ and alignment-local `(s, n, z)`:
+- `s` = station (distance along axis)
+- `n` = lateral offset (positive = right)
+- `z` = elevation
+
+```python
+from CoordinateManager.CoordinateManager import CoordinateManager
+cm = CoordinateManager(alignment_obj)   # or: get_manager(alignment_obj)
+s, n, z = cm.world_to_station(Vector(x, y, z))
+pt      = cm.station_to_world(s=150.0, n=3.5, z=10.0)
+pt      = cm.point_on_axis(s=150.0)
+```
+
+Segments are cached; call `cm.invalidate_cache()` after programmatically modifying alignment `Points`.
+
+Station labels are formatted as `"PK X+YY.YY"` (e.g. `"PK 1+050.00"`) — Eastern European highway convention, 1 PK = 100 m.
+
+**`Views/`** — four coordinated engineering views (Plan, Profile, Section, 3D) sharing state via `ViewSyncBus`. All views subscribe to the bus; when any view changes selection or station, it publishes an event and other views update.
+
+**`ContextMenu/`** — `InfraContextMenu.py` builds the right-click menu dynamically based on the selected object type (alignment, section, etc.).
+
+### ViewSyncBus Pattern
+
+`ViewSyncBus` is a process-level singleton (pub/sub). Views call `bus.publish(event)` and register with `bus.subscribe(event_type, callback, subscriber=self)`. The `source=self` parameter on publish prevents a view from reacting to its own events (echo prevention). Dead C++ subscribers are auto-removed on the next publish.
+
+Event types defined in `ViewSyncBus.py`:
+- `selection_changed` — `data["objects"]`: list of FreeCAD objects
+- `section_changed` — `data["section"]`, `data["station"]`
+- `alignment_changed` — `data["alignment"]`
+- `active_alignment` — `data["alignment"]`
+- `object_added` / `object_removed` — `data["object"]`
+- `object_moved` — `data["object"]`, `data["new_placement"]`
+- `view_reset` — no data payload
+
+Convenience helpers: `bus.set_active_alignment(obj)`, `bus.set_active_section(obj)`, `bus.notify_alignment_changed(obj)`, `bus.notify_selection(objects)`. Views must call `bus.unsubscribe_all(self)` in `closeEvent`.
+
+### Views — Qt drawing
+
+Views are `QWidget` containing a `QGraphicsView` / `QGraphicsScene`. Scene items are organized into `QGraphicsItemGroup` layers (grid, alignment, sections, objects, labels). **Qt Y-axis is flipped**: scene Y = `–world_Y` everywhere in drawing code.
+
+### Adding a New Feature Object
+
+1. Create `MyFeature/MyFeatureFeature.py` — subclass `FeaturePython`, set `PROXY_TYPE = "MyFeatureFeature"` as a class constant, define all state as `App::Property*` properties in `__init__`, implement `execute(obj)` for geometry recompute. Add `__getstate__`/`__setstate__` returning/accepting `{"type": self.PROXY_TYPE}` for FreeCAD document serialization.
+2. Create `MyFeature/MyFeatureViewProvider.py` — implement `onChanged`, `updateData`, and `getDisplayModes`.
+3. Create `MyFeature/MyFeatureCommands.py` — implement `GetResources()` and `Activated()` for each command; register with `FreeCADGui.addCommand("Infra_...", Cmd_...)`.
+4. Register the command in `InitGui.py` `Initialize()` (import + `self.appendMenu` / `self.appendToolbar`).
+5. Add a `_is_myfeature(obj)` helper in `InfraModel.py` (checks `obj.Proxy.PROXY_TYPE`) and wire it into the relevant query methods.
+
+Object type identification throughout the codebase always uses `PROXY_TYPE`:
+```python
+getattr(obj.Proxy, "PROXY_TYPE", "") == "InfraAlignmentFeature"
+```
+
+### View Hotkeys
+
+Registered in `InitGui.py`:
+- Alt+1: Plan View
+- Alt+2: Profile View
+- Alt+3: Section View
+- Alt+0: Engineering Layout (Plan + Profile + Section combined)
+
+## FreeCAD-Specific Patterns
+
+- **`FeaturePython` objects**: the data object and its `ViewProvider` are separate classes. The data object must serialize all state as `App::Property*` properties (not Python attributes) so documents save correctly. Every Proxy class needs `__getstate__` / `__setstate__`.
+- **`App.ActiveDocument.recompute()`** must be called after modifying object properties programmatically.
+- **`FreeCADGui` vs `FreeCAD`**: `FreeCAD` (App) is always available; `FreeCADGui` (Gui) is only available when running with a GUI — guard GUI-only code with `if FreeCAD.GuiUp:`.
+- **Document observer** (`InfraDocumentObserver`): hooks `slotDeletedObject` to clean up InfraModel when objects are removed. `ViewSyncBus` has its own internal `_DocumentObserver` that translates document slot callbacks into bus events.
