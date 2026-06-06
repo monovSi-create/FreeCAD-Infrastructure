@@ -70,20 +70,19 @@ class PlanView(QtWidgets.QWidget):
         self.setWindowTitle("Plan View")
         self.setMinimumSize(400, 300)
 
+        # Initialize all attributes before _build_ui / _subscribe_bus so that
+        # any bus callback that fires during subscription finds them defined.
         self._alignment = alignment
         self._active_section = None
+        self._input_mode = None   # None | "add_points"
+        self._input_target = None
+        self._edit_mode = None    # AlignmentEditMode, created lazily
 
         self._build_ui()
         self._subscribe_bus()
 
         if alignment is not None:
             self._load_alignment(alignment)
-
-        self._input_mode = None  # None | "add_points"
-        self._input_target = None
-
-        # AlignmentEditMode (created lazily on first alignment load)
-        self._edit_mode = None
 
     def start_add_points(self, obj):
         """Activate point-input mode.Called from context menu."""
