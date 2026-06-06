@@ -39,9 +39,11 @@ class InfraAlignmentViewProvider:
 
     def attach(self, vobj):
         self.Object = vobj.Object
+        # —крываем в 3D - ось видна только в PlanView
+        vobj.Visibility = False
 
     def getDisplayModes(self, vobj):
-        return ["Flat Lines", "Wireframe"]
+        return ["Flat Lines"]
 
     def getDefaultDisplayMode(self):
         return "Flat Lines"
@@ -104,6 +106,7 @@ class InfraAlignmentViewProvider:
     # -------------------------------------------------------------------------
 
     def _apply_visual(self, vobj):
+        """
         try:
             obj   = vobj.Object
             atype = obj.AlignmentType if hasattr(obj, "AlignmentType") else "Route"
@@ -117,6 +120,8 @@ class InfraAlignmentViewProvider:
             App.Console.PrintWarning(
                 "[InfraAlignment] ViewProvider._apply_visual: %s\n" % str(e)
             )
+         """
+        pass
 
     def _cmd_add_points(self):
         from InfraAlignment.InfraAlignmentCommands import AlignmentInteractiveHandler

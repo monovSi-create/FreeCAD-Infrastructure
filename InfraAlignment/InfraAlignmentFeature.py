@@ -117,8 +117,8 @@ class InfraAlignmentFeature:
         try:
             edges = []
             for i in range(len(points) - 1):
-                p1 = Vector(points[i])
-                p2 = Vector(points[i + 1])
+                p1 = Vector(points[i].x, points[i].y, 0.0)
+                p2 = Vector(points[i + 1].x, points[i+1].y, 0.0)
                 if (p2 - p1).Length > 1e-6:
                     edges.append(Part.makeLine(p1, p2))
 

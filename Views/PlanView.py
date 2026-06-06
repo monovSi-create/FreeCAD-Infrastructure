@@ -20,6 +20,7 @@
 #   Qt Y axis is flipped (down = positive) so we negate Y when drawing.
 
 import math
+from unittest.mock import NonCallableMagicMock
 import FreeCAD as App
 import FreeCADGui as Gui
 
@@ -78,6 +79,23 @@ class PlanView(QtWidgets.QWidget):
 
         if alignment is not None:
             self._load_alignment(alignment)
+
+        self._input_mode = None # None | "add_points"
+        self._input_target = None # InfraAlignment obj
+
+    def start_add_points(self, obj):
+        """Activate point-input mode.Called from context menu."""
+        self._input_mode = "add_points"
+        self._input_target = obj
+        self._view.setCursor(Qt.CrossCursor)
+        # Toolbar hint
+        self._status.setText("LeftMouseButton = add point| Right = finish")
+
+    def _stop_add_points(self):
+        self._input_mode = None
+        self._input_target = None
+        self._view.setCursor(Qt.ArrowCursor)
+        self._status.setText("")
 
     # -------------------------------------------------------------------------
     #  UI construction
@@ -586,6 +604,7 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
 
         self._panning   = False
         self._pan_start = QtCore.QPoint()
@@ -607,6 +626,11 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
             self.setCursor(Qt.ClosedHandCursor)
         elif event.button() == Qt.LeftButton:
             self._handle_click(event)
+        elif event.button() == Qt.RightButton:
+            if getattr(self.parent(), "_input_mode", None) == "add_points":
+                self.parent()._stop_add_points()
+                event.accept()
+                return
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
@@ -634,12 +658,31 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
         super().mouseMoveEvent(event)
 
     def _handle_click(self, event):
-        """Handle left click: select section or object."""
+        """Handle left click: depends on current input mode."""
+
+        # --- Режим добавления точек оси ---
+        if getattr(self.parent(), "_input_mode", None) == "add_points":
+            scene_pt = self.mapToScene(event.pos())
+            world_x  = scene_pt.x()
+            world_y  = -scene_pt.y()
+
+            from FreeCAD import Vector
+            import FreeCAD as App
+            obj = self.parent()._input_target
+            pts = list(obj.Points)
+            pts.append(Vector(world_x, world_y, 0.0))
+            obj.Points = pts
+            App.ActiveDocument.recompute()
+
+            from Views.ViewSyncBus import get_bus
+            get_bus().notify_alignment_changed(obj, source=self.parent())
+            return   # <-- выходим, клик "съеден"
+
+        # --- Обычный режим: выбор объекта/сечения ---
         scene_pt = self.mapToScene(event.pos())
         items    = self.scene().items(
             QRectF(scene_pt.x() - 3, scene_pt.y() - 3, 6, 6)
-        )
-
+            )
         for item in items:
             name = item.data(0)
             if name:
@@ -647,17 +690,36 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
                 if doc:
                     obj = doc.getObject(name)
                     if obj:
-                        # Select in FreeCAD tree
                         Gui.Selection.clearSelection()
                         Gui.Selection.addSelection(obj)
-
-                        # Notify bus
                         from Views.ViewSyncBus import get_bus, ViewEvent
                         if getattr(obj.Proxy, "PROXY_TYPE", "") == "CrossSectionFeature":
                             get_bus().set_active_section(obj, source=self)
                         else:
                             get_bus().notify_selection([obj], source=self)
                 break
+
+    # -------------------------------------------------------------------------
+    # PlanView.keyPressEvent - ESC отменяет режим
+    # -------------------------------------------------------------------------
+    
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            plan_view = self._get_plan_view()
+            if plan_view and getattr(plan_view, "_input_mode", None) == "add_points":
+                plan_view._stop_add_points()
+                event.accept()
+                return
+        super().keyPressEvent(event)
+    
+    def _get_plan_view(self):
+        from Views.PlanView import PlanView
+        w = self.parent()
+        while w is not None:
+            if isinstance(w, PlanView):
+                return w
+            w = w.parent()
+        return None
 
 
 # -------------------------------------------------------------------------

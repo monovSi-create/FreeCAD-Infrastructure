@@ -12,6 +12,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 import Part
 from FreeCAD import Vector
+from Views.ViewLayoutManager import LAYOUT_PLAN
 
 
 # -------------------------------------------------------------------------
@@ -127,14 +128,14 @@ class AlignmentInteractiveHandler:
 # -------------------------------------------------------------------------
 
 class Cmd_CreateAlignment_Interactive:
-    """Create InfraAlignment by clicking points in the 3D view."""
+    """Create InfraAlignment by clicking points in the Plan view."""
 
     def GetResources(self):
         icons_dir = _icons_dir()
         return {
             "Pixmap":   os.path.join(icons_dir, "create_alignment.svg"),
             "MenuText": "Create Alignment (Interactive)",
-            "ToolTip":  "Create InfraAlignment by clicking points in 3D view.\n"
+            "ToolTip":  "Create InfraAlignment by clicking points in Plan view.\n"
                         "LMB=add point | RMB=finish | ESC=cancel",
             "Accel":    "A, I",
         }
@@ -149,6 +150,7 @@ class Cmd_CreateAlignment_Interactive:
 
         from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
         from InfraAlignment.InfraAlignmentViewProvider import attach_view_provider
+        from Views.ViewLayoutManager import ViewLayoutManager, LAYOUT_PLAN
 
         obj = make_infra_alignment(
             name="InfraAlignment",
@@ -157,8 +159,33 @@ class Cmd_CreateAlignment_Interactive:
         attach_view_provider(obj)
         App.ActiveDocument.recompute()
 
+        # Открыть PlanView и активировать режим ввода точек
+        from Views.ViewSyncBus import get_bus
+        get_bus().set_active_alignment(obj)
+
+        mgr = ViewLayoutManager.instance()
+        mgr.open_layout(LAYOUT_PLAN)
+
+        # Получить открытый PlanView и активировать режим ввода
+        widget = mgr.get_open_layouts().get(LAYOUT_PLAN)
+        if widget is not None:
+            # PlanView либо сам виджет, либо обёрнут в _wrap
+            plan_view = _find_plan_view(widget)
+            if plan_view is not None:
+                plan_view.start_add_points(obj)
+
+
+
+        """
+        from Views.ViewLayoutManager import ViewLayoutManager
+        mgr = ViewLayoutManager()
+        panel = mgr.open_view("plan", obj)
+        if hasattr(panel, "start_add_points"):
+            panel.start_add_points(obj)
+
         handler = AlignmentInteractiveHandler(obj, auto_created=True)
         handler.start()
+        """
 
 
 # -------------------------------------------------------------------------
@@ -336,3 +363,13 @@ def _edges_to_ordered_points(edges):
             result.append(pt)
 
     return result
+
+def _find_plan_view(widget):
+    """Find PlanView inside a layout widget (may be wrapped)."""
+    from Views.PlanView import PlanView
+    if isinstance(widget, PlanView):
+        return widget
+    # Искать рекурсивно в дочерних виджетах
+    for child in widget.findChildren(PlanView):
+        return child
+    return None

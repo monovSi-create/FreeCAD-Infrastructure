@@ -13,9 +13,11 @@ A **FreeCAD Workbench addon** (Python) for parametric linear infrastructure desi
 - Reason: FreeCAD on Windows reads .py files as cp1251, UTF-8 Cyrillic bytes cause UnicodeDecodeError
 
 ## Testing
-- Tests run in FreeCAD Python Console via: exec(open(r"path\to\test.py").read())
-- No pytest - FreeCAD has its own isolated Python environment
+- Tests run in FreeCAD Python Console via: `exec(open(r"path\to\test.py").read())`
+- No pytest — FreeCAD has its own isolated Python environment
 - After code changes: restart FreeCAD to reload modules
+- Quick model inspection in console: `InfraModel.InfraModel.get_or_create(App.ActiveDocument).print_summary()`
+- Run validation: `InfraModel.InfraModel.get_or_create(App.ActiveDocument).validate_and_report()`
 
 ## Git workflow
 - Branch per feature: git checkout -b feature/name  
@@ -51,9 +53,13 @@ Only the explicitly reloaded module is refreshed — deep imports are not re-exe
 
 **`InfraModel/`** — singleton document registry. `InfraModel.get_or_create(doc)` is the entry point for all object lookups. Tracks alignment and section objects; all queries go through here (`get_alignments()`, `nearest_section()`, etc.). InfraModel is **not** a FreeCAD FeaturePython object — it reads from `doc.Objects` on every call (no internal cache), so it's always in sync with the document and needs no separate save.
 
-**`InfraAlignment/`** — the primary geometric object (a `FeaturePython` storing a `Part.Wire` in world coordinates). Two subtypes: `Route` (free-standing) and `Structure` (linked to a parent Route via `ParentAlignment`). Interactive point creation is handled by `AlignmentInteractiveHandler` (LMB = add point, RMB = finish).
+**`InfraAlignment/`** — the primary geometric object (a `FeaturePython` storing a `Part.Wire` in world coordinates). Two subtypes: `Route` (free-standing) and `Structure` (linked to a parent Route via `ParentAlignment`). Interactive point creation is handled by `AlignmentInteractiveHandler` (LMB = add point, RMB = finish). Factory: `make_infra_alignment(name, alignment_type)`.
 
-**`CrossSection/`** — a cutting plane defined by `(ParentAlignment, Station, Angle)`. Rendered as a flat rectangle in 3D. Station is distance along the alignment axis.
+Key properties: `Points` (VectorList), `TotalLength` (read-only), `AlignmentType` ("Route"/"Structure"), `StartStation` (Route), `ParentAlignment`/`StationStart`/`StationEnd`/`Offset` (Structure).
+
+**`CrossSection/`** — a cutting plane defined by `(ParentAlignment, Station, Angle)`. Rendered as a flat rectangle in 3D. Station is distance along the alignment axis. Factory: `make_cross_section(parent_alignment, station, angle, name)`.
+
+Key properties: `Station` (float, meters), `Angle` (degrees, 0 = perpendicular), `HalfWidth`/`HalfHeight` (visualization size), `StationLabel` (read-only, e.g. "PK 1+050.00"). To intersect with a 3D shape: `obj.Proxy.get_cut_wire(obj, some_part_shape)` returns a `Part.Shape` compound of edges.
 
 **`CoordinateManager/`** — math-only module for transforms between world XYZ and alignment-local `(s, n, z)`:
 - `s` = station (distance along axis)
@@ -66,13 +72,24 @@ cm = CoordinateManager(alignment_obj)   # or: get_manager(alignment_obj)
 s, n, z = cm.world_to_station(Vector(x, y, z))
 pt      = cm.station_to_world(s=150.0, n=3.5, z=10.0)
 pt      = cm.point_on_axis(s=150.0)
+pts     = cm.build_offset_polyline(offset=3.5, step=1.0)  # parallel axis points
+label   = cm.station_label(s)          # "PK 1+050.00"
+normal  = cm.normal_at_station(s)      # unit right-hand normal in XY
 ```
 
 Segments are cached; call `cm.invalidate_cache()` after programmatically modifying alignment `Points`.
 
 Station labels are formatted as `"PK X+YY.YY"` (e.g. `"PK 1+050.00"`) — Eastern European highway convention, 1 PK = 100 m.
 
-**`Views/`** — four coordinated engineering views (Plan, Profile, Section, 3D) sharing state via `ViewSyncBus`. All views subscribe to the bus; when any view changes selection or station, it publishes an event and other views update.
+**`Views/`** — four coordinated engineering views (Plan, Profile, Section, 3D) sharing state via `ViewSyncBus`. All views subscribe to the bus; when any view changes selection or station, it publishes an event and other views update. Views use **PySide2** (not PySide6) — `from PySide2 import QtWidgets, QtCore, QtGui`.
+
+**`ViewLayoutManager`** manages opening views in FreeCAD's MDI area:
+```python
+from Views.ViewLayoutManager import ViewLayoutManager, LAYOUT_ENGINEERING, LAYOUT_ALL
+ViewLayoutManager.instance().open_layout(LAYOUT_ENGINEERING)   # classic 3-panel
+ViewLayoutManager.instance().open_layout(LAYOUT_ALL)           # 2x2 quad
+```
+Layout constants: `LAYOUT_PLAN`, `LAYOUT_PROFILE`, `LAYOUT_SECTION`, `LAYOUT_3D`, `LAYOUT_PLAN_PROFILE`, `LAYOUT_ENGINEERING`, `LAYOUT_ALL` (2×2 grid), and more combinations.
 
 **`ContextMenu/`** — `InfraContextMenu.py` builds the right-click menu dynamically based on the selected object type (alignment, section, etc.).
 
@@ -89,7 +106,9 @@ Event types defined in `ViewSyncBus.py`:
 - `object_moved` — `data["object"]`, `data["new_placement"]`
 - `view_reset` — no data payload
 
-Convenience helpers: `bus.set_active_alignment(obj)`, `bus.set_active_section(obj)`, `bus.notify_alignment_changed(obj)`, `bus.notify_selection(objects)`. Views must call `bus.unsubscribe_all(self)` in `closeEvent`.
+Convenience helpers: `bus.set_active_alignment(obj)`, `bus.set_active_section(obj)`, `bus.notify_alignment_changed(obj)`, `bus.notify_selection(objects)`. Wildcard subscription `bus.subscribe("*", callback)` receives all event types. Views must call `bus.unsubscribe_all(self)` in `closeEvent`.
+
+Module shorthand: `from Views.ViewSyncBus import get_bus; bus = get_bus()`.
 
 ### Views — Qt drawing
 
@@ -121,4 +140,4 @@ Registered in `InitGui.py`:
 - **`FeaturePython` objects**: the data object and its `ViewProvider` are separate classes. The data object must serialize all state as `App::Property*` properties (not Python attributes) so documents save correctly. Every Proxy class needs `__getstate__` / `__setstate__`.
 - **`App.ActiveDocument.recompute()`** must be called after modifying object properties programmatically.
 - **`FreeCADGui` vs `FreeCAD`**: `FreeCAD` (App) is always available; `FreeCADGui` (Gui) is only available when running with a GUI — guard GUI-only code with `if FreeCAD.GuiUp:`.
-- **Document observer** (`InfraDocumentObserver`): hooks `slotDeletedObject` to clean up InfraModel when objects are removed. `ViewSyncBus` has its own internal `_DocumentObserver` that translates document slot callbacks into bus events.
+- **Document observer** (`InfraDocumentObserver`): module-level `attach()` / `detach()` functions (not class methods) register a singleton observer that keeps `InfraModel` in sync with opened/closed documents and sets the active alignment in `ViewSyncBus` when documents switch. `ViewSyncBus` has its own internal `_DocumentObserver` that translates document slot callbacks (`slotChangedObject`) into bus events for alignment/section property changes.
