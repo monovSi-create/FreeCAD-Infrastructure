@@ -160,7 +160,7 @@ class CoordinateManager:
         absolute_s = s + self.start_station()
         pk   = int(absolute_s // 100)
         rest = absolute_s - pk * 100
-        return "PK %d+%.2f" % (pk, rest)
+        return "PK %d+%05.2f" % (pk, rest)
 
     def offset_point(self, s, offset, z=None):
         """World point for offset axis at station s. Alias for station_to_world."""
