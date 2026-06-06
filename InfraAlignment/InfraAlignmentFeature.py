@@ -182,6 +182,10 @@ class InfraAlignmentFeature:
 
             if curve_params:
                 elements = build_elements_with_curves(points, curve_params)
+                arc_count = sum(1 for e in elements if e.element_type == "Arc")
+                App.Console.PrintMessage(
+                    "[InfraAlignment] %d elements built (%d arcs)\n" % (len(elements), arc_count)
+                )
             else:
                 elements = build_elements_from_points(points)
 

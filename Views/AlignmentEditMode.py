@@ -87,6 +87,7 @@ class AlignmentEditMode:
         # Drag state
         self._drag_pt_idx  = None
         self._drag_orig    = None  # (x, y, z) original point position
+        self._drag_start   = None  # (x, y) world position where drag began (press)
 
         # Arc preview state
         self._arc_radius   = 0.0
@@ -104,12 +105,25 @@ class AlignmentEditMode:
 
     def set_alignment(self, obj):
         """Bind to a new alignment object and rebuild handles."""
+        # Preserve selection when refreshing the same alignment (e.g. after drag commit).
+        old_sel = self._sel_pt_idx if (obj is not None and obj is self._obj) else None
+
         self._obj   = obj
         self._state = IDLE
         self._reset_selection()
         self._clear_preview()
         self._rebuild_handles()
         self._active = True
+
+        # Restore selected PI if it still exists after the rebuild.
+        if old_sel is not None and obj is not None:
+            n = len(obj.Points) if obj else 0
+            if old_sel < n:
+                self._sel_pt_idx = old_sel
+                self._refresh_handles()
+                self._pview._status.setText(
+                    "PI %d  |  Del = delete  |  click + drag = move  |  ESC = deselect" % old_sel
+                )
 
     def refresh(self):
         """Re-add handles after scene was cleared by full_rebuild()."""
@@ -194,25 +208,40 @@ class AlignmentEditMode:
         if not self.is_active():
             return False
 
-        key = event.key()
+        key  = event.key()
+        text = event.text()
+        try:
+            nvk  = event.nativeVirtualKey()
+            scan = event.nativeScanCode()
+        except Exception:
+            nvk  = 0
+            scan = 0
+
+        # Key identity: compare typed character (layout- and case-independent).
+        # Latin x/X or the Cyrillic letter at the same physical position
+        # in the standard Russian JCUKEN layout (\u0447 = lowercase, \u0427 = uppercase).
+        # Del / Backspace and Windows VK_X (0x58) are extra fallbacks.
+        _IS_X = (text in ('d', 'D', '\u0432', '\u0412') or
+                 key in (Qt.Key_Delete, Qt.Key_Backspace) or nvk == 0x44 or scan == 32)
+        # Latin i/I or the Cyrillic letter at the same physical key (\u0448 / \u0428).
+        _IS_I = (text in ('i', 'I', '\u0448', '\u0428') or nvk == 0x49 or scan == 23)
 
         if key == Qt.Key_Escape:
             if self._state != IDLE:
                 self._cancel()
                 return True
             elif self._sel_pt_idx is not None or self._sel_seg_idx is not None:
-                # ESC in IDLE: clear selection
                 self._reset_selection()
                 self._refresh_handles()
                 self._pview._status.setText("")
                 return True
 
-        elif key == Qt.Key_X:
+        elif _IS_X:
             if self._sel_pt_idx is not None and self._state == IDLE:
                 self._delete_selected_point()
                 return True
 
-        elif key == Qt.Key_I:
+        elif _IS_I:
             if self._state == TWO_SEG:
                 # Enter arc preview mode
                 self._state = ARC_PREVIEW
@@ -262,16 +291,28 @@ class AlignmentEditMode:
         # Check PI point handles first
         pt_idx = self._find_handle(world_x, world_y)
         if pt_idx is not None:
-            self._sel_pt_idx   = pt_idx
-            self._sel_seg_idx  = None
-            self._sel_seg2_idx = None
-            self._clear_preview()
-            self._state        = DRAG_POINT
-            self._drag_pt_idx  = pt_idx
-            pts = self._obj.Points
-            p   = pts[pt_idx]
-            self._drag_orig = (p.x, p.y, p.z)
-            self._refresh_handles()
+            if self._sel_pt_idx == pt_idx and self._state == IDLE:
+                # Second click on already-selected handle: start drag
+                self._drag_pt_idx = pt_idx
+                pts = self._obj.Points
+                p   = pts[pt_idx]
+                self._drag_orig  = (p.x, p.y, p.z)
+                self._drag_start = (world_x, world_y)  # press position for threshold
+                self._state      = DRAG_POINT
+                self._pview._status.setText(
+                    "Dragging PI %d  |  release to finish  |  ESC = cancel" % pt_idx
+                )
+            else:
+                # First click (or different handle): select only, no drag yet
+                self._sel_pt_idx   = pt_idx
+                self._sel_seg_idx  = None
+                self._sel_seg2_idx = None
+                self._clear_preview()
+                self._state = IDLE
+                self._refresh_handles()
+                self._pview._status.setText(
+                    "PI %d  |  Del = delete  |  click + drag = move  |  ESC = deselect" % pt_idx
+                )
             return True
 
         # Check segment hit
@@ -366,18 +407,19 @@ class AlignmentEditMode:
         orig   = self._drag_orig
         orig_z = orig[2] if orig else 0.0
 
-        # If the point didn't actually move (user clicked without dragging),
-        # keep it selected (for X-key delete) and skip the recompute.
-        # Use a pixel-based threshold that adapts to zoom level.
+        # If the mouse barely moved from the second-click press position,
+        # treat it as a plain click (not a drag): keep selection, skip recompute.
         click_threshold = self._px_to_world(3)
-        if orig is not None:
-            dx = world_x - orig[0]
-            dy = world_y - orig[1]
+        start = self._drag_start
+        if start is not None:
+            dx = world_x - start[0]
+            dy = world_y - start[1]
             if dx * dx + dy * dy < click_threshold * click_threshold:
                 self._state       = IDLE
                 self._drag_pt_idx = None
                 self._drag_orig   = None
-                self._refresh_handles()  # redraw colors with selection
+                self._drag_start  = None
+                self._refresh_handles()
                 return
 
         pts = list(self._obj.Points)
@@ -388,6 +430,7 @@ class AlignmentEditMode:
         self._state       = IDLE
         self._drag_pt_idx = None
         self._drag_orig   = None
+        self._drag_start  = None
         self._clear_preview()
 
         App.ActiveDocument.recompute()
@@ -807,6 +850,7 @@ class AlignmentEditMode:
         self._sel_seg2_idx = None
         self._drag_pt_idx  = None
         self._drag_orig    = None
+        self._drag_start   = None
         self._arc_radius   = 0.0
 
     def _cancel(self):

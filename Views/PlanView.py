@@ -817,7 +817,7 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
             App.ActiveDocument.recompute()
 
             from Views.ViewSyncBus import get_bus
-            get_bus().notify_alignment_changed(obj, source=self.parent())
+            get_bus().notify_alignment_changed(obj)
             return   # <-- выходим, клик "съеден"
 
         # --- Обычный режим: выбор объекта/сечения ---
