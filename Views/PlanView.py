@@ -212,7 +212,14 @@ class PlanView(QtWidgets.QWidget):
         if alignment is self._alignment:
             self._scene.update_alignment(alignment)
             if self._edit_mode is not None:
-                self._edit_mode.refresh()
+                # full_rebuild (called inside update_alignment) clears the scene,
+                # so handles must be rebuilt.  Use set_alignment rather than
+                # refresh() so that an edit-mode that was deactivated because the
+                # axis had 0 points (new axis) is also re-activated once points exist.
+                if alignment is not None and len(alignment.Points) >= 1:
+                    self._edit_mode.set_alignment(alignment)
+                else:
+                    self._edit_mode.deactivate()
 
     def _on_section_changed(self, event):
         section = event.data.get("section")
@@ -647,8 +654,10 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
         plan_view = self.parent()
         edit_mode = getattr(plan_view, "_edit_mode", None)
 
-        # Route to edit mode first (it handles both LMB and RMB)
-        if edit_mode and edit_mode.is_active():
+        # Route to edit mode first (it handles both LMB and RMB),
+        # but skip during add_points mode so new points can be placed freely.
+        in_add_points = getattr(plan_view, "_input_mode", None) == "add_points"
+        if not in_add_points and edit_mode and edit_mode.is_active():
             scene_pt = self.mapToScene(event.pos())
             wx = scene_pt.x()
             wy = -scene_pt.y()
@@ -698,10 +707,11 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
         wy = -scene_pt.y()
         self.coord_changed.emit(wx, wy)
 
-        # Route to edit mode
+        # Route to edit mode (skip during add_points: no hover highlighting there)
         plan_view = self.parent()
         edit_mode = getattr(plan_view, "_edit_mode", None)
-        if edit_mode and edit_mode.is_active():
+        in_add_points = getattr(plan_view, "_input_mode", None) == "add_points"
+        if not in_add_points and edit_mode and edit_mode.is_active():
             edit_mode.handle_move(event, scene_pt.x(), scene_pt.y(), wx, wy)
 
         super().mouseMoveEvent(event)
