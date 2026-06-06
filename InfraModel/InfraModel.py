@@ -103,22 +103,31 @@ class InfraModel:
         Return all InfraAlignment objects in the document.
 
         Args:
-            atype - filter by "Route" or "Structure", or None for all
+            atype - filter by "Alignment", "Structure", or None for all.
+                    "Route" is accepted as legacy alias for "Alignment".
 
         Returns:
             list of FreeCAD objects sorted by Label
         """
+        # Normalize legacy "Route" alias
+        if atype == "Route":
+            atype = "Alignment"
+
         results = []
         for obj in self._doc.Objects:
             if _is_alignment(obj):
-                if atype is None or obj.AlignmentType == atype:
+                obj_type = obj.AlignmentType
+                # Treat legacy "Route" same as "Alignment"
+                if obj_type == "Route":
+                    obj_type = "Alignment"
+                if atype is None or obj_type == atype:
                     results.append(obj)
         results.sort(key=lambda o: o.Label)
         return results
 
     def get_routes(self):
-        """Return all Route alignments."""
-        return self.get_alignments(atype="Route")
+        """Return all main Alignment axes (formerly called Routes)."""
+        return self.get_alignments(atype="Alignment")
 
     def get_structures(self):
         """Return all Structure alignments."""
@@ -234,12 +243,12 @@ class InfraModel:
     #  Structure queries
     # -------------------------------------------------------------------------
 
-    def get_structures_on_alignment(self, route_obj):
+    def get_structures_on_alignment(self, alignment_obj):
         """
-        Return all Structure alignments whose ParentAlignment is route_obj.
+        Return all Structure alignments whose ParentAlignment is alignment_obj.
 
         Args:
-            route_obj - Route InfraAlignment object
+            alignment_obj - main Alignment object (formerly called route_obj)
 
         Returns:
             list of Structure InfraAlignment objects
@@ -249,7 +258,7 @@ class InfraModel:
             if (_is_alignment(obj) and
                     obj.AlignmentType == "Structure" and
                     obj.ParentAlignment is not None and
-                    obj.ParentAlignment.Name == route_obj.Name):
+                    obj.ParentAlignment.Name == alignment_obj.Name):
                 results.append(obj)
         results.sort(key=lambda o: float(o.StationStart))
         return results

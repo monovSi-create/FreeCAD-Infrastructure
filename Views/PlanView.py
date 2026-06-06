@@ -20,7 +20,6 @@
 #   Qt Y axis is flipped (down = positive) so we negate Y when drawing.
 
 import math
-from unittest.mock import NonCallableMagicMock
 import FreeCAD as App
 import FreeCADGui as Gui
 
@@ -35,8 +34,8 @@ from PySide2.QtGui import QPen, QBrush, QColor, QFont, QPainterPath, QTransform
 
 COLOR_GRID          = QColor(220, 220, 220)
 COLOR_GRID_MAJOR    = QColor(180, 180, 180)
-COLOR_AXIS_ROUTE    = QColor(255, 140, 0)      # orange  - Route
-COLOR_AXIS_STRUCT   = QColor(30,  130, 255)    # blue    - Structure
+COLOR_AXIS_ALIGNMENT = QColor(255, 140, 0)     # orange  - Alignment (main axis)
+COLOR_AXIS_STRUCT    = QColor(30,  130, 255)   # blue    - Structure axis
 COLOR_OFFSET        = QColor(180, 100, 255)    # purple  - offset axis
 COLOR_SECTION_MARK  = QColor(220,  60,  60)    # red     - section cut line
 COLOR_SECTION_ACTIVE= QColor(255,   0,   0)    # bright red - active section
@@ -339,8 +338,8 @@ class PlanScene(QtWidgets.QGraphicsScene):
         if len(points) < 2:
             return
 
-        is_route = (alignment.AlignmentType == "Route")
-        color    = COLOR_AXIS_ROUTE if is_route else COLOR_AXIS_STRUCT
+        is_main = alignment.AlignmentType in ("Alignment", "Route")
+        color   = COLOR_AXIS_ALIGNMENT if is_main else COLOR_AXIS_STRUCT
 
         pen_axis = QPen(color, AXIS_WIDTH)
         pen_axis.setCosmetic(True)   # width in pixels regardless of zoom
@@ -369,8 +368,8 @@ class PlanScene(QtWidgets.QGraphicsScene):
             circle.setZValue(11)
             self._layer_alignment.addToGroup(circle)
 
-        # Station ticks and labels (if Route)
-        if is_route and self._show_stations:
+        # Station ticks and labels (if main Alignment)
+        if is_main and self._show_stations:
             self._draw_station_marks(alignment, color)
 
     def _draw_station_marks(self, alignment, color):

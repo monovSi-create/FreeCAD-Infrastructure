@@ -93,7 +93,7 @@ def _build_alignment_menu(menu, obj):
     menu.addSeparator()
 
     # --- View actions ---
-    if atype == "Route":
+    if atype in ("Alignment", "Route"):  # "Route" = legacy alias
         _add_action(
             menu, "Open Plan View",
             "Open Plan View for this alignment",

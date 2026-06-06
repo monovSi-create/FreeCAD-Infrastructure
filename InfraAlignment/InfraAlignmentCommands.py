@@ -3,31 +3,29 @@
 #
 # FreeCAD commands for creating InfraAlignment objects:
 #
-#   Infra_CreateAlignment_Interactive   - click points in 3D view
+#   Infra_CreateAlignment_Interactive   - click points in Plan View
 #   Infra_CreateAlignment_FromSelection - from selected Draft/Sketch objects
 #
-# Also contains AlignmentInteractiveHandler reused by ViewProvider context menu.
+# Also contains AlignmentInteractiveHandler for 3D view point input (fallback).
 
+import os
 import FreeCAD as App
 import FreeCADGui as Gui
 import Part
 from FreeCAD import Vector
-from Views.ViewLayoutManager import LAYOUT_PLAN
 
 
 # -------------------------------------------------------------------------
-#  AlignmentInteractiveHandler - mouse event handler
+#  AlignmentInteractiveHandler - 3D view mouse event handler (fallback mode)
 # -------------------------------------------------------------------------
 
 class AlignmentInteractiveHandler:
     """
-    Handles mouse clicks in 3D view to build axis point by point.
+    Handles mouse clicks in the 3D view to build axis point by point.
+    Primary interactive creation goes through PlanView.start_add_points().
+    This handler is used when PlanView is not open (3D-only workflow).
 
-    Usage:
-        handler = AlignmentInteractiveHandler(obj)
-        handler.start()
-
-    LMB - add point
+    LMB - add point at cursor position
     RMB - finish input
     ESC - cancel (removes object if auto_created=True)
     """
@@ -45,11 +43,11 @@ class AlignmentInteractiveHandler:
                 "SoMouseButtonEvent", self._on_mouse
             )
             App.Console.PrintMessage(
-                "[InfraAlignment] LMB=add point | RMB=finish | ESC=cancel\n"
+                "[InfraAlignment] 3D point input: LMB=add | RMB=finish | ESC=cancel\n"
             )
         except Exception as e:
             App.Console.PrintError(
-                "[InfraAlignment] Could not start handler: %s\n" % str(e)
+                "[InfraAlignment] Could not start 3D handler: %s\n" % str(e)
             )
 
     def stop(self):
@@ -62,21 +60,27 @@ class AlignmentInteractiveHandler:
                 pass
             self._callback = None
 
-    def _on_mouse(self, info):
-        # FreeCAD 1.0: info is a dict with keys:
-        # Type, Position, State, Button, ShiftDown, CtrlDown, AltDown
+    def cancel(self):
+        self.stop()
+        if self.auto_created and self.obj:
+            try:
+                doc = App.ActiveDocument
+                doc.removeObject(self.obj.Name)
+                doc.recompute()
+                App.Console.PrintMessage("[InfraAlignment] Cancelled.\n")
+            except Exception as e:
+                App.Console.PrintWarning(
+                    "[InfraAlignment] Could not remove object: %s\n" % str(e)
+                )
 
-        # Only handle mouse button events
+    def _on_mouse(self, info):
         if info.get("Type") != "SoMouseButtonEvent":
             return False
-
-        # Only on press (DOWN), not release (UP)
         if info.get("State") != "DOWN":
             return False
 
         button = info.get("Button", "")
 
-        # LMB - add point
         if button == "BUTTON1":
             try:
                 pos_2d = info["Position"]
@@ -98,7 +102,6 @@ class AlignmentInteractiveHandler:
                 )
             return True
 
-        # RMB - finish
         if button == "BUTTON3":
             self.stop()
             App.Console.PrintMessage(
@@ -109,35 +112,26 @@ class AlignmentInteractiveHandler:
 
         return False
 
-    def cancel(self):
-        self.stop()
-        if self.auto_created and self.obj:
-            try:
-                doc = App.ActiveDocument
-                doc.removeObject(self.obj.Name)
-                doc.recompute()
-                App.Console.PrintMessage("[InfraAlignment] Cancelled.\n")
-            except Exception as e:
-                App.Console.PrintWarning(
-                    "[InfraAlignment] Could not remove object: %s\n" % str(e)
-                )
-
 
 # -------------------------------------------------------------------------
-#  Command 1: Interactive creation
+#  Command 1: Interactive creation via Plan View
 # -------------------------------------------------------------------------
 
 class Cmd_CreateAlignment_Interactive:
-    """Create InfraAlignment by clicking points in the Plan view."""
+    """
+    Create InfraAlignment by clicking points in the Plan View.
+    Opens Plan View automatically and activates point-input mode.
+    """
 
     def GetResources(self):
-        icons_dir = _icons_dir()
         return {
-            "Pixmap":   os.path.join(icons_dir, "create_alignment.svg"),
+            "Pixmap":   os.path.join(_icons_dir(), "create_alignment.svg"),
             "MenuText": "Create Alignment (Interactive)",
-            "ToolTip":  "Create InfraAlignment by clicking points in Plan view.\n"
-                        "LMB=add point | RMB=finish | ESC=cancel",
-            "Accel":    "A, I",
+            "ToolTip":  (
+                "Create alignment by clicking points in Plan View.\n"
+                "LMB = add point | RMB/ESC = finish"
+            ),
+            "Accel": "A, I",
         }
 
     def IsActive(self):
@@ -151,41 +145,31 @@ class Cmd_CreateAlignment_Interactive:
         from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
         from InfraAlignment.InfraAlignmentViewProvider import attach_view_provider
         from Views.ViewLayoutManager import ViewLayoutManager, LAYOUT_PLAN
+        from Views.ViewSyncBus import get_bus
 
-        obj = make_infra_alignment(
-            name="InfraAlignment",
-            alignment_type=atype
-        )
+        obj = make_infra_alignment(name="InfraAlignment", alignment_type=atype)
         attach_view_provider(obj)
         App.ActiveDocument.recompute()
 
-        # Открыть PlanView и активировать режим ввода точек
-        from Views.ViewSyncBus import get_bus
+        # Set as active and open Plan View
         get_bus().set_active_alignment(obj)
-
         mgr = ViewLayoutManager.instance()
         mgr.open_layout(LAYOUT_PLAN)
 
-        # Получить открытый PlanView и активировать режим ввода
+        # Activate point-input mode in the Plan View
         widget = mgr.get_open_layouts().get(LAYOUT_PLAN)
         if widget is not None:
-            # PlanView либо сам виджет, либо обёрнут в _wrap
             plan_view = _find_plan_view(widget)
             if plan_view is not None:
                 plan_view.start_add_points(obj)
+                return
 
-
-
-        """
-        from Views.ViewLayoutManager import ViewLayoutManager
-        mgr = ViewLayoutManager()
-        panel = mgr.open_view("plan", obj)
-        if hasattr(panel, "start_add_points"):
-            panel.start_add_points(obj)
-
+        # Fallback: use 3D view handler if Plan View is not available
+        App.Console.PrintMessage(
+            "[InfraAlignment] Plan View not found, using 3D view input.\n"
+        )
         handler = AlignmentInteractiveHandler(obj, auto_created=True)
         handler.start()
-        """
 
 
 # -------------------------------------------------------------------------
@@ -193,16 +177,17 @@ class Cmd_CreateAlignment_Interactive:
 # -------------------------------------------------------------------------
 
 class Cmd_CreateAlignment_FromSelection:
-    """Create InfraAlignment from selected Draft/Sketch/Part objects."""
+    """Create InfraAlignment from selected Draft/Sketch/Part edge objects."""
 
     def GetResources(self):
-        icons_dir = _icons_dir()
         return {
-            "Pixmap":   os.path.join(icons_dir, "create_alignment_sel.svg"),
+            "Pixmap":   os.path.join(_icons_dir(), "create_alignment_sel.svg"),
             "MenuText": "Create Alignment (From Selection)",
-            "ToolTip":  "Create InfraAlignment from selected objects.\n"
-                        "Select Draft lines, Sketch, or Part edges first.",
-            "Accel":    "A, S",
+            "ToolTip":  (
+                "Create alignment from selected objects.\n"
+                "Select Draft lines, Sketch, or Part edges first."
+            ),
+            "Accel": "A, S",
         }
 
     def IsActive(self):
@@ -255,7 +240,6 @@ class Cmd_CreateAlignment_FromSelection:
 
 def register_commands():
     """Register all InfraAlignment commands. Called from InitGui.py."""
-    import os  # needed inside function scope for GetResources
     Gui.addCommand(
         "Infra_CreateAlignment_Interactive",
         Cmd_CreateAlignment_Interactive()
@@ -271,27 +255,30 @@ def register_commands():
 #  Private helpers
 # -------------------------------------------------------------------------
 
-import os
-
 def _icons_dir():
     return os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         "Icons"
     )
 
+
 def _ask_alignment_type():
-    """Show dialog to choose axis type. Returns 'Route', 'Structure' or None."""
+    """Show dialog to choose axis subtype. Returns 'Alignment', 'Structure' or None."""
     from PySide2 import QtWidgets
 
     dialog = QtWidgets.QDialog(Gui.getMainWindow())
-    dialog.setWindowTitle("New InfraAlignment")
+    dialog.setWindowTitle("New Alignment")
     dialog.setMinimumWidth(280)
 
     layout = QtWidgets.QVBoxLayout(dialog)
     layout.addWidget(QtWidgets.QLabel("Select axis type:"))
 
     combo = QtWidgets.QComboBox()
-    combo.addItems(["Route", "Structure"])
+    combo.addItems(["Alignment", "Structure"])
+    combo.setToolTip(
+        "Alignment - main road axis with independent stationing\n"
+        "Structure - secondary axis referenced to a parent Alignment"
+    )
     layout.addWidget(combo)
 
     buttons = QtWidgets.QDialogButtonBox(
@@ -305,6 +292,7 @@ def _ask_alignment_type():
         return combo.currentText()
     return None
 
+
 def _collect_edges(selection):
     edges = []
     for obj in selection:
@@ -312,8 +300,9 @@ def _collect_edges(selection):
             edges.extend(obj.Shape.Edges)
     return edges
 
+
 def _edges_to_ordered_points(edges):
-    """Sort edges into a connected chain, return ordered list of Vector."""
+    """Sort edges into a connected chain and return ordered list of Vector."""
     if not edges:
         return []
 
@@ -356,7 +345,7 @@ def _edges_to_ordered_points(edges):
         p0, p1 = remaining.pop(best_idx)
         ordered.append(p0 if best_flip else p1)
 
-    # Remove duplicate points closer than 1 mm
+    # Remove duplicate / near-duplicate points
     result = [ordered[0]]
     for pt in ordered[1:]:
         if (pt - result[-1]).Length > 1e-3:
@@ -364,12 +353,12 @@ def _edges_to_ordered_points(edges):
 
     return result
 
+
 def _find_plan_view(widget):
-    """Find PlanView inside a layout widget (may be wrapped)."""
+    """Find PlanView widget inside a layout container."""
     from Views.PlanView import PlanView
     if isinstance(widget, PlanView):
         return widget
-    # Искать рекурсивно в дочерних виджетах
     for child in widget.findChildren(PlanView):
         return child
     return None

@@ -1,81 +1,114 @@
 # -*- coding: utf-8 -*-
 # Infrastructure Workbench - InfraAlignment/InfraAlignmentFeature.py
 #
-# Single axis class covering two types:
-#   "Route"     - main alignment with stationing and offsets
-#   "Structure" - structure axis tied to a parent alignment (station, offset)
+# Alignment axis object: parametric road/structure centerline.
+#
+# Architecture (mirrors Civil 3D / Topomatic Robur approach):
+#   - User input:  Points (VectorList) - PI points clicked by the user
+#   - Geometry:    Elements (JSON PropertyString) - segment table built from Points
+#   - Shape:       Part.Wire - discretized polyline for 3D display
+#
+# Element table (Elements property) stores one record per geometry element:
+#   Line, Arc, Clothoid - see InfraAlignment/AlignmentElements.py
+#
+# Currently only LineElements are built from Points.
+# Arc/Clothoid support requires additional PI curve parameters (future UI).
+#
+# Two alignment subtypes:
+#   "Alignment" - main road axis with independent stationing (StartStation)
+#   "Structure" - secondary axis tied to a parent Alignment by station range + offset
+#
+# Migration: old documents saved with AlignmentType="Route" are silently
+# upgraded to "Alignment" on first execute().
 
 import FreeCAD as App
 import Part
 from FreeCAD import Vector
 
+from InfraAlignment.AlignmentElements import (
+    build_elements_from_points,
+    serialize_elements,
+    deserialize_elements,
+)
+
 
 class InfraAlignmentFeature:
     """
-    FeaturePython object for Infrastructure axis.
-    Stores geometry as Part.Wire (polyline in World CS).
-    All coordinates are in World CS (X, Y, Z).
-    Transformations to alignment CS are handled by CoordinateManager.
+    FeaturePython proxy for an alignment axis object.
+
+    Geometry is defined by a list of PI points (Points property).
+    execute() builds the AlignmentElement table and stores it in Elements (JSON).
+    All coordinate math is delegated to CoordinateManager / AlignmentElements.
     """
 
     PROXY_TYPE = "InfraAlignmentFeature"
 
-    # Human-readable type labels (used in UI combo box)
-    TYPE_ROUTE     = "Route"
+    TYPE_ALIGNMENT = "Alignment"
     TYPE_STRUCTURE = "Structure"
 
     def __init__(self, obj):
         obj.Proxy = self
 
-        # -- Type -----------------------------------------------------------------
+        # -- Subtype ----------------------------------------------------------
         obj.addProperty(
             "App::PropertyEnumeration",
             "AlignmentType",
             "InfraAlignment",
-            "Axis type: Route or Structure"
+            "Axis subtype: Alignment (main road axis) or Structure"
         )
-        obj.AlignmentType = [self.TYPE_ROUTE, self.TYPE_STRUCTURE]
+        obj.AlignmentType = [self.TYPE_ALIGNMENT, self.TYPE_STRUCTURE]
 
-        # -- Common properties ----------------------------------------------------
+        # -- PI points (primary user input) -----------------------------------
         obj.addProperty(
             "App::PropertyVectorList",
             "Points",
             "InfraAlignment",
-            "Axis points in World CS (X, Y, Z)"
+            "PI points in World CS (click-placed by user)"
         )
         obj.Points = []
 
+        # -- Computed geometry (read-only) ------------------------------------
         obj.addProperty(
             "App::PropertyLength",
             "TotalLength",
             "InfraAlignment",
-            "Total axis length"
+            "Total axis length (sum of all elements)"
         )
         obj.TotalLength = 0.0
+        obj.setEditorMode("TotalLength", 1)  # read-only in panel
 
-        # -- Route properties -----------------------------------------------------
+        obj.addProperty(
+            "App::PropertyString",
+            "Elements",
+            "InfraAlignment",
+            "JSON element table: Lines, Arcs, Clothoids (computed, do not edit)"
+        )
+        obj.Elements = "[]"
+        obj.setEditorMode("Elements", 1)
+
+        # -- Alignment-specific properties ------------------------------------
         obj.addProperty(
             "App::PropertyBool",
             "EnableStationing",
-            "Route",
-            "Enable stationing system"
+            "Alignment",
+            "Enable stationing system (PK labels)"
         )
         obj.EnableStationing = True
 
         obj.addProperty(
             "App::PropertyFloat",
             "StartStation",
-            "Route",
-            "Start station value (meters)"
+            "Alignment",
+            "Start station value (meters from project origin, default 0)"
         )
         obj.StartStation = 0.0
 
-        # -- Structure properties -------------------------------------------------
+        # -- Structure-specific properties ------------------------------------
         obj.addProperty(
             "App::PropertyLink",
             "ParentAlignment",
             "Structure",
-            "Parent route alignment"
+            "Parent Alignment axis this structure is referenced to"
         )
         obj.ParentAlignment = None
 
@@ -104,132 +137,72 @@ class InfraAlignmentFeature:
         obj.Offset = 0.0
 
     # -------------------------------------------------------------------------
+    #  FreeCAD recompute
+    # -------------------------------------------------------------------------
 
     def execute(self, obj):
-        """Rebuild Shape from Points list. Called by FreeCAD on recompute()."""
-        points = obj.Points
+        """
+        Rebuild geometry from Points list.
+        Called by FreeCAD on every recompute().
 
+        Steps:
+          1. Build AlignmentElement list from Points
+          2. Store serialized elements in Elements property
+          3. Build Part.Wire from element end-points for 3D Shape
+          4. Update TotalLength
+        """
+        # Migration: old documents may still have "Route" enum value
+        _migrate_alignment_type(obj)
+
+        points = obj.Points
         if not points or len(points) < 2:
-            obj.Shape = Part.Shape()
+            obj.Shape      = Part.Shape()
             obj.TotalLength = 0.0
+            obj.Elements   = "[]"
             return
 
         try:
-            edges = []
-            for i in range(len(points) - 1):
-                p1 = Vector(points[i].x, points[i].y, 0.0)
-                p2 = Vector(points[i + 1].x, points[i+1].y, 0.0)
-                if (p2 - p1).Length > 1e-6:
-                    edges.append(Part.makeLine(p1, p2))
+            elements = build_elements_from_points(points)
 
-            if not edges:
-                obj.Shape = Part.Shape()
-                obj.TotalLength = 0.0
+            if not elements:
+                obj.Shape       = Part.Shape()
+                obj.TotalLength  = 0.0
+                obj.Elements    = "[]"
                 return
 
-            wire = Part.Wire(edges)
-            obj.Shape = wire
-            obj.TotalLength = wire.Length
+            # Serialize element table
+            obj.Elements = serialize_elements(elements)
+
+            # Build Part.Wire from element start/end points
+            # For Line elements this is exact; for arcs a discretized polyline is used
+            wire_pts = _collect_wire_points(elements)
+            edges = []
+            for i in range(len(wire_pts) - 1):
+                p1 = wire_pts[i]
+                p2 = wire_pts[i + 1]
+                if (Vector(p2) - Vector(p1)).Length > 1e-6:
+                    edges.append(Part.makeLine(
+                        Vector(p1.x, p1.y, 0.0),
+                        Vector(p2.x, p2.y, 0.0),
+                    ))
+
+            if edges:
+                obj.Shape = Part.Wire(edges)
+            else:
+                obj.Shape = Part.Shape()
+
+            obj.TotalLength = elements[-1].station_end
 
         except Exception as e:
             App.Console.PrintError(
                 "[InfraAlignment] Geometry build error: %s\n" % str(e)
             )
-            obj.Shape = Part.Shape()
-            obj.TotalLength = 0.0
+            obj.Shape       = Part.Shape()
+            obj.TotalLength  = 0.0
+            obj.Elements    = "[]"
 
     # -------------------------------------------------------------------------
-    #  Stationing methods (used internally by CoordinateManager)
-    # -------------------------------------------------------------------------
-
-    def get_point_at_station(self, obj, station):
-        """Return world point on axis at given station (meters from start)."""
-        points = obj.Points
-        if not points or len(points) < 2:
-            raise ValueError("Axis has no points")
-
-        dist = 0.0
-        for i in range(len(points) - 1):
-            p1 = Vector(points[i])
-            p2 = Vector(points[i + 1])
-            seg_len = (p2 - p1).Length
-            if seg_len < 1e-6:
-                continue
-            if dist + seg_len >= station:
-                t = (station - dist) / seg_len
-                return p1 + (p2 - p1) * t
-            dist += seg_len
-
-        return Vector(points[-1])
-
-    def get_tangent_at_station(self, obj, station):
-        """Return unit tangent vector at given station."""
-        points = obj.Points
-        if not points or len(points) < 2:
-            raise ValueError("Axis has no points")
-
-        dist = 0.0
-        for i in range(len(points) - 1):
-            p1 = Vector(points[i])
-            p2 = Vector(points[i + 1])
-            seg = p2 - p1
-            seg_len = seg.Length
-            if seg_len < 1e-6:
-                continue
-            if dist + seg_len >= station:
-                return seg.normalize()
-            dist += seg_len
-
-        p1 = Vector(points[-2])
-        p2 = Vector(points[-1])
-        return (p2 - p1).normalize()
-
-    def get_normal_at_station(self, obj, station):
-        """Return unit right-hand normal (perpendicular in XY plane) at station."""
-        tangent = self.get_tangent_at_station(obj, station)
-        return Vector(-tangent.y, tangent.x, 0).normalize()
-
-    def get_station_from_point(self, obj, point):
-        """
-        Find nearest point on axis and return (station, offset, z).
-            station - projected distance along axis
-            offset  - signed lateral distance (+ right, - left)
-            z       - point elevation
-        """
-        points = obj.Points
-        if not points or len(points) < 2:
-            raise ValueError("Axis has no points")
-
-        best_station = 0.0
-        best_offset  = float("inf")
-        best_sign    = 1.0
-        cumulative   = 0.0
-
-        for i in range(len(points) - 1):
-            p1 = Vector(points[i])
-            p2 = Vector(points[i + 1])
-            seg = p2 - p1
-            seg_len = seg.Length
-            if seg_len < 1e-6:
-                continue
-
-            t = (point - p1).dot(seg) / (seg_len ** 2)
-            t = max(0.0, min(1.0, t))
-            proj = p1 + seg * t
-
-            dist_xy = Vector(point.x - proj.x, point.y - proj.y, 0).Length
-
-            if dist_xy < best_offset:
-                best_offset  = dist_xy
-                best_station = cumulative + t * seg_len
-                normal = Vector(-seg.y, seg.x, 0).normalize()
-                diff   = Vector(point.x - proj.x, point.y - proj.y, 0)
-                best_sign = 1.0 if diff.dot(normal) >= 0 else -1.0
-
-            cumulative += seg_len
-
-        return (best_station, best_sign * best_offset, point.z)
-
+    #  Serialization
     # -------------------------------------------------------------------------
 
     def __getstate__(self):
@@ -240,21 +213,76 @@ class InfraAlignmentFeature:
 
 
 # -------------------------------------------------------------------------
+#  Private helpers
+# -------------------------------------------------------------------------
+
+def _migrate_alignment_type(obj):
+    """
+    Upgrade AlignmentType="Route" (pre-0.2 documents) to "Alignment".
+    Safe to call on every execute() - no-op if already migrated.
+    """
+    try:
+        if obj.AlignmentType == "Route":
+            # Re-set enum list to include both values during migration
+            obj.AlignmentType = ["Alignment", "Structure", "Route"]
+            obj.AlignmentType = "Alignment"
+            obj.AlignmentType = ["Alignment", "Structure"]
+            App.Console.PrintLog(
+                "[InfraAlignment] Migrated AlignmentType Route -> Alignment "
+                "for '%s'\n" % obj.Label
+            )
+    except Exception:
+        pass
+
+
+def _collect_wire_points(elements):
+    """
+    Collect ordered world points from elements for Part.Wire construction.
+    LineElements: just start + end.
+    ArcElements:  discretized into short chords (1 degree steps).
+    """
+    pts = []
+    for elem in elements:
+        from InfraAlignment.AlignmentElements import LineElement, ArcElement
+        if isinstance(elem, LineElement):
+            if not pts:
+                pts.append(elem.start_pt)
+            pts.append(elem.end_pt)
+        elif isinstance(elem, ArcElement):
+            # Discretize arc at ~1 degree steps (min 2 points)
+            steps = max(2, int(math.degrees(elem._delta_angle)))
+            if not pts:
+                pts.append(elem.point_at(0.0))
+            for k in range(1, steps + 1):
+                s_local = elem.length * k / steps
+                pts.append(elem.point_at(s_local))
+        else:
+            # For unknown/stub elements: just use start point
+            if not pts:
+                pts.append(elem.point_at(0.0))
+    return pts
+
+
+import math
+
+
+# -------------------------------------------------------------------------
 #  Factory function
 # -------------------------------------------------------------------------
 
-def make_infra_alignment(name="InfraAlignment", alignment_type="Route"):
+def make_infra_alignment(name="InfraAlignment", alignment_type="Alignment"):
     """
     Create an InfraAlignment object in the active document.
 
     Args:
         name           - object name in FreeCAD tree
-        alignment_type - "Route" or "Structure"
+        alignment_type - "Alignment" (main axis) or "Structure"
 
     Returns:
         FreeCAD object with InfraAlignmentFeature proxy
 
     Example:
+        obj = make_infra_alignment("MainRoad", "Alignment")
         obj = make_infra_alignment("BridgeAxis", "Structure")
     """
     doc = App.ActiveDocument

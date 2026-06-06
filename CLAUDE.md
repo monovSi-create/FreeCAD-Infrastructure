@@ -11,7 +11,7 @@ A **FreeCAD Workbench addon** (Python) for parametric linear infrastructure desi
 - Only ASCII in all executable code
 - Cyrillic allowed ONLY in # comments
 - Reason: FreeCAD on Windows reads .py files as cp1251, UTF-8 Cyrillic bytes cause UnicodeDecodeError
-- Known violation: `InfraAlignment/InfraAlignmentCommands.py` lines ~162–172 contain garbled bytes from Cyrillic comments in strings — fix by converting to ASCII
+- Migration: old documents with `AlignmentType="Route"` are auto-upgraded to `"Alignment"` on first `execute()` via `_migrate_alignment_type()`
 
 ## Testing
 - Tests run in FreeCAD Python Console via: `exec(open(r"path\to\test.py").read())`
@@ -60,9 +60,20 @@ Only the explicitly reloaded module is refreshed — deep imports are not re-exe
 
 **`InfraModel/`** — singleton document registry. `InfraModel.get_or_create(doc)` is the entry point for all object lookups. Tracks alignment and section objects; all queries go through here (`get_alignments()`, `nearest_section()`, etc.). InfraModel is **not** a FreeCAD FeaturePython object — it reads from `doc.Objects` on every call (no internal cache), so it's always in sync with the document and needs no separate save.
 
-**`InfraAlignment/`** — the primary geometric object (a `FeaturePython` storing a `Part.Wire` in world coordinates). Two subtypes: `Route` (free-standing) and `Structure` (linked to a parent Route via `ParentAlignment`). Factory: `make_infra_alignment(name, alignment_type)`. After creation, call `attach_view_provider(obj)` from `InfraAlignmentViewProvider` to wire up the 3D view representation.
+**`InfraAlignment/`** — the primary geometric object (a `FeaturePython` storing a `Part.Wire` in world coordinates). Two subtypes: `Alignment` (main road axis) and `Structure` (linked to a parent Alignment via `ParentAlignment`). Factory: `make_infra_alignment(name, alignment_type)`. After creation, call `attach_view_provider(obj)` from `InfraAlignmentViewProvider` to wire up the 3D view representation.
 
-Key properties: `Points` (VectorList), `TotalLength` (read-only), `AlignmentType` ("Route"/"Structure"), `StartStation` (Route), `ParentAlignment`/`StationStart`/`StationEnd`/`Offset` (Structure).
+Key properties: `Points` (VectorList, PI points — primary user input), `Elements` (JSON string, computed element table — read-only), `TotalLength` (read-only), `AlignmentType` ("Alignment"/"Structure"), `StartStation` (Alignment), `ParentAlignment`/`StationStart`/`StationEnd`/`Offset` (Structure).
+
+**`InfraAlignment/AlignmentElements.py`** — geometry element classes that compose an alignment, mirroring Civil 3D / Topomatic Robur segment-based architecture:
+- `LineElement(station_start, start_pt, end_pt)` — straight segment, full implementation
+- `ArcElement(station_start, start_pt, bearing_start_deg, radius, length, direction)` — circular arc, full implementation
+- `ClothoidElement(...)` — Euler spiral stub (serializable, geometry not yet implemented)
+- `build_elements_from_points(points)` — builds LineElements from PI point list; future: accepts curve params to insert arcs at PIs
+- `serialize_elements(elements)` / `deserialize_elements(json_str)` — JSON storage
+
+Each element implements: `point_at(s_local)`, `tangent_at(s_local)`, `normal_at(s_local)`, `bearing_at(s_local)`, `project_point(point)`, `to_dict()`.
+
+The `Elements` JSON property stores the computed element table (written by `execute()`, read by `CoordinateManager`). Adding a new element type requires only a new subclass — `CoordinateManager` calls the element's own methods without knowing the type.
 
 Interactive point creation has two modes:
 - **Plan View** (primary): `plan_view.start_add_points(obj)` — LMB = add point, RMB/ESC = finish. Used by `Cmd_CreateAlignment_Interactive`.
@@ -72,7 +83,7 @@ Interactive point creation has two modes:
 
 Key properties: `Station` (float, meters), `Angle` (degrees, 0 = perpendicular), `HalfWidth`/`HalfHeight` (visualization size), `StationLabel` (read-only, e.g. "PK 1+050.00"). To intersect with a 3D shape: `obj.Proxy.get_cut_wire(obj, some_part_shape)` returns a `Part.Shape` compound of edges.
 
-**`CoordinateManager/`** — math-only module for transforms between world XYZ and alignment-local `(s, n, z)`:
+**`CoordinateManager/`** — coordinate transforms between world XYZ and alignment-local `(s, n, z)`. Delegates all geometry math to `AlignmentElement` objects (parsed from the `Elements` JSON property; falls back to building from `Points` if `Elements` is absent). Adding a new element type (arc, clothoid) requires only implementing the element class — `CoordinateManager` needs no changes.
 - `s` = station (distance along axis)
 - `n` = lateral offset (positive = right)
 - `z` = elevation
@@ -86,9 +97,10 @@ pt      = cm.point_on_axis(s=150.0)
 pts     = cm.build_offset_polyline(offset=3.5, step=1.0)  # parallel axis points
 label   = cm.station_label(s)          # "PK 1+050.00"
 normal  = cm.normal_at_station(s)      # unit right-hand normal in XY
+bearing = cm.bearing_at_station(s)     # azimuth in degrees (0=North, CW positive)
 ```
 
-Segments are cached; call `cm.invalidate_cache()` after programmatically modifying alignment `Points`.
+Elements are cached by `(Elements JSON, len(Points))` hash; call `cm.invalidate_cache()` after programmatically modifying alignment `Points`.
 
 Station labels are formatted as `"PK X+YY.YY"` (e.g. `"PK 1+050.00"`) — Eastern European highway convention, 1 PK = 100 m.
 

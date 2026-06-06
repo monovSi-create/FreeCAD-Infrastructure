@@ -3,30 +3,36 @@
 #
 # ViewProvider for InfraAlignment objects.
 # Handles only visual representation:
-#   - line color and width (depends on axis type)
+#   - line color and width (depends on axis subtype)
 #   - icon in model tree
 #   - right-click context menu
+#
+# By default the 3D object is hidden (Visibility = False):
+# the primary visualization is PlanView (2D engineering drawing).
 
 import os
 import FreeCAD as App
 import FreeCADGui as Gui
 
-# Line colors per axis type (R, G, B) in range 0.0-1.0
+
+# Line colors per axis subtype, RGB in [0.0, 1.0]
 COLORS = {
-    "Route":     (1.0, 0.5, 0.0),   # orange - main route axis
+    "Alignment": (1.0, 0.5, 0.0),   # orange - main alignment axis
     "Structure": (0.0, 0.5, 1.0),   # blue   - structure axis
+    "Route":     (1.0, 0.5, 0.0),   # legacy alias for Alignment
 }
 
 LINE_WIDTH = {
-    "Route":     3.0,
+    "Alignment": 3.0,
     "Structure": 2.0,
+    "Route":     3.0,
 }
 
 
 class InfraAlignmentViewProvider:
     """
     ViewProvider for InfraAlignment.
-    Loaded only when FreeCAD runs with GUI.
+    Loaded only when FreeCAD runs with GUI (FreeCAD.GuiUp == True).
     """
 
     def __init__(self, vobj):
@@ -34,12 +40,12 @@ class InfraAlignmentViewProvider:
         self._apply_visual(vobj)
 
     # -------------------------------------------------------------------------
-    #  Required FreeCAD ViewProvider methods
+    #  Required FreeCAD ViewProvider interface
     # -------------------------------------------------------------------------
 
     def attach(self, vobj):
         self.Object = vobj.Object
-        # —крываем в 3D - ось видна только в PlanView
+        # Hidden in 3D by default - primary visualization is PlanView
         vobj.Visibility = False
 
     def getDisplayModes(self, vobj):
@@ -62,7 +68,8 @@ class InfraAlignmentViewProvider:
             "Icons"
         )
         if obj and hasattr(obj, "AlignmentType"):
-            if obj.AlignmentType == "Route":
+            atype = obj.AlignmentType
+            if atype in ("Alignment", "Route"):
                 icon_path = os.path.join(icons_dir, "alignment_route.svg")
             else:
                 icon_path = os.path.join(icons_dir, "alignment_structure.svg")
@@ -85,15 +92,13 @@ class InfraAlignmentViewProvider:
     def setupContextMenu(self, vobj, menu):
         try:
             from ContextMenu.InfraContextMenu import build_context_menu
-            import FreeCADGui as Gui
             selection = Gui.Selection.getSelection()
             if not selection:
                 selection = [vobj.Object]
             build_context_menu(menu, selection)
         except Exception as e:
-            import FreeCAD as App
             App.Console.PrintError(
-                "[InfraAlignment] Context menu error: %s" % str(e)
+                "[InfraAlignment] Context menu error: %s\n" % str(e)
             )
         return True
 
@@ -104,12 +109,13 @@ class InfraAlignmentViewProvider:
         return None
 
     # -------------------------------------------------------------------------
+    #  Visual helpers
+    # -------------------------------------------------------------------------
 
     def _apply_visual(self, vobj):
-        """
         try:
             obj   = vobj.Object
-            atype = obj.AlignmentType if hasattr(obj, "AlignmentType") else "Route"
+            atype = obj.AlignmentType if hasattr(obj, "AlignmentType") else "Alignment"
             color = COLORS.get(atype, (0.5, 0.5, 0.5))
             width = LINE_WIDTH.get(atype, 2.0)
             vobj.LineColor  = color
@@ -120,32 +126,21 @@ class InfraAlignmentViewProvider:
             App.Console.PrintWarning(
                 "[InfraAlignment] ViewProvider._apply_visual: %s\n" % str(e)
             )
-         """
-        pass
-
-    def _cmd_add_points(self):
-        from InfraAlignment.InfraAlignmentCommands import AlignmentInteractiveHandler
-        handler = AlignmentInteractiveHandler(self.Object)
-        handler.start()
-
-    def _cmd_show_stationing(self):
-        App.Console.PrintMessage(
-            "[InfraAlignment] Show stationing - planned for v0.2\n"
-        )
 
 
 # -------------------------------------------------------------------------
-#  Attach helper
+#  Attach helper (called from factory commands after make_infra_alignment)
 # -------------------------------------------------------------------------
 
 def attach_view_provider(obj):
     """
-    Attach InfraAlignmentViewProvider to an object.
-    Call after make_infra_alignment().
+    Attach InfraAlignmentViewProvider to a newly created alignment object.
+    Must be called after make_infra_alignment() and before recompute().
 
     Example:
-        obj = make_infra_alignment("BridgeAxis", "Structure")
+        obj = make_infra_alignment("MainRoad", "Alignment")
         attach_view_provider(obj)
+        App.ActiveDocument.recompute()
     """
     if obj.ViewObject:
         InfraAlignmentViewProvider(obj.ViewObject)

@@ -2,9 +2,17 @@
 # Infrastructure Workbench - CoordinateManager/CoordinateManager.py
 #
 # Transforms coordinates between World CS (X,Y,Z) and Alignment CS (s,n,z):
-#   s - distance along axis from start (station, meters)
+#   s - distance along axis from alignment start (station, meters)
 #   n - lateral offset from axis (+ right, - left looking forward)
 #   z - elevation (world Z)
+#
+# Uses AlignmentElement objects from InfraAlignment/AlignmentElements.py
+# for geometry queries. Each element handles its own math (line, arc, etc.),
+# so CoordinateManager stays clean when new element types are added.
+#
+# Cache strategy:
+#   Elements are parsed once per unique (Elements JSON, len(Points)) hash.
+#   Call invalidate_cache() after programmatically modifying Points.
 
 import math
 import FreeCAD as App
@@ -13,7 +21,7 @@ from FreeCAD import Vector
 
 class CoordinateManager:
     """
-    Coordinate manager for InfraAlignment axis.
+    Coordinate manager for an InfraAlignment axis object.
 
     Usage:
         cm = CoordinateManager(alignment_obj)
@@ -21,6 +29,7 @@ class CoordinateManager:
         pt      = cm.station_to_world(s=150.0, n=3.5, z=10.0)
         pt      = cm.point_on_axis(s=150.0)
         normal  = cm.normal_at_station(s=150.0)
+        label   = cm.station_label(s=150.0)   # "PK 1+50.00"
     """
 
     def __init__(self, alignment_obj):
@@ -28,73 +37,50 @@ class CoordinateManager:
             raise ValueError("[CoordinateManager] alignment_obj is None")
         if not hasattr(alignment_obj, "Points"):
             raise ValueError(
-                "[CoordinateManager] Object is not InfraAlignment (no Points)"
+                "[CoordinateManager] Object is not an alignment (no Points property)"
             )
-        self._obj          = alignment_obj
-        self._segments     = None
-        self._total_length = None
-        self._points_hash  = None
+        self._obj      = alignment_obj
+        self._elements = None
+        self._cache_key = None
 
     # -------------------------------------------------------------------------
-    #  Public methods
+    #  Public API
     # -------------------------------------------------------------------------
 
     def world_to_station(self, point):
         """
-        Convert world point (X,Y,Z) to alignment coords (s, n, z).
+        Convert world point (X,Y,Z) to alignment coordinates (s, n, z).
 
-        Returns tuple (s, n, z):
-            s - station (meters from axis start)
-            n - lateral offset (+ right, - left)
-            z - elevation (world Z of input point)
+        Returns (s, n, z):
+            s - station in meters from axis start
+            n - lateral offset: positive = right, negative = left
+            z - elevation = point.z (world Z, axis Z is ignored here)
         """
-        segs = self._get_segments()
-        if not segs:
-            raise RuntimeError("[CoordinateManager] Axis has no segments")
+        elements = self._get_elements()
+        if not elements:
+            raise RuntimeError("[CoordinateManager] Axis has no elements")
 
-        best_s    = 0.0
-        best_n    = float("inf")
-        best_sign = 1.0
+        best_s     = 0.0
+        best_dist  = float("inf")
+        best_sign  = 1.0
 
-        for p1, p2, seg_len, cumlen in segs:
-            if seg_len < 1e-9:
-                continue
+        for elem in elements:
+            s_local, dist, sign = elem.project_point(point)
+            if dist < best_dist:
+                best_dist = dist
+                best_s    = elem.station_start + s_local
+                best_sign = sign
 
-            seg_vec = p2 - p1
-            t = _dot_xy(point - p1, seg_vec) / (seg_len ** 2)
-            t = max(0.0, min(1.0, t))
-
-            proj = Vector(
-                p1.x + seg_vec.x * t,
-                p1.y + seg_vec.y * t,
-                p1.z + seg_vec.z * t,
-            )
-
-            dist_xy = math.sqrt(
-                (point.x - proj.x) ** 2 +
-                (point.y - proj.y) ** 2
-            )
-
-            if dist_xy < abs(best_n):
-                best_n    = dist_xy
-                best_s    = cumlen + t * seg_len
-                # right normal: tangent (tx,ty) -> normal (ty,-tx)
-                nx =  seg_vec.y / seg_len
-                ny = -seg_vec.x / seg_len
-                diff_x = point.x - proj.x
-                diff_y = point.y - proj.y
-                best_sign = 1.0 if (diff_x * nx + diff_y * ny) >= 0 else -1.0
-
-        return (best_s, best_sign * best_n, point.z)
+        return (best_s, best_sign * best_dist, point.z)
 
     def station_to_world(self, s, n=0.0, z=None):
         """
-        Convert alignment coords (s, n, z) to world point (X,Y,Z).
+        Convert alignment coords (s, n) to world point.
 
         Args:
             s - station (meters)
-            n - lateral offset (+ right, - left), default 0
-            z - elevation; if None uses axis Z at station
+            n - lateral offset (+ right), default 0
+            z - elevation override; if None uses axis z at station
         """
         axis_pt = self.point_on_axis(s)
         normal  = self.normal_at_station(s)
@@ -107,70 +93,60 @@ class CoordinateManager:
 
     def point_on_axis(self, s):
         """Return world point on axis at station s."""
-        segs = self._get_segments()
-        if not segs:
-            raise RuntimeError("[CoordinateManager] Axis has no segments")
+        elements = self._get_elements()
+        if not elements:
+            raise RuntimeError("[CoordinateManager] Axis has no elements")
 
-        s = max(0.0, min(s, self._total_length))
+        total = elements[-1].station_end
+        s = max(0.0, min(s, total))
 
-        for p1, p2, seg_len, cumlen in segs:
-            if seg_len < 1e-9:
-                continue
-            if cumlen + seg_len >= s - 1e-9:
-                t = (s - cumlen) / seg_len
-                t = max(0.0, min(1.0, t))
-                return Vector(
-                    p1.x + (p2.x - p1.x) * t,
-                    p1.y + (p2.y - p1.y) * t,
-                    p1.z + (p2.z - p1.z) * t,
-                )
-
-        return Vector(segs[-1][1])
+        elem = self._element_at_station(s)
+        s_local = s - elem.station_start
+        return elem.point_at(s_local)
 
     def tangent_at_station(self, s):
-        """Return unit tangent vector at station s (3D)."""
-        segs = self._get_segments()
-        if not segs:
-            raise RuntimeError("[CoordinateManager] Axis has no segments")
+        """Return unit tangent Vector at station s."""
+        elements = self._get_elements()
+        if not elements:
+            raise RuntimeError("[CoordinateManager] Axis has no elements")
 
-        s = max(0.0, min(s, self._total_length))
-
-        for p1, p2, seg_len, cumlen in segs:
-            if seg_len < 1e-9:
-                continue
-            if cumlen + seg_len >= s - 1e-9:
-                seg = p2 - p1
-                return Vector(
-                    seg.x / seg_len,
-                    seg.y / seg_len,
-                    seg.z / seg_len,
-                )
-
-        p1, p2, seg_len, _ = segs[-1]
-        seg = p2 - p1
-        return Vector(seg.x / seg_len, seg.y / seg_len, seg.z / seg_len)
+        s = max(0.0, min(s, elements[-1].station_end))
+        elem = self._element_at_station(s)
+        return elem.tangent_at(s - elem.station_start)
 
     def normal_at_station(self, s):
         """
-        Return unit right-hand normal to axis in XY plane at station s.
-        'Right' = right side looking forward along axis. Z is always 0.
+        Return unit right-hand normal at station s.
+        'Right' = right side looking forward. Z component is always 0.
         """
         t = self.tangent_at_station(s)
-        length = math.sqrt(t.x ** 2 + t.y ** 2)
-        if length < 1e-9:
+        # Right normal: tangent rotated 90 degrees CW in XY
+        length_xy = math.sqrt(t.x*t.x + t.y*t.y)
+        if length_xy < 1e-9:
             return Vector(1.0, 0.0, 0.0)
-        return Vector(t.y / length, -t.x / length, 0.0)
+        return Vector(t.y / length_xy, -t.x / length_xy, 0.0)
+
+    def bearing_at_station(self, s):
+        """Return azimuth in degrees (0=North, CW positive) at station s."""
+        elements = self._get_elements()
+        if not elements:
+            return 0.0
+        s = max(0.0, min(s, elements[-1].station_end))
+        elem = self._element_at_station(s)
+        return elem.bearing_at(s - elem.station_start)
 
     def total_length(self):
         """Total axis length in meters."""
-        self._get_segments()
-        return self._total_length or 0.0
+        elements = self._get_elements()
+        if not elements:
+            return 0.0
+        return elements[-1].station_end
 
     def start_station(self):
-        """Return start station value from alignment properties."""
+        """Absolute start station from alignment properties (meters)."""
         obj = self._obj
         if hasattr(obj, "AlignmentType"):
-            if obj.AlignmentType == "Trassa":
+            if obj.AlignmentType in ("Alignment", "Route"):  # "Route" = legacy
                 return float(getattr(obj, "StartStation", 0.0))
             else:
                 return float(getattr(obj, "StationStart", 0.0))
@@ -178,7 +154,7 @@ class CoordinateManager:
 
     def station_label(self, s):
         """
-        Format station as string: 'PK 1+050.00'
+        Format station as 'PK X+YY.YY' string.
         s - distance from axis start (StartStation is added automatically).
         """
         absolute_s = s + self.start_station()
@@ -187,101 +163,111 @@ class CoordinateManager:
         return "PK %d+%.2f" % (pk, rest)
 
     def offset_point(self, s, offset, z=None):
-        """
-        Return world point for offset axis at station s.
-        Equivalent to station_to_world(s, offset, z).
-        """
+        """World point for offset axis at station s. Alias for station_to_world."""
         return self.station_to_world(s, offset, z)
 
     def build_offset_polyline(self, offset, step=1.0):
         """
-        Build list of world points for a parallel offset axis.
+        Build a list of world points for a parallel offset axis.
 
         Args:
-            offset - lateral offset from axis (meters)
-            step   - discretization step (meters), default 1.0
+            offset - lateral offset from axis (meters, + right)
+            step   - discretization step (meters)
 
         Returns:
-            list of Vector - offset axis points in world CS
-
-        Used for:
-            - displaying offset axis in Plan View
-            - building unfolded profile at offset
+            list of Vector
         """
-        segs = self._get_segments()
-        if not segs:
+        total = self.total_length()
+        if total < 1e-9:
             return []
 
         points = []
         s = 0.0
-        while s <= self._total_length + 1e-6:
+        while s <= total + 1e-6:
             points.append(self.station_to_world(s, offset))
             s += step
 
-        end_pt = self.station_to_world(self._total_length, offset)
+        end_pt = self.station_to_world(total, offset)
         if not points or (end_pt - points[-1]).Length > 1e-3:
             points.append(end_pt)
 
         return points
 
     def invalidate_cache(self):
-        """Force cache reset. Call after changing alignment Points."""
-        self._segments     = None
-        self._total_length = None
-        self._points_hash  = None
+        """Force element cache reset. Call after modifying alignment Points."""
+        self._elements  = None
+        self._cache_key = None
 
     # -------------------------------------------------------------------------
     #  Private
     # -------------------------------------------------------------------------
 
-    def _get_segments(self):
+    def _get_elements(self):
         """
-        Build and cache segment list.
-        Each item: (p1, p2, seg_len, cumlen_before_segment)
-        Cache is invalidated when Points list changes.
+        Return cached list of AlignmentElement objects.
+
+        Priority:
+          1. Parse Elements JSON property (built by InfraAlignmentFeature.execute)
+          2. Fall back to building LineElements directly from Points
+             (handles the case where execute() has not been called yet)
         """
+        cache_key = self._build_cache_key()
+        if self._elements is not None and self._cache_key == cache_key:
+            return self._elements
+
+        self._cache_key = cache_key
+        self._elements  = []
+
+        # Try Elements JSON first
+        if hasattr(self._obj, "Elements") and self._obj.Elements:
+            try:
+                from InfraAlignment.AlignmentElements import deserialize_elements
+                elems = deserialize_elements(self._obj.Elements)
+                if elems:
+                    self._elements = elems
+                    return self._elements
+            except Exception as e:
+                App.Console.PrintWarning(
+                    "[CoordinateManager] Could not parse Elements JSON: %s\n" % str(e)
+                )
+
+        # Fallback: build from Points directly
         pts = self._obj.Points
-        current_hash = (id(pts), len(pts))
+        if pts and len(pts) >= 2:
+            from InfraAlignment.AlignmentElements import build_elements_from_points
+            self._elements = build_elements_from_points(pts)
 
-        if self._segments is not None and self._points_hash == current_hash:
-            return self._segments
+        return self._elements
 
-        self._points_hash  = current_hash
-        self._segments     = []
-        self._total_length = 0.0
+    def _build_cache_key(self):
+        """Build a hashable key that changes when the alignment geometry changes."""
+        elements_json = getattr(self._obj, "Elements", "")
+        pts = self._obj.Points
+        return (elements_json, len(pts))
 
-        if not pts or len(pts) < 2:
-            return self._segments
-
-        for i in range(len(pts) - 1):
-            p1 = Vector(pts[i])
-            p2 = Vector(pts[i + 1])
-            seg = p2 - p1
-            seg_len = math.sqrt(seg.x**2 + seg.y**2 + seg.z**2)
-
-            if seg_len < 1e-9:
-                continue
-
-            self._segments.append((p1, p2, seg_len, self._total_length))
-            self._total_length += seg_len
-
-        return self._segments
+    def _element_at_station(self, s):
+        """
+        Return the element that contains station s.
+        Elements are sorted by station_start; uses linear search (fast for typical counts).
+        """
+        elements = self._elements
+        # Walk backwards from end (common case: station near end)
+        for elem in reversed(elements):
+            if elem.station_start <= s + 1e-9:
+                return elem
+        return elements[0]
 
 
 # -------------------------------------------------------------------------
-#  Module-level helpers
+#  Module-level convenience
 # -------------------------------------------------------------------------
-
-def _dot_xy(a, b):
-    """Dot product in XY only (Z ignored)."""
-    return a.x * b.x + a.y * b.y
-
 
 def get_manager(alignment_obj):
     """
-    Factory: create CoordinateManager for an alignment object.
+    Create a CoordinateManager for an alignment object.
 
     Example:
+        from CoordinateManager.CoordinateManager import get_manager
         cm = get_manager(App.ActiveDocument.InfraAlignment)
         pt = cm.station_to_world(150.0, 3.5, 10.0)
     """
