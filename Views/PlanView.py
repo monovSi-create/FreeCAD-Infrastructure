@@ -79,8 +79,11 @@ class PlanView(QtWidgets.QWidget):
         if alignment is not None:
             self._load_alignment(alignment)
 
-        self._input_mode = None # None | "add_points"
-        self._input_target = None # InfraAlignment obj
+        self._input_mode = None  # None | "add_points"
+        self._input_target = None
+
+        # AlignmentEditMode (created lazily on first alignment load)
+        self._edit_mode = None
 
     def start_add_points(self, obj):
         """Activate point-input mode.Called from context menu."""
@@ -189,6 +192,9 @@ class PlanView(QtWidgets.QWidget):
         bus.subscribe("view_reset",        self._on_view_reset,        self)
 
     def closeEvent(self, event):
+        if self._edit_mode is not None:
+            self._edit_mode.deactivate()
+            self._edit_mode = None
         from Views.ViewSyncBus import get_bus
         get_bus().unsubscribe_all(self)
         super().closeEvent(event)
@@ -206,6 +212,8 @@ class PlanView(QtWidgets.QWidget):
         alignment = event.data.get("alignment")
         if alignment is self._alignment:
             self._scene.update_alignment(alignment)
+            if self._edit_mode is not None:
+                self._edit_mode.refresh()
 
     def _on_section_changed(self, event):
         section = event.data.get("section")
@@ -232,6 +240,17 @@ class PlanView(QtWidgets.QWidget):
     def _load_alignment(self, alignment):
         self._alignment = alignment
         self._scene.full_rebuild(alignment)
+
+        # Create edit mode once; set_alignment rebuilds handles after full_rebuild
+        if self._edit_mode is None:
+            from Views.AlignmentEditMode import AlignmentEditMode
+            self._edit_mode = AlignmentEditMode(self._scene, self._view, self)
+
+        if alignment is not None and len(alignment.Points) >= 1:
+            self._edit_mode.set_alignment(alignment)
+        else:
+            self._edit_mode.deactivate()
+
         QtCore.QTimer.singleShot(50, self._fit_all)
 
     # -------------------------------------------------------------------------
@@ -623,11 +642,26 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
             self._panning   = True
             self._pan_start = event.pos()
             self.setCursor(Qt.ClosedHandCursor)
-        elif event.button() == Qt.LeftButton:
+            super().mousePressEvent(event)
+            return
+
+        plan_view = self.parent()
+        edit_mode = getattr(plan_view, "_edit_mode", None)
+
+        # Route to edit mode first (it handles both LMB and RMB)
+        if edit_mode and edit_mode.is_active():
+            scene_pt = self.mapToScene(event.pos())
+            wx = scene_pt.x()
+            wy = -scene_pt.y()
+            if edit_mode.handle_press(event, scene_pt.x(), scene_pt.y(), wx, wy):
+                event.accept()
+                return
+
+        if event.button() == Qt.LeftButton:
             self._handle_click(event)
         elif event.button() == Qt.RightButton:
-            if getattr(self.parent(), "_input_mode", None) == "add_points":
-                self.parent()._stop_add_points()
+            if getattr(plan_view, "_input_mode", None) == "add_points":
+                plan_view._stop_add_points()
                 event.accept()
                 return
         super().mousePressEvent(event)
@@ -636,6 +670,15 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
         if event.button() == Qt.MiddleButton:
             self._panning = False
             self.setCursor(Qt.ArrowCursor)
+        elif event.button() == Qt.LeftButton:
+            plan_view = self.parent()
+            edit_mode = getattr(plan_view, "_edit_mode", None)
+            if edit_mode and edit_mode.is_active():
+                scene_pt = self.mapToScene(event.pos())
+                edit_mode.handle_release(
+                    event, scene_pt.x(), scene_pt.y(),
+                    scene_pt.x(), -scene_pt.y()
+                )
         super().mouseReleaseEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -652,7 +695,15 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
 
         # Emit world coordinates (invert Y back to world)
         scene_pt = self.mapToScene(event.pos())
-        self.coord_changed.emit(scene_pt.x(), -scene_pt.y())
+        wx = scene_pt.x()
+        wy = -scene_pt.y()
+        self.coord_changed.emit(wx, wy)
+
+        # Route to edit mode
+        plan_view = self.parent()
+        edit_mode = getattr(plan_view, "_edit_mode", None)
+        if edit_mode and edit_mode.is_active():
+            edit_mode.handle_move(event, scene_pt.x(), scene_pt.y(), wx, wy)
 
         super().mouseMoveEvent(event)
 
@@ -703,22 +754,24 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
     # -------------------------------------------------------------------------
     
     def keyPressEvent(self, event):
+        plan_view = self.parent()
+
+        # Edit mode gets first chance at all keys
+        edit_mode = getattr(plan_view, "_edit_mode", None)
+        if edit_mode and edit_mode.is_active():
+            if edit_mode.handle_key(event):
+                event.accept()
+                return
+
+        # Legacy: ESC cancels add_points mode
         if event.key() == Qt.Key_Escape:
-            plan_view = self._get_plan_view()
-            if plan_view and getattr(plan_view, "_input_mode", None) == "add_points":
+            if getattr(plan_view, "_input_mode", None) == "add_points":
                 plan_view._stop_add_points()
                 event.accept()
                 return
+
         super().keyPressEvent(event)
     
-    def _get_plan_view(self):
-        from Views.PlanView import PlanView
-        w = self.parent()
-        while w is not None:
-            if isinstance(w, PlanView):
-                return w
-            w = w.parent()
-        return None
 
 
 # -------------------------------------------------------------------------

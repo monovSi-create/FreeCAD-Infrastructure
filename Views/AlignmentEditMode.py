@@ -1,0 +1,875 @@
+# -*- coding: utf-8 -*-
+# Infrastructure Workbench - Views/AlignmentEditMode.py
+#
+# AlignmentEditMode - interactive PI point editing for Plan View.
+#
+# Features:
+#   1. Drag PI points (LMB on handle + drag)
+#   2. Delete selected point (X key)
+#   3. Insert point on segment (I key when segment selected + LMB)
+#   4. Add point at end (I key when nothing selected + LMB)
+#   5. Tabular geometry editor (RMB on axis -> "Edit Geometry...")
+#   6. Insert arc between two adjacent segments
+#      (select two segments -> I key -> drag cursor to set radius -> LMB)
+#
+# Sub-states:
+#   IDLE          - handles visible, hover highlighting active
+#   DRAG_POINT    - dragging a PI point handle
+#   SEG_SELECTED  - one segment highlighted/selected
+#   TWO_SEG       - two adjacent segments selected (arc mode ready)
+#   INSERT_SEG    - I pressed, inserting point on selected segment
+#   INSERT_END    - I pressed with no segment, appending to end
+#   ARC_PREVIEW   - cursor controls arc radius, live preview shown
+#
+# Coordinate system:
+#   scene_x = world_x,   scene_y = -world_y  (Qt Y flipped)
+
+import math
+import json
+
+import FreeCAD as App
+from FreeCAD import Vector
+
+from PySide2 import QtWidgets, QtCore, QtGui
+from PySide2.QtCore import Qt, QPointF
+from PySide2.QtGui import QPen, QBrush, QColor, QFont
+
+
+# Sub-state constants
+IDLE         = "idle"
+DRAG_POINT   = "drag"
+SEG_SELECTED = "seg_sel"
+TWO_SEG      = "two_seg"
+INSERT_SEG   = "ins_seg"
+INSERT_END   = "ins_end"
+ARC_PREVIEW  = "arc_prev"
+
+# Visual constants
+COLOR_HANDLE_NORMAL   = QColor(255, 140,   0, 220)
+COLOR_HANDLE_HOVER    = QColor(255, 220,   0, 255)
+COLOR_HANDLE_SELECTED = QColor(255,  40,  40, 255)
+COLOR_SEG_SELECTED    = QColor( 30, 150, 255, 230)
+COLOR_PREVIEW         = QColor(100, 200, 100, 220)
+COLOR_ARC_PREVIEW     = QColor( 30, 150, 255, 220)
+
+HANDLE_RADIUS_PX = 7    # visual radius in screen pixels
+HIT_RADIUS_PX    = 12   # click detection radius in screen pixels
+SEG_HIT_PX       = 8    # segment click detection in screen pixels
+
+
+class AlignmentEditMode:
+    """
+    Interactive alignment PI editing for Plan View.
+
+    Created by PlanView when an alignment is loaded.
+    Receives mouse/keyboard events routed from PlanGraphicsView.
+
+    Call refresh() after the scene is fully rebuilt to re-add handles.
+    Call set_alignment(obj) when switching to a different alignment.
+    Call deactivate() to remove all edit items and stop editing.
+    """
+
+    def __init__(self, scene, graphics_view, plan_view):
+        self._scene = scene
+        self._gview = graphics_view
+        self._pview = plan_view
+
+        self._obj     = None
+        self._state   = IDLE
+        self._active  = False
+
+        # Selection state
+        self._sel_pt_idx  = None   # selected PI point index
+        self._hover_pt_idx = None  # hovered PI point index
+        self._sel_seg_idx  = None  # first selected segment index
+        self._sel_seg2_idx = None  # second selected segment (arc mode)
+
+        # Drag state
+        self._drag_pt_idx  = None
+        self._drag_orig    = None  # (x, y, z) original point position
+
+        # Arc preview state
+        self._arc_radius   = 0.0
+
+        # Graphics items
+        self._handles      = []   # QGraphicsEllipseItem per PI
+        self._preview      = []   # temporary overlay items
+
+    # -------------------------------------------------------------------------
+    #  Lifecycle
+    # -------------------------------------------------------------------------
+
+    def is_active(self):
+        return self._active and self._obj is not None
+
+    def set_alignment(self, obj):
+        """Bind to a new alignment object and rebuild handles."""
+        self._obj   = obj
+        self._state = IDLE
+        self._reset_selection()
+        self._clear_preview()
+        self._rebuild_handles()
+        self._active = True
+
+    def refresh(self):
+        """Re-add handles after scene was cleared by full_rebuild()."""
+        self._clear_preview()
+        if self._obj is not None:
+            self._rebuild_handles()
+
+    def deactivate(self):
+        """Remove all edit graphics and stop editing."""
+        self._clear_handles()
+        self._clear_preview()
+        self._active = False
+        self._obj    = None
+
+    # -------------------------------------------------------------------------
+    #  Event routing (called from PlanGraphicsView)
+    # -------------------------------------------------------------------------
+
+    def handle_press(self, event, scene_x, scene_y, world_x, world_y):
+        """
+        Process a mouse press event.
+        Returns True if the event was consumed.
+        """
+        if not self.is_active():
+            return False
+
+        if event.button() == Qt.LeftButton:
+            return self._on_lmb(world_x, world_y, event)
+        elif event.button() == Qt.RightButton:
+            return self._on_rmb(world_x, world_y, event)
+        return False
+
+    def handle_move(self, event, scene_x, scene_y, world_x, world_y):
+        """
+        Process a mouse move event.
+        Returns True if view should suppress default handling.
+        """
+        if not self.is_active():
+            return False
+
+        if self._state == DRAG_POINT:
+            self._update_drag(world_x, world_y)
+            return True
+
+        if self._state in (INSERT_SEG, INSERT_END):
+            self._update_insert_preview(world_x, world_y)
+            return True
+
+        if self._state == ARC_PREVIEW:
+            self._update_arc_preview(world_x, world_y)
+            return True
+
+        # Hover highlighting in IDLE and SEG_SELECTED states
+        self._update_hover(world_x, world_y)
+        return False
+
+    def handle_release(self, event, scene_x, scene_y, world_x, world_y):
+        """Process a mouse release event."""
+        if not self.is_active():
+            return False
+
+        if event.button() == Qt.LeftButton and self._state == DRAG_POINT:
+            self._commit_drag(world_x, world_y)
+            return True
+
+        return False
+
+    def handle_key(self, event):
+        """
+        Process a key press event.
+        Returns True if the event was consumed.
+        """
+        if not self.is_active():
+            return False
+
+        key = event.key()
+
+        if key == Qt.Key_Escape:
+            if self._state != IDLE:
+                self._cancel()
+                return True
+
+        elif key == Qt.Key_X:
+            if self._sel_pt_idx is not None and self._state == IDLE:
+                self._delete_selected_point()
+                return True
+
+        elif key == Qt.Key_I:
+            if self._state == TWO_SEG:
+                # Enter arc preview mode
+                self._state = ARC_PREVIEW
+                self._pview._status.setText(
+                    "Move cursor to set radius  |  LMB = confirm  |  ESC = cancel"
+                )
+                return True
+            elif self._state == SEG_SELECTED and self._sel_seg_idx is not None:
+                # Enter insert-on-segment mode
+                self._state = INSERT_SEG
+                self._gview.setCursor(Qt.CrossCursor)
+                self._pview._status.setText(
+                    "LMB = insert point on segment  |  ESC = cancel"
+                )
+                return True
+            else:
+                # Enter add-to-end mode
+                self._state = INSERT_END
+                self._sel_seg_idx  = None
+                self._sel_seg2_idx = None
+                self._gview.setCursor(Qt.CrossCursor)
+                self._pview._status.setText(
+                    "LMB = add point at end  |  ESC = finish"
+                )
+                return True
+
+        return False
+
+    # -------------------------------------------------------------------------
+    #  LMB dispatch
+    # -------------------------------------------------------------------------
+
+    def _on_lmb(self, world_x, world_y, event):
+        # Consume click in transient modes
+        if self._state == INSERT_SEG:
+            self._insert_on_segment(world_x, world_y)
+            return True
+
+        if self._state == INSERT_END:
+            self._add_to_end(world_x, world_y)
+            return True
+
+        if self._state == ARC_PREVIEW:
+            self._commit_arc()
+            return True
+
+        # Check PI point handles first
+        pt_idx = self._find_handle(world_x, world_y)
+        if pt_idx is not None:
+            self._sel_pt_idx   = pt_idx
+            self._sel_seg_idx  = None
+            self._sel_seg2_idx = None
+            self._clear_preview()
+            self._state        = DRAG_POINT
+            self._drag_pt_idx  = pt_idx
+            pts = self._obj.Points
+            p   = pts[pt_idx]
+            self._drag_orig = (p.x, p.y, p.z)
+            self._refresh_handles()
+            return True
+
+        # Check segment hit
+        seg_idx = self._find_segment(world_x, world_y)
+        if seg_idx is not None:
+            return self._on_segment_click(seg_idx)
+
+        # Clicked on empty space: deselect
+        self._reset_selection()
+        self._clear_preview()
+        self._state = IDLE
+        self._refresh_handles()
+        return False
+
+    def _on_segment_click(self, seg_idx):
+        if self._state == SEG_SELECTED:
+            if self._sel_seg_idx == seg_idx:
+                # Toggle deselect
+                self._reset_selection()
+                self._clear_preview()
+                self._state = IDLE
+                self._refresh_handles()
+                return True
+
+            # Check adjacency for arc mode
+            first = self._sel_seg_idx
+            if first is not None and abs(seg_idx - first) == 1:
+                self._sel_seg2_idx = seg_idx
+                self._sel_pt_idx   = None
+                self._state = TWO_SEG
+                self._pview._status.setText(
+                    "I = insert arc  |  ESC = cancel"
+                )
+                self._draw_seg_highlights()
+                return True
+
+        # Select this segment
+        self._sel_seg_idx  = seg_idx
+        self._sel_seg2_idx = None
+        self._sel_pt_idx   = None
+        self._state = SEG_SELECTED
+        self._pview._status.setText(
+            "I = insert point  |  click adjacent segment = arc mode  |  ESC = cancel"
+        )
+        self._clear_preview()
+        self._refresh_handles()
+        self._draw_seg_highlights()
+        return True
+
+    # -------------------------------------------------------------------------
+    #  RMB dispatch
+    # -------------------------------------------------------------------------
+
+    def _on_rmb(self, world_x, world_y, event):
+        if self._state in (INSERT_SEG, INSERT_END, ARC_PREVIEW):
+            self._cancel()
+            return True
+
+        # Context menu when hovering axis
+        pt_idx  = self._find_handle(world_x, world_y)
+        seg_idx = self._find_segment(world_x, world_y)
+        if pt_idx is not None or seg_idx is not None:
+            self._show_context_menu(seg_idx)
+            return True
+
+        return False
+
+    # -------------------------------------------------------------------------
+    #  Point drag
+    # -------------------------------------------------------------------------
+
+    def _update_drag(self, world_x, world_y):
+        idx = self._drag_pt_idx
+        if idx is None or idx >= len(self._handles):
+            return
+
+        # Move handle visually
+        self._handles[idx].setPos(world_x, -world_y)
+
+        # Draw preview lines to neighbors
+        self._clear_preview()
+        self._draw_drag_preview(world_x, world_y, idx)
+
+    def _commit_drag(self, world_x, world_y):
+        idx = self._drag_pt_idx
+        if idx is None:
+            return
+
+        pts = list(self._obj.Points)
+        orig_z = self._drag_orig[2] if self._drag_orig else 0.0
+        pts[idx] = Vector(world_x, world_y, orig_z)
+        self._obj.Points = pts
+
+        # Reset state BEFORE notify (callbacks are synchronous)
+        self._state       = IDLE
+        self._drag_pt_idx = None
+        self._drag_orig   = None
+        self._clear_preview()
+
+        App.ActiveDocument.recompute()
+        _notify_changed(self._obj)
+
+    # -------------------------------------------------------------------------
+    #  Point insertion on segment
+    # -------------------------------------------------------------------------
+
+    def _update_insert_preview(self, world_x, world_y):
+        self._clear_preview()
+        pts = self._obj.Points
+
+        if self._state == INSERT_SEG and self._sel_seg_idx is not None:
+            seg_idx = self._sel_seg_idx
+            if seg_idx + 1 >= len(pts):
+                return
+            p1 = pts[seg_idx]
+            p2 = pts[seg_idx + 1]
+
+            pen = QPen(COLOR_PREVIEW, 2.0)
+            pen.setCosmetic(True)
+            pen.setStyle(Qt.DashLine)
+
+            self._add_preview_line(p1.x, -p1.y, world_x, -world_y, pen, 60)
+            self._add_preview_line(world_x, -world_y, p2.x, -p2.y, pen, 60)
+            self._add_preview_handle(world_x, -world_y, COLOR_PREVIEW)
+
+        elif self._state == INSERT_END:
+            if not pts:
+                return
+            last = pts[-1]
+            pen = QPen(COLOR_PREVIEW, 2.0)
+            pen.setCosmetic(True)
+            self._add_preview_line(last.x, -last.y, world_x, -world_y, pen, 60)
+            self._add_preview_handle(world_x, -world_y, COLOR_PREVIEW)
+
+    def _insert_on_segment(self, world_x, world_y):
+        seg_idx = self._sel_seg_idx
+        if seg_idx is None:
+            return
+
+        pts = list(self._obj.Points)
+        new_pt = Vector(world_x, world_y, 0.0)
+        pts.insert(seg_idx + 1, new_pt)
+        self._obj.Points = pts
+
+        # Shift CurveParams indices above insertion point
+        self._shift_curve_params(seg_idx + 1, +1)
+
+        self._clear_preview()
+        self._state       = IDLE
+        self._sel_seg_idx = None
+        self._gview.setCursor(Qt.ArrowCursor)
+        self._pview._status.setText("")
+
+        App.ActiveDocument.recompute()
+        _notify_changed(self._obj)
+
+    def _add_to_end(self, world_x, world_y):
+        pts = list(self._obj.Points)
+        pts.append(Vector(world_x, world_y, 0.0))
+        self._obj.Points = pts
+
+        self._clear_preview()
+        # Stay in INSERT_END so user can keep clicking to add more points
+        App.ActiveDocument.recompute()
+        _notify_changed(self._obj)
+
+    # -------------------------------------------------------------------------
+    #  Point deletion
+    # -------------------------------------------------------------------------
+
+    def _delete_selected_point(self):
+        idx = self._sel_pt_idx
+        if idx is None:
+            return
+
+        pts = list(self._obj.Points)
+        if len(pts) <= 2:
+            self._pview._status.setText("Need at least 2 PI points.")
+            return
+
+        pts.pop(idx)
+        self._obj.Points = pts
+        self._remove_curve_param(idx)
+        self._shift_curve_params(idx, -1)
+
+        self._sel_pt_idx = None
+        self._state      = IDLE
+
+        App.ActiveDocument.recompute()
+        _notify_changed(self._obj)
+
+    # -------------------------------------------------------------------------
+    #  Arc insertion
+    # -------------------------------------------------------------------------
+
+    def _update_arc_preview(self, world_x, world_y):
+        self._clear_preview()
+
+        if self._sel_seg_idx is None or self._sel_seg2_idx is None:
+            return
+
+        s1 = min(self._sel_seg_idx, self._sel_seg2_idx)
+        pts = self._obj.Points
+        if s1 + 2 >= len(pts):
+            return
+
+        p0   = pts[s1]        # start of first tangent
+        p_pi = pts[s1 + 1]    # PI (intersection point)
+        p2   = pts[s1 + 2]    # end of second tangent
+
+        arc_data = _compute_arc_at_pi(p0, p_pi, p2, None)
+        if arc_data is None:
+            return
+
+        t_in_x, t_in_y, t_out_x, t_out_y, delta, len_in, len_out, direction = arc_data
+
+        # Cursor distance from PI = requested tangent length
+        dx_c = world_x - p_pi.x
+        dy_c = world_y - p_pi.y
+        TL_cursor = math.sqrt(dx_c*dx_c + dy_c*dy_c)
+        if TL_cursor < 0.5:
+            return
+
+        TL_max = min(len_in * 0.95, len_out * 0.95)
+        TL = min(TL_cursor, TL_max)
+        if TL < 0.5:
+            return
+
+        tan_half = math.tan(delta / 2.0)
+        if abs(tan_half) < 1e-9:
+            return
+
+        radius = TL / tan_half
+        self._arc_radius = radius
+
+        bearing_start = math.degrees(math.atan2(t_in_x, t_in_y)) % 360.0
+        arc_start = Vector(p_pi.x - t_in_x*TL, p_pi.y - t_in_y*TL, p_pi.z)
+        arc_end   = Vector(p_pi.x + t_out_x*TL, p_pi.y + t_out_y*TL, p_pi.z)
+        arc_length = radius * delta
+
+        pen_dash = QPen(COLOR_ARC_PREVIEW, 2.0)
+        pen_dash.setCosmetic(True)
+        pen_dash.setStyle(Qt.DashLine)
+
+        # Shortened incoming tangent
+        self._add_preview_line(p0.x, -p0.y, arc_start.x, -arc_start.y, pen_dash, 60)
+        # Shortened outgoing tangent
+        self._add_preview_line(arc_end.x, -arc_end.y, p2.x, -p2.y, pen_dash, 60)
+
+        # Arc itself
+        try:
+            from InfraAlignment.AlignmentElements import ArcElement
+            arc_elem = ArcElement(0, arc_start, bearing_start, radius, arc_length, direction)
+            steps = max(8, int(math.degrees(delta)))
+            pts_arc = []
+            for k in range(steps + 1):
+                ap = arc_elem.point_at(arc_length * k / steps)
+                pts_arc.append((ap.x, -ap.y))
+
+            pen_arc = QPen(COLOR_ARC_PREVIEW, 2.5)
+            pen_arc.setCosmetic(True)
+            for k in range(len(pts_arc) - 1):
+                self._add_preview_line(
+                    pts_arc[k][0], pts_arc[k][1],
+                    pts_arc[k+1][0], pts_arc[k+1][1],
+                    pen_arc, 60
+                )
+
+            # Radius label near arc midpoint
+            if pts_arc:
+                mid = pts_arc[len(pts_arc) // 2]
+                lbl = self._scene.addSimpleText("R=%.1f m" % radius, QFont("Arial", 0))
+                lbl.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+                lbl.setPos(mid[0], mid[1])
+                lbl.setBrush(QBrush(QColor(0, 90, 200)))
+                lbl.setZValue(62)
+                self._preview.append(lbl)
+        except Exception as exc:
+            App.Console.PrintWarning("[AlignmentEditMode] Arc preview error: %s\n" % str(exc))
+
+    def _commit_arc(self):
+        if self._arc_radius < 0.1:
+            return
+        if self._sel_seg_idx is None or self._sel_seg2_idx is None:
+            return
+
+        s1 = min(self._sel_seg_idx, self._sel_seg2_idx)
+        pi_idx = s1 + 1
+
+        params = self._read_curve_params()
+        params[str(pi_idx)] = {"type": "Arc", "radius": self._arc_radius}
+        self._write_curve_params(params)
+
+        self._arc_radius   = 0.0
+        self._clear_preview()
+        self._reset_selection()
+        self._state = IDLE
+        self._gview.setCursor(Qt.ArrowCursor)
+        self._pview._status.setText("")
+
+        App.ActiveDocument.recompute()
+        _notify_changed(self._obj)
+
+    # -------------------------------------------------------------------------
+    #  Context menu
+    # -------------------------------------------------------------------------
+
+    def _show_context_menu(self, seg_idx):
+        menu = QtWidgets.QMenu(self._pview)
+        act_edit = menu.addAction("Edit Geometry...")
+
+        act_remove_arc = None
+        if seg_idx is not None:
+            pi_idx = seg_idx + 1
+            params = self._read_curve_params()
+            if str(pi_idx) in params:
+                act_remove_arc = menu.addAction(
+                    "Remove Arc at PI %d" % pi_idx
+                )
+
+        chosen = menu.exec_(QtGui.QCursor.pos())
+
+        if chosen == act_edit:
+            self._open_geometry_editor()
+        elif act_remove_arc and chosen == act_remove_arc:
+            self._remove_arc_at(pi_idx)
+
+    def _open_geometry_editor(self):
+        from Views.AlignmentGeometryEditor import AlignmentGeometryEditor
+        dlg = AlignmentGeometryEditor(self._obj, self._pview)
+        if dlg.exec_() == QtWidgets.QDialog.Accepted:
+            App.ActiveDocument.recompute()
+            _notify_changed(self._obj)
+
+    def _remove_arc_at(self, pi_idx):
+        params = self._read_curve_params()
+        key = str(pi_idx)
+        if key in params:
+            del params[key]
+            self._write_curve_params(params)
+            App.ActiveDocument.recompute()
+            _notify_changed(self._obj)
+
+    # -------------------------------------------------------------------------
+    #  Visual handles
+    # -------------------------------------------------------------------------
+
+    def _rebuild_handles(self):
+        self._clear_handles()
+        if self._obj is None:
+            return
+        pts = self._obj.Points
+        for i, pt in enumerate(pts):
+            color = self._handle_color(i)
+            item = QtWidgets.QGraphicsEllipseItem(
+                -HANDLE_RADIUS_PX, -HANDLE_RADIUS_PX,
+                HANDLE_RADIUS_PX * 2, HANDLE_RADIUS_PX * 2
+            )
+            item.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+            item.setPos(pt.x, -pt.y)
+            item.setPen(QPen(color, 2))
+            item.setBrush(QBrush(QColor(color.red(), color.green(), color.blue(), 80)))
+            item.setZValue(50)
+            self._scene.addItem(item)
+            self._handles.append(item)
+
+    def _refresh_handles(self):
+        """Update handle colors without full rebuild."""
+        for i, item in enumerate(self._handles):
+            color = self._handle_color(i)
+            item.setPen(QPen(color, 2))
+            item.setBrush(QBrush(QColor(color.red(), color.green(), color.blue(), 80)))
+
+    def _handle_color(self, idx):
+        if idx == self._sel_pt_idx:
+            return COLOR_HANDLE_SELECTED
+        if idx == self._hover_pt_idx:
+            return COLOR_HANDLE_HOVER
+        return COLOR_HANDLE_NORMAL
+
+    def _clear_handles(self):
+        for item in self._handles:
+            if item.scene() is not None:
+                self._scene.removeItem(item)
+        self._handles.clear()
+
+    # -------------------------------------------------------------------------
+    #  Preview items
+    # -------------------------------------------------------------------------
+
+    def _clear_preview(self):
+        for item in self._preview:
+            if item.scene() is not None:
+                self._scene.removeItem(item)
+        self._preview.clear()
+
+    def _add_preview_line(self, x1, y1, x2, y2, pen, z=60):
+        line = self._scene.addLine(x1, y1, x2, y2, pen)
+        line.setZValue(z)
+        self._preview.append(line)
+
+    def _add_preview_handle(self, scene_x, scene_y, color):
+        item = QtWidgets.QGraphicsEllipseItem(-8, -8, 16, 16)
+        item.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+        item.setPos(scene_x, scene_y)
+        item.setPen(QPen(color, 2))
+        item.setBrush(QBrush(QColor(color.red(), color.green(), color.blue(), 160)))
+        item.setZValue(61)
+        self._scene.addItem(item)
+        self._preview.append(item)
+
+    def _draw_drag_preview(self, world_x, world_y, idx):
+        pts = self._obj.Points
+        pen = QPen(QColor(255, 140, 0, 160), 2.0)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+
+        if idx > 0:
+            p = pts[idx - 1]
+            self._add_preview_line(p.x, -p.y, world_x, -world_y, pen, 55)
+        if idx < len(pts) - 1:
+            p = pts[idx + 1]
+            self._add_preview_line(world_x, -world_y, p.x, -p.y, pen, 55)
+
+    def _draw_seg_highlights(self):
+        self._clear_preview()
+        pts = self._obj.Points
+        pen = QPen(COLOR_SEG_SELECTED, 4.0)
+        pen.setCosmetic(True)
+
+        for si in (self._sel_seg_idx, self._sel_seg2_idx):
+            if si is None or si + 1 >= len(pts):
+                continue
+            p1 = pts[si]
+            p2 = pts[si + 1]
+            self._add_preview_line(p1.x, -p1.y, p2.x, -p2.y, pen, 48)
+
+    # -------------------------------------------------------------------------
+    #  Hover detection
+    # -------------------------------------------------------------------------
+
+    def _update_hover(self, world_x, world_y):
+        new_hover = self._find_handle(world_x, world_y)
+        if new_hover != self._hover_pt_idx:
+            self._hover_pt_idx = new_hover
+            self._refresh_handles()
+
+    # -------------------------------------------------------------------------
+    #  Hit testing
+    # -------------------------------------------------------------------------
+
+    def _find_handle(self, world_x, world_y):
+        """Return index of the nearest PI handle within HIT_RADIUS_PX, or None."""
+        threshold = self._px_to_world(HIT_RADIUS_PX)
+        best_idx  = None
+        best_dist = float("inf")
+
+        for i, item in enumerate(self._handles):
+            hx = item.x()          # scene X = world X
+            hy = -item.y()         # scene Y = -world Y
+            dx = world_x - hx
+            dy = world_y - hy
+            d  = math.sqrt(dx*dx + dy*dy)
+            if d < threshold and d < best_dist:
+                best_dist = d
+                best_idx  = i
+
+        return best_idx
+
+    def _find_segment(self, world_x, world_y):
+        """Return index of the nearest segment within SEG_HIT_PX, or None."""
+        threshold = self._px_to_world(SEG_HIT_PX)
+        pts = self._obj.Points
+        best_idx  = None
+        best_dist = float("inf")
+
+        for i in range(len(pts) - 1):
+            p1 = pts[i]
+            p2 = pts[i + 1]
+            dx = p2.x - p1.x
+            dy = p2.y - p1.y
+            len2 = dx*dx + dy*dy
+            if len2 < 1e-12:
+                continue
+            t  = max(0.0, min(1.0, ((world_x - p1.x)*dx + (world_y - p1.y)*dy) / len2))
+            proj_x = p1.x + dx*t
+            proj_y = p1.y + dy*t
+            dist = math.sqrt((world_x - proj_x)**2 + (world_y - proj_y)**2)
+            if dist < threshold and dist < best_dist:
+                best_dist = dist
+                best_idx  = i
+
+        return best_idx
+
+    def _px_to_world(self, pixels):
+        """Convert a distance in screen pixels to world (scene) units."""
+        scale = abs(self._gview.transform().m11())
+        return (pixels / scale) if scale > 1e-12 else pixels
+
+    # -------------------------------------------------------------------------
+    #  State helpers
+    # -------------------------------------------------------------------------
+
+    def _reset_selection(self):
+        self._sel_pt_idx   = None
+        self._hover_pt_idx = None
+        self._sel_seg_idx  = None
+        self._sel_seg2_idx = None
+        self._drag_pt_idx  = None
+        self._drag_orig    = None
+        self._arc_radius   = 0.0
+
+    def _cancel(self):
+        self._clear_preview()
+        self._reset_selection()
+        self._state = IDLE
+        self._gview.setCursor(Qt.ArrowCursor)
+        self._pview._status.setText("")
+        self._refresh_handles()
+
+    # -------------------------------------------------------------------------
+    #  CurveParams helpers
+    # -------------------------------------------------------------------------
+
+    def _read_curve_params(self):
+        if not hasattr(self._obj, "CurveParams") or not self._obj.CurveParams:
+            return {}
+        try:
+            return json.loads(self._obj.CurveParams)
+        except Exception:
+            return {}
+
+    def _write_curve_params(self, params):
+        if not hasattr(self._obj, "CurveParams"):
+            return
+        self._obj.CurveParams = json.dumps(params) if params else ""
+
+    def _remove_curve_param(self, deleted_idx):
+        """Remove curve param for a deleted PI (before shifting)."""
+        params = self._read_curve_params()
+        key = str(deleted_idx)
+        if key in params:
+            del params[key]
+            self._write_curve_params(params)
+
+    def _shift_curve_params(self, from_idx, delta):
+        """
+        Shift PI indices in CurveParams.
+        Used after inserting (delta=+1) or deleting (delta=-1) a PI at from_idx.
+        """
+        params = self._read_curve_params()
+        if not params:
+            return
+
+        new_params = {}
+        for k, v in params.items():
+            idx = int(k)
+            if idx >= from_idx:
+                new_idx = idx + delta
+                if new_idx >= 0:
+                    new_params[str(new_idx)] = v
+            else:
+                new_params[str(idx)] = v
+
+        self._write_curve_params(new_params)
+
+
+# -------------------------------------------------------------------------
+#  Private geometry helpers
+# -------------------------------------------------------------------------
+
+def _compute_arc_at_pi(p0, p_pi, p2, requested_radius):
+    """
+    Compute arc geometry at a PI vertex.
+
+    Returns tuple:
+      (t_in_x, t_in_y, t_out_x, t_out_y, delta, len_in, len_out, direction)
+    or None if geometry is degenerate.
+
+    requested_radius: if None, only the tangent info is returned (radius 0).
+    """
+    t_in_x = p_pi.x - p0.x
+    t_in_y = p_pi.y - p0.y
+    len_in = math.sqrt(t_in_x*t_in_x + t_in_y*t_in_y)
+
+    t_out_x = p2.x - p_pi.x
+    t_out_y = p2.y - p_pi.y
+    len_out = math.sqrt(t_out_x*t_out_x + t_out_y*t_out_y)
+
+    if len_in < 1e-9 or len_out < 1e-9:
+        return None
+
+    t_in_x /= len_in
+    t_in_y /= len_in
+    t_out_x /= len_out
+    t_out_y /= len_out
+
+    cos_delta = max(-1.0, min(1.0, t_in_x*t_out_x + t_in_y*t_out_y))
+    delta = math.acos(cos_delta)
+
+    if delta < 0.005:
+        return None
+
+    cross_z = t_in_x * t_out_y - t_in_y * t_out_x
+    direction = "left" if cross_z > 0 else "right"
+
+    return (t_in_x, t_in_y, t_out_x, t_out_y, delta, len_in, len_out, direction)
+
+
+def _notify_changed(obj):
+    """Publish alignment_changed event to ViewSyncBus."""
+    try:
+        from Views.ViewSyncBus import get_bus
+        get_bus().notify_alignment_changed(obj)
+    except Exception as exc:
+        App.Console.PrintWarning("[AlignmentEditMode] Bus notify error: %s\n" % str(exc))

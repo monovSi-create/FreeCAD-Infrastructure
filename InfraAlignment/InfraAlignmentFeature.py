@@ -21,12 +21,14 @@
 # Migration: old documents saved with AlignmentType="Route" are silently
 # upgraded to "Alignment" on first execute().
 
+import json
 import FreeCAD as App
 import Part
 from FreeCAD import Vector
 
 from InfraAlignment.AlignmentElements import (
     build_elements_from_points,
+    build_elements_with_curves,
     serialize_elements,
     deserialize_elements,
 )
@@ -85,6 +87,14 @@ class InfraAlignmentFeature:
         )
         obj.Elements = "[]"
         obj.setEditorMode("Elements", 1)
+
+        obj.addProperty(
+            "App::PropertyString",
+            "CurveParams",
+            "InfraAlignment",
+            "JSON arc/curve parameters per PI index: {pi_idx: {type, radius}}"
+        )
+        obj.CurveParams = ""
 
         # -- Alignment-specific properties ------------------------------------
         obj.addProperty(
@@ -162,7 +172,18 @@ class InfraAlignmentFeature:
             return
 
         try:
-            elements = build_elements_from_points(points)
+            # Parse curve params if available
+            curve_params = {}
+            if hasattr(obj, "CurveParams") and obj.CurveParams:
+                try:
+                    curve_params = json.loads(obj.CurveParams)
+                except Exception:
+                    pass
+
+            if curve_params:
+                elements = build_elements_with_curves(points, curve_params)
+            else:
+                elements = build_elements_from_points(points)
 
             if not elements:
                 obj.Shape       = Part.Shape()

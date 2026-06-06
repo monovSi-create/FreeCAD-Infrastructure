@@ -479,6 +479,143 @@ def build_elements_from_points(points):
 
 
 # -------------------------------------------------------------------------
+#  Factory: build elements from PI points + curve parameters
+# -------------------------------------------------------------------------
+
+def build_elements_with_curves(points, curve_params):
+    """
+    Build element list from PI points with optional arc curves at PI vertices.
+
+    curve_params: dict {pi_index_str: {"type": "Arc", "radius": float}}
+      Key is the PI point index (as string) where an arc is inserted.
+      PI index 0 or N-1 (endpoints) cannot have curves.
+
+    The algorithm uses an "effective_start" pointer so back-to-back arcs
+    work correctly - each arc's end point becomes the start of the next segment.
+
+    Returns: list of AlignmentElement in station order.
+    """
+    if not points or len(points) < 2:
+        return []
+
+    # Normalize keys to int
+    curves = {}
+    for k, v in curve_params.items():
+        try:
+            curves[int(k)] = v
+        except (ValueError, TypeError):
+            pass
+
+    if not curves:
+        return build_elements_from_points(points)
+
+    n = len(points)
+    elements = []
+    cumulative = 0.0
+    effective_start = Vector(points[0])
+    i = 0
+
+    while i < n - 1:
+        p_candidate = Vector(points[i + 1])
+        # Check if the next PI vertex has a curve (must not be last point)
+        curve = curves.get(i + 1) if (i + 1 < n - 1) else None
+
+        if curve:
+            p_pi = p_candidate
+            p_after = Vector(points[i + 2])
+            radius = float(curve.get("radius", 100.0))
+
+            # Incoming and outgoing tangent unit vectors
+            t_in_x = p_pi.x - effective_start.x
+            t_in_y = p_pi.y - effective_start.y
+            len_in = math.sqrt(t_in_x*t_in_x + t_in_y*t_in_y)
+
+            t_out_x = p_after.x - p_pi.x
+            t_out_y = p_after.y - p_pi.y
+            len_out = math.sqrt(t_out_x*t_out_x + t_out_y*t_out_y)
+
+            if len_in < 1e-9 or len_out < 1e-9 or radius < 0.1:
+                # Degenerate segment: add a plain line
+                if len_in > 1e-9:
+                    elem = LineElement(cumulative, effective_start, p_pi)
+                    elements.append(elem)
+                    cumulative += elem.length
+                effective_start = p_pi
+                i += 1
+                continue
+
+            t_in_x /= len_in
+            t_in_y /= len_in
+            t_out_x /= len_out
+            t_out_y /= len_out
+
+            cos_delta = max(-1.0, min(1.0, t_in_x*t_out_x + t_in_y*t_out_y))
+            delta = math.acos(cos_delta)   # deflection angle [0, pi]
+
+            if delta < 0.005:
+                # Nearly straight: no arc
+                elem = LineElement(cumulative, effective_start, p_pi)
+                elements.append(elem)
+                cumulative += elem.length
+                effective_start = p_pi
+                i += 1
+                continue
+
+            # Tangent length: TL = R * tan(delta/2)
+            TL = radius * math.tan(delta / 2.0)
+
+            # Clamp TL so arc fits within both adjacent segments
+            max_TL = min(len_in * 0.95, len_out * 0.95)
+            if TL > max_TL:
+                TL = max_TL
+                radius = TL / math.tan(delta / 2.0)
+
+            arc_start = Vector(
+                p_pi.x - t_in_x * TL,
+                p_pi.y - t_in_y * TL,
+                p_pi.z
+            )
+            arc_end = Vector(
+                p_pi.x + t_out_x * TL,
+                p_pi.y + t_out_y * TL,
+                p_pi.z
+            )
+
+            # Turn direction from cross product of tangents
+            cross_z = t_in_x * t_out_y - t_in_y * t_out_x
+            direction = "left" if cross_z > 0 else "right"
+
+            bearing_start = math.degrees(math.atan2(t_in_x, t_in_y)) % 360.0
+            arc_length = radius * delta
+
+            # 1. Shortened incoming line: effective_start -> arc_start
+            if (arc_start - effective_start).Length > 1e-6:
+                line1 = LineElement(cumulative, effective_start, arc_start)
+                elements.append(line1)
+                cumulative += line1.length
+
+            # 2. Arc
+            arc = ArcElement(cumulative, arc_start, bearing_start, radius, arc_length, direction)
+            elements.append(arc)
+            cumulative += arc_length
+
+            # Next iteration: start from arc_end, advance one PI
+            effective_start = arc_end
+            i += 1  # consumed PI at i+1; next iteration starts from i+1
+
+        else:
+            # Plain line segment: effective_start -> p_candidate
+            if (p_candidate - effective_start).Length > 1e-9:
+                elem = LineElement(cumulative, effective_start, p_candidate)
+                elements.append(elem)
+                cumulative += elem.length
+            effective_start = p_candidate
+            i += 1
+
+    return elements
+
+
+# -------------------------------------------------------------------------
 #  Serialization
 # -------------------------------------------------------------------------
 
