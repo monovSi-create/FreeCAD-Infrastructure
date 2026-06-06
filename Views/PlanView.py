@@ -381,17 +381,17 @@ class PlanScene(QtWidgets.QGraphicsScene):
         pen_axis = QPen(color, AXIS_WIDTH)
         pen_axis.setCosmetic(True)   # width in pixels regardless of zoom
 
-        # Draw polyline segments
-        for i in range(len(points) - 1):
-            p1 = points[i]
-            p2 = points[i + 1]
-            line = self.addLine(
-                p1.x, -p1.y, p2.x, -p2.y, pen_axis
-            )
+        # Draw centerline from Elements JSON so arcs are rendered as curves.
+        # Falls back to straight PI lines if Elements is absent / unparsable.
+        wire_pts = self._axis_wire_points(alignment)
+        for i in range(len(wire_pts) - 1):
+            x1, y1 = wire_pts[i]
+            x2, y2 = wire_pts[i + 1]
+            line = self.addLine(x1, -y1, x2, -y2, pen_axis)
             line.setZValue(10)
             self._layer_alignment.addToGroup(line)
 
-        # Draw vertex points
+        # Draw PI vertex points
         pen_pt  = QPen(color, 1)
         pen_pt.setCosmetic(True)
         brush_pt = QBrush(color)
@@ -404,6 +404,46 @@ class PlanScene(QtWidgets.QGraphicsScene):
             )
             circle.setZValue(11)
             self._layer_alignment.addToGroup(circle)
+
+    def _axis_wire_points(self, alignment):
+        """
+        Return list of (x, y) tuples tracing the alignment centerline.
+        Reads Elements JSON to honour arc/clothoid geometry.
+        Falls back to straight PI lines if Elements is unavailable.
+        """
+        elements_json = getattr(alignment, "Elements", None)
+        if elements_json and elements_json not in ("[]", ""):
+            try:
+                from InfraAlignment.AlignmentElements import (
+                    deserialize_elements, LineElement, ArcElement
+                )
+                elements = deserialize_elements(elements_json)
+                if elements:
+                    pts = []
+                    for elem in elements:
+                        if isinstance(elem, LineElement):
+                            if not pts:
+                                pts.append((elem.start_pt.x, elem.start_pt.y))
+                            pts.append((elem.end_pt.x, elem.end_pt.y))
+                        elif isinstance(elem, ArcElement):
+                            steps = max(6, int(math.degrees(abs(elem._delta_angle))))
+                            if not pts:
+                                p = elem.point_at(0.0)
+                                pts.append((p.x, p.y))
+                            for k in range(1, steps + 1):
+                                s_local = elem.length * k / steps
+                                p = elem.point_at(s_local)
+                                pts.append((p.x, p.y))
+                        else:
+                            if not pts:
+                                p = elem.point_at(0.0)
+                                pts.append((p.x, p.y))
+                    if pts:
+                        return pts
+            except Exception:
+                pass
+        # Fallback: straight lines between PI points
+        return [(p.x, p.y) for p in alignment.Points]
 
         # Station ticks and labels (if main Alignment)
         if is_main and self._show_stations:

@@ -357,8 +357,22 @@ class AlignmentEditMode:
         if idx is None:
             return
 
+        orig   = self._drag_orig
+        orig_z = orig[2] if orig else 0.0
+
+        # If the point didn't actually move (user clicked without dragging),
+        # keep it selected (for X-key delete) and skip the recompute.
+        if orig is not None:
+            dx = world_x - orig[0]
+            dy = world_y - orig[1]
+            if dx * dx + dy * dy < 1e-6:
+                self._state       = IDLE
+                self._drag_pt_idx = None
+                self._drag_orig   = None
+                self._refresh_handles()  # redraw colors with selection
+                return
+
         pts = list(self._obj.Points)
-        orig_z = self._drag_orig[2] if self._drag_orig else 0.0
         pts[idx] = Vector(world_x, world_y, orig_z)
         self._obj.Points = pts
 
