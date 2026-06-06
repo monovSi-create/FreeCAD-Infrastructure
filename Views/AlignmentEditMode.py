@@ -200,6 +200,12 @@ class AlignmentEditMode:
             if self._state != IDLE:
                 self._cancel()
                 return True
+            elif self._sel_pt_idx is not None or self._sel_seg_idx is not None:
+                # ESC in IDLE: clear selection
+                self._reset_selection()
+                self._refresh_handles()
+                self._pview._status.setText("")
+                return True
 
         elif key == Qt.Key_X:
             if self._sel_pt_idx is not None and self._state == IDLE:
@@ -362,10 +368,12 @@ class AlignmentEditMode:
 
         # If the point didn't actually move (user clicked without dragging),
         # keep it selected (for X-key delete) and skip the recompute.
+        # Use a pixel-based threshold that adapts to zoom level.
+        click_threshold = self._px_to_world(3)
         if orig is not None:
             dx = world_x - orig[0]
             dy = world_y - orig[1]
-            if dx * dx + dy * dy < 1e-6:
+            if dx * dx + dy * dy < click_threshold * click_threshold:
                 self._state       = IDLE
                 self._drag_pt_idx = None
                 self._drag_orig   = None

@@ -77,6 +77,7 @@ class PlanView(QtWidgets.QWidget):
         self._input_mode = None   # None | "add_points"
         self._input_target = None
         self._edit_mode = None    # AlignmentEditMode, created lazily
+        self._add_preview_items = []  # temp scene items for add_points preview
 
         self._build_ui()
         self._subscribe_bus()
@@ -93,10 +94,30 @@ class PlanView(QtWidgets.QWidget):
         self._status.setText("LeftMouseButton = add point| Right = finish")
 
     def _stop_add_points(self):
+        self._clear_add_preview()
         self._input_mode = None
         self._input_target = None
         self._view.setCursor(Qt.ArrowCursor)
         self._status.setText("")
+
+    def _clear_add_preview(self):
+        for item in self._add_preview_items:
+            try:
+                if item.scene() is not None:
+                    self._scene.removeItem(item)
+            except RuntimeError:
+                pass
+        self._add_preview_items = []
+
+    def _update_add_preview(self, from_x, from_y, to_x, to_y):
+        """Draw dashed preview line from last PI to cursor during add_points."""
+        self._clear_add_preview()
+        pen = QPen(QColor(100, 200, 100, 200), 2)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+        line = self._scene.addLine(from_x, -from_y, to_x, -to_y, pen)
+        line.setZValue(60)
+        self._add_preview_items.append(line)
 
     # -------------------------------------------------------------------------
     #  UI construction
@@ -210,10 +231,10 @@ class PlanView(QtWidgets.QWidget):
     def _on_alignment_changed(self, event):
         alignment = event.data.get("alignment")
         if alignment is self._alignment:
-            # Remove handles BEFORE full_rebuild clears the scene — prevents
-            # RuntimeError on dangling C++ QGraphicsItem pointers.
+            # Remove handles and previews BEFORE full_rebuild clears the scene.
             if self._edit_mode is not None:
                 self._edit_mode.before_rebuild()
+            self._clear_add_preview()
             self._scene.update_alignment(alignment)
             if self._edit_mode is not None:
                 if alignment is not None and len(alignment.Points) >= 1:
@@ -405,6 +426,10 @@ class PlanScene(QtWidgets.QGraphicsScene):
             circle.setZValue(11)
             self._layer_alignment.addToGroup(circle)
 
+        # Station ticks and labels (main Alignment only)
+        if is_main and self._show_stations:
+            self._draw_station_marks(alignment, color)
+
     def _axis_wire_points(self, alignment):
         """
         Return list of (x, y) tuples tracing the alignment centerline.
@@ -440,14 +465,10 @@ class PlanScene(QtWidgets.QGraphicsScene):
                                 pts.append((p.x, p.y))
                     if pts:
                         return pts
-            except Exception:
-                pass
+            except Exception as e:
+                App.Console.PrintError("[PlanView] _axis_wire_points error: %s\n" % str(e))
         # Fallback: straight lines between PI points
         return [(p.x, p.y) for p in alignment.Points]
-
-        # Station ticks and labels (if main Alignment)
-        if is_main and self._show_stations:
-            self._draw_station_marks(alignment, color)
 
     def _draw_station_marks(self, alignment, color):
         """Draw tick marks and PK labels every 100m along the axis."""
@@ -696,6 +717,9 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
         self.scale(factor, factor)
 
     def mousePressEvent(self, event):
+        # Steal keyboard focus so keyPressEvent (X, I, ESC) works after clicking.
+        self.setFocus(Qt.MouseFocusReason)
+
         if event.button() == Qt.MiddleButton:
             self._panning   = True
             self._pan_start = event.pos()
@@ -765,6 +789,13 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
         in_add_points = getattr(plan_view, "_input_mode", None) == "add_points"
         if not in_add_points and edit_mode and edit_mode.is_active():
             edit_mode.handle_move(event, scene_pt.x(), scene_pt.y(), wx, wy)
+
+        # Preview line during add_points: dashed line from last PI to cursor
+        if in_add_points:
+            obj = getattr(plan_view, "_input_target", None)
+            if obj is not None and len(obj.Points) >= 1:
+                last = obj.Points[-1]
+                plan_view._update_add_preview(last.x, last.y, wx, wy)
 
         super().mouseMoveEvent(event)
 
