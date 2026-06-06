@@ -210,12 +210,12 @@ class PlanView(QtWidgets.QWidget):
     def _on_alignment_changed(self, event):
         alignment = event.data.get("alignment")
         if alignment is self._alignment:
+            # Remove handles BEFORE full_rebuild clears the scene — prevents
+            # RuntimeError on dangling C++ QGraphicsItem pointers.
+            if self._edit_mode is not None:
+                self._edit_mode.before_rebuild()
             self._scene.update_alignment(alignment)
             if self._edit_mode is not None:
-                # full_rebuild (called inside update_alignment) clears the scene,
-                # so handles must be rebuilt.  Use set_alignment rather than
-                # refresh() so that an edit-mode that was deactivated because the
-                # axis had 0 points (new axis) is also re-activated once points exist.
                 if alignment is not None and len(alignment.Points) >= 1:
                     self._edit_mode.set_alignment(alignment)
                 else:
@@ -224,7 +224,11 @@ class PlanView(QtWidgets.QWidget):
     def _on_section_changed(self, event):
         section = event.data.get("section")
         self._active_section = section
+        if self._edit_mode is not None:
+            self._edit_mode.before_rebuild()
         self._scene.highlight_section(section)
+        if self._edit_mode is not None and self._alignment and len(self._alignment.Points) >= 1:
+            self._edit_mode.set_alignment(self._alignment)
 
     def _on_selection_changed(self, event):
         objects = event.data.get("objects", [])
@@ -236,7 +240,11 @@ class PlanView(QtWidgets.QWidget):
             self._scene.add_alignment_item(obj)
 
     def _on_view_reset(self, event):
+        if self._edit_mode is not None:
+            self._edit_mode.before_rebuild()
         self._scene.full_rebuild(self._alignment)
+        if self._edit_mode is not None and self._alignment and len(self._alignment.Points) >= 1:
+            self._edit_mode.set_alignment(self._alignment)
         self._fit_all()
 
     # -------------------------------------------------------------------------
@@ -277,7 +285,11 @@ class PlanView(QtWidgets.QWidget):
         self._scene.set_grid_visible(checked)
 
     def _toggle_stations(self, checked):
+        if self._edit_mode is not None:
+            self._edit_mode.before_rebuild()
         self._scene.set_stations_visible(checked)
+        if self._edit_mode is not None and self._alignment and len(self._alignment.Points) >= 1:
+            self._edit_mode.set_alignment(self._alignment)
 
     # -------------------------------------------------------------------------
     #  Status bar

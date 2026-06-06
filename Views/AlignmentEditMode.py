@@ -124,6 +124,15 @@ class AlignmentEditMode:
         self._active = False
         self._obj    = None
 
+    def before_rebuild(self):
+        """
+        Call this BEFORE scene.clear() / full_rebuild() to remove handles
+        while their C++ objects are still alive.  Prevents dangling-pointer
+        RuntimeErrors when the scene destroys QGraphicsItems we still reference.
+        """
+        self._clear_handles()
+        self._clear_preview()
+
     # -------------------------------------------------------------------------
     #  Event routing (called from PlanGraphicsView)
     # -------------------------------------------------------------------------
@@ -334,7 +343,10 @@ class AlignmentEditMode:
             return
 
         # Move handle visually
-        self._handles[idx].setPos(world_x, -world_y)
+        try:
+            self._handles[idx].setPos(world_x, -world_y)
+        except RuntimeError:
+            return  # C++ item deleted under us; rebuild is pending
 
         # Draw preview lines to neighbors
         self._clear_preview()
@@ -627,8 +639,11 @@ class AlignmentEditMode:
         """Update handle colors without full rebuild."""
         for i, item in enumerate(self._handles):
             color = self._handle_color(i)
-            item.setPen(QPen(color, 2))
-            item.setBrush(QBrush(QColor(color.red(), color.green(), color.blue(), 80)))
+            try:
+                item.setPen(QPen(color, 2))
+                item.setBrush(QBrush(QColor(color.red(), color.green(), color.blue(), 80)))
+            except RuntimeError:
+                pass  # C++ item already deleted; rebuild will follow
 
     def _handle_color(self, idx):
         if idx == self._sel_pt_idx:
@@ -639,8 +654,11 @@ class AlignmentEditMode:
 
     def _clear_handles(self):
         for item in self._handles:
-            if item.scene() is not None:
-                self._scene.removeItem(item)
+            try:
+                if item.scene() is not None:
+                    self._scene.removeItem(item)
+            except RuntimeError:
+                pass  # C++ item already deleted by scene.clear(); nothing to remove
         self._handles.clear()
 
     # -------------------------------------------------------------------------
@@ -710,20 +728,20 @@ class AlignmentEditMode:
 
     def _find_handle(self, world_x, world_y):
         """Return index of the nearest PI handle within HIT_RADIUS_PX, or None."""
+        if self._obj is None:
+            return None
         threshold = self._px_to_world(HIT_RADIUS_PX)
         best_idx  = None
         best_dist = float("inf")
-
-        for i, item in enumerate(self._handles):
-            hx = item.x()          # scene X = world X
-            hy = -item.y()         # scene Y = -world Y
-            dx = world_x - hx
-            dy = world_y - hy
+        # Use alignment Points directly — avoids accessing C++ QGraphicsItem state
+        # which may have been invalidated by scene.clear().
+        for i, pt in enumerate(self._obj.Points):
+            dx = world_x - pt.x
+            dy = world_y - pt.y
             d  = math.sqrt(dx*dx + dy*dy)
             if d < threshold and d < best_dist:
                 best_dist = d
                 best_idx  = i
-
         return best_idx
 
     def _find_segment(self, world_x, world_y):
