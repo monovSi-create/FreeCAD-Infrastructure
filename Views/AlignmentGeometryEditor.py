@@ -4,7 +4,9 @@
 # AlignmentGeometryEditor - tabular dialog for editing alignment PI geometry.
 #
 # Shows each PI point as a table row with columns:
-#   Index | X | Y | Z | Type (Line/Arc) | Radius
+#   Index | X | Y | Type (Line/Arc) | Radius
+#
+# Z coordinate is not editable - alignment objects are flat (Z=0).
 #
 # The "Type" column applies to the PI vertex: setting "Arc" inserts a
 # circular curve at that vertex (tangential to incoming and outgoing segments).
@@ -21,22 +23,34 @@ from PySide2.QtWidgets import (
     QPushButton, QDialogButtonBox, QMessageBox, QComboBox, QLabel
 )
 
+# Column indices
+COL_IDX    = 0
+COL_X      = 1
+COL_Y      = 2
+COL_TYPE   = 3
+COL_RADIUS = 4
+
 
 class AlignmentGeometryEditor(QDialog):
     """
     Tabular PI geometry editor for an InfraAlignment object.
 
     Usage:
-        dlg = AlignmentGeometryEditor(alignment_obj, parent)
+        dlg = AlignmentGeometryEditor(alignment_obj, parent, on_row_selected=callback)
         if dlg.exec_() == QDialog.Accepted:
             App.ActiveDocument.recompute()
+
+    on_row_selected(row_idx): called when user selects a table row,
+        so the caller can highlight the corresponding PI on the plan view.
+        row_idx == -1 means no selection.
     """
 
-    def __init__(self, alignment_obj, parent=None):
+    def __init__(self, alignment_obj, parent=None, on_row_selected=None):
         super().__init__(parent)
         self.setWindowTitle("Alignment Geometry Editor - %s" % alignment_obj.Label)
-        self.setMinimumSize(640, 420)
+        self.setMinimumSize(560, 420)
         self._obj = alignment_obj
+        self._on_row_selected = on_row_selected
         self._build_ui()
         self._populate()
 
@@ -58,12 +72,13 @@ class AlignmentGeometryEditor(QDialog):
 
         # Table
         self._table = QTableWidget()
-        self._table.setColumnCount(6)
-        self._table.setHorizontalHeaderLabels(["#", "X (m)", "Y (m)", "Z (m)", "Type", "Radius (m)"])
+        self._table.setColumnCount(5)
+        self._table.setHorizontalHeaderLabels(["#", "X (m)", "Y (m)", "Type", "Radius (m)"])
         self._table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
         self._table.horizontalHeader().setStretchLastSection(True)
         self._table.setSelectionBehavior(QTableWidget.SelectRows)
         self._table.setAlternatingRowColors(True)
+        self._table.currentItemChanged.connect(self._on_current_item_changed)
         layout.addWidget(self._table)
 
         # Row buttons
@@ -87,6 +102,18 @@ class AlignmentGeometryEditor(QDialog):
         layout.addWidget(btn_box)
 
     # -------------------------------------------------------------------------
+    #  Row selection -> plan view highlight
+    # -------------------------------------------------------------------------
+
+    def _on_current_item_changed(self, current, previous):
+        if self._on_row_selected is None:
+            return
+        if current is None:
+            self._on_row_selected(-1)
+        else:
+            self._on_row_selected(self._table.row(current))
+
+    # -------------------------------------------------------------------------
     #  Table population
     # -------------------------------------------------------------------------
 
@@ -101,35 +128,33 @@ class AlignmentGeometryEditor(QDialog):
             cp = curve_params.get(str(i), {})
             geom_type = cp.get("type", "Line")
             radius    = cp.get("radius", 0.0)
-
-            self._set_row(i, pt.x, pt.y, pt.z, geom_type, radius)
+            self._set_row(i, pt.x, pt.y, geom_type, radius)
 
         self._table.blockSignals(False)
         self._update_index_column()
         self._refresh_arc_constraints()
 
-    def _set_row(self, row, x, y, z, geom_type, radius):
+    def _set_row(self, row, x, y, geom_type, radius):
         # Index (read-only)
         idx_item = QTableWidgetItem(str(row))
         idx_item.setFlags(Qt.ItemIsEnabled)
         idx_item.setBackground(QtGui.QColor(240, 240, 240))
-        self._table.setItem(row, 0, idx_item)
+        self._table.setItem(row, COL_IDX, idx_item)
 
         # Coordinates
-        self._table.setItem(row, 1, QTableWidgetItem("%.4f" % x))
-        self._table.setItem(row, 2, QTableWidgetItem("%.4f" % y))
-        self._table.setItem(row, 3, QTableWidgetItem("%.4f" % z))
+        self._table.setItem(row, COL_X, QTableWidgetItem("%.4f" % x))
+        self._table.setItem(row, COL_Y, QTableWidgetItem("%.4f" % y))
 
         # Geometry type via ComboBox
         combo = QComboBox()
         combo.addItems(["Line", "Arc"])
         combo.setCurrentText(geom_type if geom_type in ("Line", "Arc") else "Line")
         combo.currentTextChanged.connect(lambda _: self._refresh_arc_constraints())
-        self._table.setCellWidget(row, 4, combo)
+        self._table.setCellWidget(row, COL_TYPE, combo)
 
         # Radius
         r_item = QTableWidgetItem("%.2f" % radius if radius > 0 else "")
-        self._table.setItem(row, 5, r_item)
+        self._table.setItem(row, COL_RADIUS, r_item)
 
     # -------------------------------------------------------------------------
     #  Row operations
@@ -139,18 +164,16 @@ class AlignmentGeometryEditor(QDialog):
         row = self._table.rowCount()
         self._table.insertRow(row)
 
-        # Default coords: last row + some offset
         if row > 0:
             try:
-                px = float(self._table.item(row - 1, 1).text()) + 100.0
-                py = float(self._table.item(row - 1, 2).text())
-                pz = float(self._table.item(row - 1, 3).text())
+                px = float(self._table.item(row - 1, COL_X).text()) + 100.0
+                py = float(self._table.item(row - 1, COL_Y).text())
             except (ValueError, AttributeError):
-                px, py, pz = 0.0, 0.0, 0.0
+                px, py = 0.0, 0.0
         else:
-            px, py, pz = 0.0, 0.0, 0.0
+            px, py = 0.0, 0.0
 
-        self._set_row(row, px, py, pz, "Line", 0.0)
+        self._set_row(row, px, py, "Line", 0.0)
         self._update_index_column()
         self._refresh_arc_constraints()
 
@@ -159,7 +182,7 @@ class AlignmentGeometryEditor(QDialog):
         if row < 0:
             row = 0
         self._table.insertRow(row)
-        self._set_row(row, 0.0, 0.0, 0.0, "Line", 0.0)
+        self._set_row(row, 0.0, 0.0, "Line", 0.0)
         self._update_index_column()
         self._refresh_arc_constraints()
 
@@ -176,12 +199,12 @@ class AlignmentGeometryEditor(QDialog):
 
     def _update_index_column(self):
         for i in range(self._table.rowCount()):
-            item = self._table.item(i, 0)
+            item = self._table.item(i, COL_IDX)
             if item is None:
                 item = QTableWidgetItem(str(i))
                 item.setFlags(Qt.ItemIsEnabled)
                 item.setBackground(QtGui.QColor(240, 240, 240))
-                self._table.setItem(i, 0, item)
+                self._table.setItem(i, COL_IDX, item)
             else:
                 item.setText(str(i))
 
@@ -189,8 +212,8 @@ class AlignmentGeometryEditor(QDialog):
         """First and last rows cannot have Arc type."""
         n = self._table.rowCount()
         for i in range(n):
-            combo = self._table.cellWidget(i, 4)
-            r_item = self._table.item(i, 5)
+            combo  = self._table.cellWidget(i, COL_TYPE)
+            r_item = self._table.item(i, COL_RADIUS)
             if combo is None:
                 continue
 
@@ -200,7 +223,7 @@ class AlignmentGeometryEditor(QDialog):
             if is_endpoint:
                 combo.setCurrentText("Line")
 
-            # Grey out radius if type is Line
+            # Grey out radius field when type is Line
             is_arc = (combo.currentText() == "Arc")
             if r_item:
                 r_item.setFlags(
@@ -225,18 +248,16 @@ class AlignmentGeometryEditor(QDialog):
         n = self._table.rowCount()
         for i in range(n):
             try:
-                x = float(self._table.item(i, 1).text())
-                y = float(self._table.item(i, 2).text())
-                z_item = self._table.item(i, 3)
-                z = float(z_item.text()) if z_item else 0.0
-                pts.append(Vector(x, y, z))
+                x = float(self._table.item(i, COL_X).text())
+                y = float(self._table.item(i, COL_Y).text())
+                pts.append(Vector(x, y, 0.0))
             except (ValueError, AttributeError) as e:
                 errors.append("Row %d: invalid coordinate (%s)" % (i, str(e)))
                 continue
 
-            combo = self._table.cellWidget(i, 4)
+            combo = self._table.cellWidget(i, COL_TYPE)
             if combo and combo.currentText() == "Arc":
-                r_item = self._table.item(i, 5)
+                r_item = self._table.item(i, COL_RADIUS)
                 if r_item and r_item.text().strip():
                     try:
                         r = float(r_item.text().strip())

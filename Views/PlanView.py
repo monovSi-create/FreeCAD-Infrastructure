@@ -350,8 +350,10 @@ class PlanScene(QtWidgets.QGraphicsScene):
         super().__init__(parent)
         self.setBackgroundBrush(QBrush(COLOR_BG))
 
+        # Fixed large scene rect so the view never resizes/jumps as points are added
+        self.setSceneRect(-1e6, -1e6, 2e6, 2e6)
+
         # Layer groups (drawn bottom to top)
-        self._layer_grid      = self.createItemGroup([])
         self._layer_offset    = self.createItemGroup([])
         self._layer_alignment = self.createItemGroup([])
         self._layer_sections  = self.createItemGroup([])
@@ -371,8 +373,8 @@ class PlanScene(QtWidgets.QGraphicsScene):
         self._alignment = alignment
         self.clear()
 
-        # Recreate layer groups after clear()
-        self._layer_grid      = self.createItemGroup([])
+        # Recreate layer groups after clear(); restore fixed scene rect
+        self.setSceneRect(-1e6, -1e6, 2e6, 2e6)
         self._layer_offset    = self.createItemGroup([])
         self._layer_alignment = self.createItemGroup([])
         self._layer_sections  = self.createItemGroup([])
@@ -380,10 +382,8 @@ class PlanScene(QtWidgets.QGraphicsScene):
         self._layer_labels    = self.createItemGroup([])
 
         if alignment is None or len(alignment.Points) < 2:
-            self._draw_empty_hint()
             return
 
-        self._draw_grid(alignment)
         self._draw_alignment(alignment)
         self._draw_sections(alignment)
 
@@ -586,49 +586,37 @@ class PlanScene(QtWidgets.QGraphicsScene):
             )
 
     # -------------------------------------------------------------------------
-    #  Drawing: grid
+    #  Drawing: infinite grid (painted in drawBackground, no scene items)
     # -------------------------------------------------------------------------
 
-    def _draw_grid(self, alignment):
-        """Draw background coordinate grid."""
+    def drawBackground(self, painter, rect):
+        super().drawBackground(painter, rect)
         if not self._show_grid:
             return
 
-        points = alignment.Points
-        xs = [p.x for p in points]
-        ys = [p.y for p in points]
+        pen_minor = QPen(COLOR_GRID)
+        pen_minor.setWidth(0)   # cosmetic 1px
+        pen_major = QPen(COLOR_GRID_MAJOR)
+        pen_major.setWidth(0)
 
-        if not xs:
-            return
+        painter.save()
 
-        margin  = 200.0
-        x_min   = min(xs) - margin
-        x_max   = max(xs) + margin
-        y_min   = min(ys) - margin
-        y_max   = max(ys) + margin
-
-        pen_minor = QPen(COLOR_GRID, 0.5)
-        pen_minor.setCosmetic(True)
-        pen_major = QPen(COLOR_GRID_MAJOR, 1.0)
-        pen_major.setCosmetic(True)
-
-        # Vertical lines
-        x = _round_to(x_min, GRID_MINOR_STEP)
-        while x <= x_max:
-            pen = pen_major if (x % GRID_MAJOR_STEP == 0) else pen_minor
-            line = self.addLine(x, -y_min, x, -y_max, pen)
-            line.setZValue(0)
-            self._layer_grid.addToGroup(line)
+        # Snap to grid step boundaries
+        x = _round_to(rect.left(), GRID_MINOR_STEP)
+        while x <= rect.right():
+            pen = pen_major if (int(round(x)) % GRID_MAJOR_STEP == 0) else pen_minor
+            painter.setPen(pen)
+            painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
             x += GRID_MINOR_STEP
 
-        # Horizontal lines
-        y = _round_to(y_min, GRID_MINOR_STEP)
-        while y <= y_max:
-            pen = pen_major if (y % GRID_MAJOR_STEP == 0) else pen_minor
-            line = self.addLine(x_min, -y, x_max, -y, pen)
-            line.setZValue(0)
-            self._layer_grid.addToGroup(line)
+        y = _round_to(rect.top(), GRID_MINOR_STEP)
+        while y <= rect.bottom():
+            pen = pen_major if (int(round(y)) % GRID_MAJOR_STEP == 0) else pen_minor
+            painter.setPen(pen)
+            painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
             y += GRID_MINOR_STEP
+
+        painter.restore()
 
     # -------------------------------------------------------------------------
     #  Incremental updates (called from bus events)
@@ -658,22 +646,13 @@ class PlanScene(QtWidgets.QGraphicsScene):
 
     def set_grid_visible(self, visible):
         self._show_grid = visible
-        self._layer_grid.setVisible(visible)
+        self.update()  # trigger drawBackground repaint
 
     def set_stations_visible(self, visible):
         self._show_stations = visible
         if self._alignment:
             self.full_rebuild(self._alignment)
 
-    # -------------------------------------------------------------------------
-    #  Empty state hint
-    # -------------------------------------------------------------------------
-
-    def _draw_empty_hint(self):
-        font = QFont("Arial", 14)
-        text = self.addText("No alignment loaded.\nSelect an InfraAlignment.", font)
-        text.setDefaultTextColor(QColor(180, 180, 180))
-        text.setPos(-120, -20)
 
 
 # -------------------------------------------------------------------------

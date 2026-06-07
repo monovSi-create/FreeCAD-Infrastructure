@@ -103,6 +103,13 @@ class AlignmentEditMode:
     def is_active(self):
         return self._active and self._obj is not None
 
+    def select_point(self, idx):
+        """Highlight a PI handle by index (called from AlignmentGeometryEditor)."""
+        if not self.is_active():
+            return
+        self._sel_pt_idx = idx if (idx is not None and idx >= 0) else None
+        self._refresh_handles()
+
     def set_alignment(self, obj):
         """Bind to a new alignment object and rebuild handles."""
         # Preserve selection when refreshing the same alignment (e.g. after drag commit).
@@ -663,10 +670,13 @@ class AlignmentEditMode:
 
     def _open_geometry_editor(self):
         from Views.AlignmentGeometryEditor import AlignmentGeometryEditor
-        dlg = AlignmentGeometryEditor(self._obj, self._pview)
+        dlg = AlignmentGeometryEditor(
+            self._obj, self._pview, on_row_selected=self.select_point
+        )
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
             App.ActiveDocument.recompute()
             _notify_changed(self._obj)
+        self.select_point(-1)  # clear highlight when dialog closes
 
     def _remove_arc_at(self, pi_idx):
         params = self._read_curve_params()
