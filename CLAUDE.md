@@ -58,7 +58,9 @@ Only the explicitly reloaded module is refreshed — deep imports are not re-exe
 
 ### Core Modules
 
-**`InfraModel/`** — singleton document registry. `InfraModel.get_or_create(doc)` is the entry point for all object lookups. Tracks alignment and section objects; all queries go through here (`get_alignments()`, `nearest_section()`, etc.). InfraModel is **not** a FreeCAD FeaturePython object — it reads from `doc.Objects` on every call (no internal cache), so it's always in sync with the document and needs no separate save.
+**`InfraModel/`** — singleton document registry. `InfraModel.get_or_create(doc)` is the entry point for all object lookups. Tracks alignment and section objects; all queries go through here. InfraModel is **not** a FreeCAD FeaturePython object — it reads from `doc.Objects` on every call (no internal cache), so it's always in sync with the document and needs no separate save.
+
+Key query methods: `get_alignments()`, `get_sections()`, `nearest_section(alignment, station)`, `get_structures_on_alignment(alignment_obj)`, `validate()` (returns list of error strings). `print_summary()` and `validate_and_report()` write to the FreeCAD console.
 
 **`InfraAlignment/`** — the primary geometric object (a `FeaturePython` storing a `Part.Wire` in world coordinates). Two subtypes: `Alignment` (main road axis) and `Structure` (linked to a parent Alignment via `ParentAlignment`). Factory: `make_infra_alignment(name, alignment_type)`. After creation, call `attach_view_provider(obj)` from `InfraAlignmentViewProvider` to wire up the 3D view representation.
 
@@ -68,7 +70,8 @@ Key properties: `Points` (VectorList, PI points — primary user input), `Elemen
 - `LineElement(station_start, start_pt, end_pt)` — straight segment, full implementation
 - `ArcElement(station_start, start_pt, bearing_start_deg, radius, length, direction)` — circular arc, full implementation
 - `ClothoidElement(...)` — Euler spiral stub (serializable, geometry not yet implemented)
-- `build_elements_from_points(points)` — builds LineElements from PI point list; future: accepts curve params to insert arcs at PIs
+- `build_elements_from_points(points)` — builds LineElements from PI point list (straight lines only)
+- `build_elements_with_curves(points, curve_params)` — builds elements with arc insertion at PIs; `curve_params` is a list of `{"radius": float}` dicts, one per PI (index 0 = first PI after start)
 - `serialize_elements(elements)` / `deserialize_elements(json_str)` — JSON storage
 
 Each element implements: `point_at(s_local)`, `tangent_at(s_local)`, `normal_at(s_local)`, `bearing_at(s_local)`, `project_point(point)`, `to_dict()`.
@@ -79,7 +82,7 @@ Interactive point creation has two modes:
 - **Plan View** (primary): `plan_view.start_add_points(obj)` — LMB = add point, RMB/ESC = finish. Used by `Cmd_CreateAlignment_Interactive`.
 - **3D View** (fallback): `AlignmentInteractiveHandler(obj).start()` — same LMB/RMB protocol on `SoMouseButtonEvent`.
 
-**`CrossSection/`** — a cutting plane defined by `(ParentAlignment, Station, Angle)`. Rendered as a flat rectangle in 3D. Station is distance along the alignment axis. Factory: `make_cross_section(parent_alignment, station, angle, name)`.
+**`CrossSection/`** — a cutting plane defined by `(ParentAlignment, Station, Angle)`. Rendered as a flat rectangle in 3D. Station is distance along the alignment axis. Factory: `make_cross_section(parent_alignment, station, angle, name)`. `Cmd_AddCrossSectionSeries` creates multiple sections at a regular station interval in one operation.
 
 Key properties: `Station` (float, meters), `Angle` (degrees, 0 = perpendicular), `HalfWidth`/`HalfHeight` (visualization size), `StationLabel` (read-only, e.g. "PK 1+050.00"). To intersect with a 3D shape: `obj.Proxy.get_cut_wire(obj, some_part_shape)` returns a `Part.Shape` compound of edges.
 
@@ -105,6 +108,12 @@ Elements are cached by `(Elements JSON, len(Points))` hash; call `cm.invalidate_
 Station labels are formatted as `"PK X+YY.YY"` (e.g. `"PK 1+050.00"`) — Eastern European highway convention, 1 PK = 100 m.
 
 **`Views/`** — four coordinated engineering views (Plan, Profile, Section, 3D) sharing state via `ViewSyncBus`. All views subscribe to the bus; when any view changes selection or station, it publishes an event and other views update. Views use **PySide2** (not PySide6) — `from PySide2 import QtWidgets, QtCore, QtGui`.
+
+`PlanView.py` scene is organized into named `QGraphicsItemGroup` layers: `GridLayer`, `AlignmentLayer`, `OffsetLayer`, `SectionLayer`, `ObjectLayer`. Colors: orange=Alignment, blue=Structure, purple=offset lines, red=section markers.
+
+`AlignmentEditMode.py` manages PI point editing within PlanView as a state machine: `IDLE → DRAG_POINT` (LMB on handle), `IDLE → SEG_SELECTED → TWO_SEG → ARC_PREVIEW` (arc insertion via I key on two selected segments), `IDLE → INSERT_SEG` (I key on single segment to insert a point). Delete point: X key while a handle is selected.
+
+`AlignmentGeometryEditor.py` — tabular dialog for precise PI point entry. Columns: Index, X, Y, Z, Type (Line/Arc), Radius. Reads/writes `Points` and `CurveParams` back to the FreeCAD object on OK. Open via right-click → Alignment Properties.
 
 **`ViewLayoutManager`** manages opening views in FreeCAD's MDI area:
 ```python
