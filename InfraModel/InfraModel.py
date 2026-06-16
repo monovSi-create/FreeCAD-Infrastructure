@@ -457,3 +457,7 @@ def _is_section(obj):
         hasattr(obj, "Proxy") and
         getattr(obj.Proxy, "PROXY_TYPE", "") == "CrossSectionFeature"
     )
+
+def _is_profile(obj):
+    return(hasattr(obj, "Proxy") and
+           getattr(obj.Proxy, "PROXY_TYPE","") == "ProfileFeature")

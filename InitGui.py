@@ -58,10 +58,12 @@ class InfrastructureWorkbench(Gui.Workbench):
             SINGLE_VIEW_COMMANDS,
             MENU_SINGLE, MENU_DOUBLE, MENU_TRIPLE, MENU_ALL,
         )
+        from InfraProfile.ProfileCommands import register_commands as reg_profile
 
         reg_align()
         reg_cs()
         reg_views()
+        reg_profile()
 
         self.appendToolbar("Alignment", [
             "Infra_CreateAlignment_Interactive",
@@ -74,6 +76,8 @@ class InfrastructureWorkbench(Gui.Workbench):
         ])
 
         self.appendToolbar("Views", SINGLE_VIEW_COMMANDS)
+        
+        self.appendToolbar("Profile",["Infra_CreateProfile"])
 
         self.appendMenu("Infrastructure", [
             "Infra_CreateAlignment_Interactive",
@@ -81,6 +85,8 @@ class InfrastructureWorkbench(Gui.Workbench):
             "Separator",
             "Infra_AddCrossSection",
             "Infra_AddCrossSectionSeries",
+            "Separator",
+            "Infra_CreateProfile",
         ])
 
         views_menu = ["Infrastructure", "Views"]
