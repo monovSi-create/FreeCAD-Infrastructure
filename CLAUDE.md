@@ -60,7 +60,7 @@ Only the explicitly reloaded module is refreshed — deep imports are not re-exe
 
 **`InfraModel/`** — singleton document registry. `InfraModel.get_or_create(doc)` is the entry point for all object lookups. Tracks alignment and section objects; all queries go through here. InfraModel is **not** a FreeCAD FeaturePython object — it reads from `doc.Objects` on every call (no internal cache), so it's always in sync with the document and needs no separate save.
 
-Key query methods: `get_alignments()`, `get_sections()`, `nearest_section(alignment, station)`, `get_structures_on_alignment(alignment_obj)`, `validate()` (returns list of error strings). `print_summary()` and `validate_and_report()` write to the FreeCAD console.
+Key query methods: `get_alignments()`, `get_sections()`, `nearest_section(alignment, station)`, `get_structures_on_alignment(alignment_obj)`, `validate()` (returns list of error strings). `print_summary()` and `validate_and_report()` write to the FreeCAD console. Internal helpers `_is_alignment`, `_is_section`, `_is_profile` identify object types via `PROXY_TYPE`.
 
 **`InfraAlignment/`** — the primary geometric object (a `FeaturePython` storing a `Part.Wire` in world coordinates). Two subtypes: `Alignment` (main road axis) and `Structure` (linked to a parent Alignment via `ParentAlignment`). Factory: `make_infra_alignment(name, alignment_type)`. After creation, call `attach_view_provider(obj)` from `InfraAlignmentViewProvider` to wire up the 3D view representation.
 
@@ -81,6 +81,12 @@ The `Elements` JSON property stores the computed element table (written by `exec
 Interactive point creation has two modes:
 - **Plan View** (primary): `plan_view.start_add_points(obj)` — LMB = add point, RMB/ESC = finish. Used by `Cmd_CreateAlignment_Interactive`.
 - **3D View** (fallback): `AlignmentInteractiveHandler(obj).start()` — same LMB/RMB protocol on `SoMouseButtonEvent`.
+
+**`InfraProfile/`** — longitudinal profile geometry that lives in the `(s, z)` space of a parent horizontal axis (`InfraAlignment`). A profile stores PVI points as `(s, z, 0)` vectors (x = station, y = elevation, z ignored) and rebuilds its 3D polyline by mapping each PVI through the parent axis `CoordinateManager`. Unlike `InfraAlignment` (hidden in 3D), a profile is visible in the 3D viewport as a red polyline. Factory: `make_profile(parent_axis, name)`, then `attach_view_provider(obj)`.
+
+Key properties: `PVIPoints` (VectorList, `(s, z, 0)` — primary user input), `ParentAxis` (link to InfraAlignment), `Baked` (Bool), `BakedPoints` (VectorList, read-only), `Length3D` (read-only). **Baking**: when a parent axis is deleted, `bake(obj)` freezes world XYZ into `BakedPoints`, sets `Baked=True`, clears `ParentAxis` — the profile keeps its last shape as a self-contained object. Baking must be called from the axis `ViewProvider.onDelete` before the axis is removed.
+
+`ProfileScene` (inside `ProfileView.py`) layers: `GridLayer`, `GradeLineLayer`, `SectionLayer`, `LabelLayer`. Vertical exaggeration (`V.Exag`, default 10×) multiplies scene Y by `vexag`; cursor Z display divides back by `vexag`. PVI editing in Profile View is not yet implemented — PVI points are currently set programmatically or via console.
 
 **`CrossSection/`** — a cutting plane defined by `(ParentAlignment, Station, Angle)`. Rendered as a flat rectangle in 3D. Station is distance along the alignment axis. Factory: `make_cross_section(parent_alignment, station, angle, name)`. `Cmd_AddCrossSectionSeries` creates multiple sections at a regular station interval in one operation.
 
@@ -136,6 +142,7 @@ Event types defined in `ViewSyncBus.py`:
 - `active_alignment` — `data["alignment"]`
 - `object_added` / `object_removed` — `data["object"]`
 - `object_moved` — `data["object"]`, `data["new_placement"]`
+- `profile_changed` — `data["profile"]`: published by `ProfileFeature.onChanged` when `PVIPoints`/`ParentAxis`/`Baked` change
 - `view_reset` — no data payload
 
 Convenience helpers: `bus.set_active_alignment(obj)`, `bus.set_active_section(obj)`, `bus.notify_alignment_changed(obj)`, `bus.notify_selection(objects)`. Wildcard subscription `bus.subscribe("*", callback)` receives all event types. Views must call `bus.unsubscribe_all(self)` in `closeEvent`.

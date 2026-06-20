@@ -24,6 +24,9 @@ import FreeCAD as App
 import Part
 from FreeCAD import Vector
 
+# Sampling: number of fine-grid steps across the profile span (for arcs).
+_GRID_STEPS = 300
+_MIN_STEP   = 0.5  # meters
 
 class ProfileFeature:
     """
@@ -139,6 +142,11 @@ class ProfileFeature:
         if parent is None or not hasattr(parent, "Points"):
             return []
 
+        pvi = list(obj.PVIPoints)
+        if len(pvi) < 2:
+            return []
+        pvi.sort(key=lambda v: v.x)
+
         try:
             from CoordinateManager.CoordinateManager import CoordinateManager
             cm = CoordinateManager(parent)
@@ -148,16 +156,77 @@ class ProfileFeature:
             )
             return []
 
+        stations = self._sample_stations(cm, parent, pvi)
+
         world_pts = []
-        for pvi in obj.PVIPoints:
-            s = float(pvi.x)
-            z = float(pvi.y)
+        for s in stations:
+            z = self._profile_z_at(pvi, s)
             try:
                 # n = 0: profile rides its own axis; offset lives in the axis
                 world_pts.append(cm.station_to_world(s, 0.0, z))
             except Exception:
                 continue
         return world_pts
+
+    # -------------------------------------------------------------------------
+    #  Sampling and interpolation
+    # -------------------------------------------------------------------------
+
+    def _sample_stations(self, cm, axis, pvi_sorted):
+        """
+        Build the sorted list of stations at which to sample the 3D wire:
+        PVI stations + axis vertex stations + a fine grid (for arcs).
+        """
+        s0 = pvi_sorted[0].x
+        s1 = pvi_sorted[-1].x
+        if s1 <= s0:
+            return [s0]
+
+        stations = set()
+        stations.add(s0)
+        stations.add(s1)
+
+        # PVI stations inside the span
+        for p in pvi_sorted:
+            if s0 <= p.x <= s1:
+                stations.add(float(p.x))
+
+        # Axis vertex stations (so plan corners are not cut)
+        for vp in getattr(axis, "Points", []):
+            try:
+                sv, nv, zv = cm.world_to_station(Vector(vp.x, vp.y, vp.z))
+                if s0 < sv < s1:
+                    stations.add(float(sv))
+            except Exception:
+                continue
+
+        # Fine grid for curved axis segments
+        span = s1 - s0
+        step = max(_MIN_STEP, span / float(_GRID_STEPS))
+        s = s0 + step
+        while s < s1:
+            stations.add(s)
+            s += step
+
+        return sorted(stations)
+
+    def _profile_z_at(self, pvi_sorted, s):
+        """Piecewise-linear elevation z at station s, clamped at the ends."""
+        if not pvi_sorted:
+            return 0.0
+        if s <= pvi_sorted[0].x:
+            return pvi_sorted[0].y
+        if s >= pvi_sorted[-1].x:
+            return pvi_sorted[-1].y
+        for i in range(len(pvi_sorted) - 1):
+            a = pvi_sorted[i]
+            b = pvi_sorted[i + 1]
+            if a.x <= s <= b.x:
+                if b.x == a.x:
+                    return b.y
+                t = (s - a.x) / (b.x - a.x)
+                return a.y + t * (b.y - a.y)
+        return pvi_sorted[-1].y
 
     # -------------------------------------------------------------------------
     #  Baking

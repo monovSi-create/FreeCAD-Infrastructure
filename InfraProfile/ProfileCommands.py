@@ -115,13 +115,30 @@ def _get_selected_alignment():
             return obj
     return None
 
+def _seed_pvi_from_axis(alignment, elev):
+    """
+    Build PVI list inheriting the axis plan: one PVI per axis vertex, at the
+    vertex station, at constant elevation. Vertex stations are taken from the
+    cumulative length of the axis edges (exact for both lines and arcs), not
+    from world_to_station projection. Returns a list of (s, elev, 0).
+    """
+    shape = getattr(alignment, "Shape", None)
+    if shape is None or not shape.Edges:
+        return []
+
+    pvi = [Vector(0.0, elev, 0.0)]   # start vertex at station 0
+    acc = 0.0
+    for edge in shape.Edges:
+        acc += edge.Length
+        pvi.append(Vector(acc, elev, 0.0))   # station at the end of each edge
+    return pvi
 
 def _ask_initial_elevation():
     """
     Dialog: pick a constant starting elevation for the seeded profile.
     Returns the elevation (float) or None if cancelled.
     """
-    from PySide import QtWidgets
+    from PySide2 import QtWidgets
     value, ok = QtWidgets.QInputDialog.getDouble(
         None,
         "Create Profile",
