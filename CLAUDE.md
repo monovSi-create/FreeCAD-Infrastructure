@@ -10,16 +10,25 @@ A **FreeCAD Workbench addon** (Python) for parametric linear infrastructure desi
 - NO Cyrillic characters in string literals, docstrings, f-strings, or variable names
 - Only ASCII in all executable code
 - Cyrillic allowed ONLY in # comments
+- Every `.py` file starts with `# -*- coding: utf-8 -*-`
 - Reason: FreeCAD on Windows reads .py files as cp1251, UTF-8 Cyrillic bytes cause UnicodeDecodeError
 - Migration: old documents with `AlignmentType="Route"` are auto-upgraded to `"Alignment"` on first `execute()` via `_migrate_alignment_type()`
 
 ## Testing
-- Tests run in FreeCAD Python Console via: `exec(open(r"path\to\test.py").read())`
-- No pytest — FreeCAD has its own isolated Python environment
-- After code changes: restart FreeCAD to reload modules
-- Quick model inspection in console: `InfraModel.InfraModel.get_or_create(App.ActiveDocument).print_summary()`
-- Run validation: `InfraModel.InfraModel.get_or_create(App.ActiveDocument).validate_and_report()`
-- Debug bus: `from Views.ViewSyncBus import get_bus; get_bus().debug_subscribers()`
+
+There is **no automated test suite and no pytest** — FreeCAD has its own isolated Python environment. Changes are validated by running FreeCAD and exercising the feature manually. Ad-hoc scripts are run in the FreeCAD Python Console via `exec(open(r"path\to\script.py").read())`.
+
+Console helpers for inspecting state:
+```python
+InfraModel.InfraModel.get_or_create(App.ActiveDocument).print_summary()
+InfraModel.InfraModel.get_or_create(App.ActiveDocument).validate_and_report()
+from Views.ViewSyncBus import get_bus; get_bus().debug_subscribers()
+```
+
+A cheap correctness check without launching FreeCAD — the pure-geometry modules (`AlignmentElements.py`, `ProfileElements.py`) import nothing from FreeCAD except `Vector`, and every file can at least be parse-checked:
+```bash
+python -c "import ast,io,glob; [ast.parse(io.open(f,encoding='utf-8').read()) for f in glob.glob('**/*.py',recursive=True)]"
+```
 
 ## Git workflow
 - Branch per feature: `git checkout -b feature/name`
@@ -36,7 +45,7 @@ A **FreeCAD Workbench addon** (Python) for parametric linear infrastructure desi
 
 **IDE:** The project includes `infrastructure.sln` / `infrastructure.pyproj` for Visual Studio with Python Tools. Type stubs in `stubs/` provide FreeCAD/FreeCADGui autocomplete.
 
-**Testing:** There is no test suite. Changes are validated by running FreeCAD and exercising the feature manually.
+**Backlog:** `задачи.txt` at the repo root is the informal task list (Russian). `README.md` is partly aspirational — it documents a `package.xml` and Addon Manager listing that do not exist yet, and still uses the old `Route` type name.
 
 **Reloading during development** (in FreeCAD Python console):
 ```python
@@ -78,6 +87,13 @@ Each element implements: `point_at(s_local)`, `tangent_at(s_local)`, `normal_at(
 
 The `Elements` JSON property stores the computed element table (written by `execute()`, read by `CoordinateManager`). Adding a new element type requires only a new subclass — `CoordinateManager` calls the element's own methods without knowing the type.
 
+**The `Elements` JSON is a cross-module contract, not a private cache.** Several modules parse it directly with `json.loads(axis.Elements)` instead of going through `CoordinateManager` — notably `InfraProfile/ProfileCommands._seed_pvi_from_axis` and `ProfileFeature._collect_stations`, which read `type`, `station_start`, `length`, and (for arcs) `radius` to place PVI at element boundaries and to sample arcs at a fixed angular step. Changing a `to_dict()` key breaks those consumers silently. Current keys:
+- all: `type` (`"Line"`/`"Arc"`/`"Clothoid"`), `station_start`, `length`
+- `Line`: `start`, `end` (as `[x, y, z]`)
+- `Arc`: `radius`, `direction`, `bearing_start`, `bearing_end`, `start`, `center`
+
+Stations must always come from this table rather than from `Shape.Edges` cumulative length — the shape is tessellated, so edge lengths disagree with `TotalLength` on curved axes.
+
 Interactive point creation has two modes:
 - **Plan View** (primary): `plan_view.start_add_points(obj)` — LMB = add point, RMB/ESC = finish. Used by `Cmd_CreateAlignment_Interactive`.
 - **3D View** (fallback): `AlignmentInteractiveHandler(obj).start()` — same LMB/RMB protocol on `SoMouseButtonEvent`.
@@ -86,7 +102,19 @@ Interactive point creation has two modes:
 
 Key properties: `PVIPoints` (VectorList, `(s, z, 0)` — primary user input), `ParentAxis` (link to InfraAlignment), `Baked` (Bool), `BakedPoints` (VectorList, read-only), `Length3D` (read-only). **Baking**: when a parent axis is deleted, `bake(obj)` freezes world XYZ into `BakedPoints`, sets `Baked=True`, clears `ParentAxis` — the profile keeps its last shape as a self-contained object. Baking must be called from the axis `ViewProvider.onDelete` before the axis is removed.
 
-`ProfileScene` (inside `ProfileView.py`) layers: `GridLayer`, `GradeLineLayer`, `SectionLayer`, `LabelLayer`. Vertical exaggeration (`V.Exag`, default 10×) multiplies scene Y by `vexag`; cursor Z display divides back by `vexag`. PVI editing in Profile View is not yet implemented — PVI points are currently set programmatically or via console.
+**`InfraProfile/ProfileElements.py`** — the vertical twin of `AlignmentElements.py`, deliberately mirroring its structure:
+
+| plan (`AlignmentElements`) | profile (`ProfileElements`) |
+|---|---|
+| `Points` — (X, Y) PI | `PVIPoints` — (s, z) PVI |
+| `LineElement` / `ArcElement` | `GradeElement` / `VerticalCurveElement` (future) |
+| geometry in the XY plane | geometry as the scalar function `z(s)` |
+
+A profile element is one-dimensional — it maps station to elevation, with no direction or bearing. `GradeElement` (straight grade) is the only implemented type; `build_grade_elements(pvi)` sorts PVI by station, skips coincident ones, and returns one grade per interval. `evaluate_z(elements, s)` / `evaluate_grade(elements, s)` evaluate the assembled table and **clamp** outside the first/last element rather than extrapolating. `serialize_elements` / `deserialize_elements` mirror the alignment versions, and `_ELEMENT_REGISTRY` at the bottom of the file is the single place to register a new type.
+
+**Grade units:** stored dimensionless (`dz/ds`, e.g. `0.025`), presented in per-mille (e.g. `25.0`). Use `GradeElement.grade_promille` (read/write property), `GradeElement.from_promille()`, or the module functions `grade_to_promille` / `promille_to_grade` at every UI boundary — same pattern as bearings being stored in degrees but computed in radians.
+
+`ProfileScene` (inside `ProfileView.py`) layers: `GridLayer`, `GradeLineLayer`, `SectionLayer`, `LabelLayer`, `ProfileLayer`. Vertical exaggeration (`V.Exag`, default 10×) multiplies scene Y by `vexag`; cursor Z display divides back by `vexag`. Every Profile object whose `ParentAxis` is the active alignment is drawn as a green design line (`_draw_profiles` → `_draw_one_profile`), sampled through `evaluate_z` so future vertical curves render smoothly, with darker green PVI dots. The view rebuilds on the `profile_changed` bus event. **PVI editing in Profile View is not yet implemented** — the drawn PVI dots are not draggable, and PVI points are set programmatically or via console.
 
 **`CrossSection/`** — a cutting plane defined by `(ParentAlignment, Station, Angle)`. Rendered as a flat rectangle in 3D. Station is distance along the alignment axis. Factory: `make_cross_section(parent_alignment, station, angle, name)`. `Cmd_AddCrossSectionSeries` creates multiple sections at a regular station interval in one operation.
 
@@ -121,6 +149,10 @@ Station labels are formatted as `"PK X+YY.YY"` (e.g. `"PK 1+050.00"`) — Easter
 
 `AlignmentGeometryEditor.py` — tabular dialog for precise PI point entry. Columns: Index, X, Y, Z, Type (Line/Arc), Radius. Reads/writes `Points` and `CurveParams` back to the FreeCAD object on OK. Open via right-click → Alignment Properties.
 
+`SectionView.py` — `(n, z)` cross-section view. `SectionScene` draws grid, axes, a section info block, and cut geometry obtained from `CrossSectionFeature.get_cut_wire`. Tracks one active section at a time; `_reload_sections` rebuilds the section list when the alignment changes.
+
+`View3D.py` — a wrapper around FreeCAD's own 3D viewer, not a `QGraphicsScene`. It embeds a viewer, mirrors bus selection into the model tree (`_select_alignment_in_tree`), and maintains an info label.
+
 **`ViewLayoutManager`** manages opening views in FreeCAD's MDI area:
 ```python
 from Views.ViewLayoutManager import ViewLayoutManager, LAYOUT_ENGINEERING, LAYOUT_ALL
@@ -128,6 +160,8 @@ ViewLayoutManager.instance().open_layout(LAYOUT_ENGINEERING)   # classic 3-panel
 ViewLayoutManager.instance().open_layout(LAYOUT_ALL)           # 2x2 quad
 ```
 Layout constants: `LAYOUT_PLAN`, `LAYOUT_PROFILE`, `LAYOUT_SECTION`, `LAYOUT_3D`, `LAYOUT_PLAN_PROFILE`, `LAYOUT_ENGINEERING`, `LAYOUT_ALL` (2×2 grid), and more combinations.
+
+`ViewCommands.py` defines all view-opening commands as thin subclasses of `_BaseViewCmd` (each just sets a layout constant) and registers them in a loop at the bottom of the file — adding a view combination means adding a subclass to that list, not writing a new command class body. All command IDs are prefixed `Infra_` (`Infra_AddCrossSection`, `Infra_CreateProfile`, …).
 
 **`ContextMenu/`** — `InfraContextMenu.py` builds the right-click menu dynamically based on the selected object type (alignment, section, etc.).
 

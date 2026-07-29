@@ -51,6 +51,9 @@ COLOR_ZERO_LINE     = QColor(160, 160, 160)
 
 GRADE_WIDTH         = 2.5
 SECTION_WIDTH       = 1.0
+COLOR_PROFILE       = QColor( 20,160, 90) # green - design profile line
+COLOR_PROFILE_PVI   = QColor( 10, 120, 70) # darker green - PVI dots
+PROFILE_WIDTH       = 2.5
 GRID_S_STEP         = 100.0   # station grid every 100m (1 PK)
 GRID_Z_STEP         = 1.0     # elevation grid every 1m (adjusted dynamically)
 
@@ -170,6 +173,7 @@ class ProfileView(QtWidgets.QWidget):
         from Views.ViewSyncBus import get_bus
         bus = get_bus()
         bus.subscribe("active_alignment",  self._on_active_alignment,  self)
+        bus.subscribe("profile_changed", self._on_profile_changed, self)
         bus.subscribe("alignment_changed", self._on_alignment_changed, self)
         bus.subscribe("section_changed",   self._on_section_changed,   self)
         bus.subscribe("selection_changed", self._on_selection_changed, self)
@@ -184,6 +188,11 @@ class ProfileView(QtWidgets.QWidget):
         a = event.data.get("alignment")
         if a is not None:
             self._load_alignment(a)
+
+    def _on_profile_changed(self, event):
+        #Any profile edit rebuilds the scene (cheap: only redraws layers)
+        if self._alignment:
+            self._scene.full_rebuild(self._alignment, self._vexag())
 
     def _on_alignment_changed(self, event):
         a = event.data.get("alignment")
@@ -279,6 +288,7 @@ class ProfileScene(QtWidgets.QGraphicsScene):
         self._layer_grade    = self.createItemGroup([])
         self._layer_sections = self.createItemGroup([])
         self._layer_labels   = self.createItemGroup([])
+        self._layer_profiles = self.createItemGroup([])
 
         if alignment is None or len(alignment.Points) < 2:
             self._draw_empty_hint()
@@ -289,6 +299,7 @@ class ProfileScene(QtWidgets.QGraphicsScene):
 
         self._draw_grid()
         self._draw_grade_line()
+        self._draw_profiles()
         self._draw_section_markers()
 
     # -------------------------------------------------------------------------
@@ -452,6 +463,89 @@ class ProfileScene(QtWidgets.QGraphicsScene):
                 dist += math.sqrt(seg.x**2 + seg.y**2 + seg.z**2)
 
         return pairs
+    
+    # -------------------------------------------------------------------------
+    #  Profile objects (design lines built from PVI / Elements)
+    # -------------------------------------------------------------------------
+
+    def _draw_profiles(self):
+        """
+        Draw every Profile object whose ParentAxis is the active alignment.
+        The profile elevation comes from the Elements table (evaluate_z),
+        sampled densely in station so grades render as straight segments and
+        future vertical curves render smoothly.
+        """
+        import FreeCAD as App
+        doc = App.ActiveDocument
+        if doc is None or self._alignment is None:
+            return
+
+        try:
+            from InfraProfile.ProfileElements import (
+                build_grade_elements, evaluate_z
+            )
+        except Exception as e:
+            App.Console.PrintWarning(
+                "[ProfileView] ProfileElements import failed: %s\n" % str(e)
+            )
+            return
+
+        for obj in doc.Objects:
+            if not _is_profile_obj(obj):
+                continue
+            if getattr(obj, "ParentAxis", None) is not self._alignment:
+                continue
+            self._draw_one_profile(obj, build_grade_elements, evaluate_z)
+
+    def _draw_one_profile(self, obj, build_grade_elements, evaluate_z):
+        """Draw a single Profile object: design line + PVI handles."""
+        pvi = list(obj.PVIPoints)
+        if len(pvi) < 2:
+            return
+
+        # Build vertical elements from PVI (grades for now)
+        elements = build_grade_elements(pvi)
+        if not elements:
+            return
+
+        s0 = elements[0].station_start
+        s1 = elements[-1].station_end
+
+        # Sample the profile in station. Grades are linear so a coarse step is
+        # exact; a fine step keeps future vertical curves smooth.
+        step = max(1.0, (s1 - s0) / 400.0)
+        sampled = []
+        s = s0
+        while s < s1:
+            sampled.append(s)
+            s += step
+        sampled.append(s1)
+
+        pen = QPen(COLOR_PROFILE, PROFILE_WIDTH)
+        pen.setCosmetic(True)
+
+        prev = None
+        for s in sampled:
+            z = evaluate_z(elements, s)
+            y = -(z * self._vexag)
+            if prev is not None:
+                line = self.addLine(prev[0], prev[1], s, y, pen)
+                line.setZValue(13)
+                self._layer_profiles.addToGroup(line)
+            prev = (s, y)
+
+        # PVI handles (the editable vertices, few of them)
+        pen_pt   = QPen(COLOR_PROFILE_PVI, 1)
+        pen_pt.setCosmetic(True)
+        brush_pt = QBrush(COLOR_PROFILE_PVI)
+        r = 2.0
+        for p in pvi:
+            s = float(p.x)
+            z = float(p.y)
+            y = -(z * self._vexag)
+            dot = self.addEllipse(s - r, y - r, r * 2, r * 2, pen_pt, brush_pt)
+            dot.setZValue(14)
+            self._layer_profiles.addToGroup(dot)
 
     # -------------------------------------------------------------------------
     #  Section markers
@@ -536,6 +630,14 @@ class ProfileScene(QtWidgets.QGraphicsScene):
         )
         text.setDefaultTextColor(QColor(180, 180, 180))
         text.setPos(0, -20)
+
+
+def _is_profile_obj(obj):
+    """True if obj is a Profile feature (checked via proxy PROXY_TYPE)."""
+    return (
+        hasattr(obj, "Proxy") and
+        getattr(obj.Proxy, "PROXY_TYPE", "") == "ProfileFeature"
+    )
 
 
 # -------------------------------------------------------------------------

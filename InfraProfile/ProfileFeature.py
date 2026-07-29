@@ -23,9 +23,10 @@ import json
 import FreeCAD as App
 import Part
 from FreeCAD import Vector
+import math
 
 # Sampling: number of fine-grid steps across the profile span (for arcs).
-_GRID_STEPS = 300
+_ARC_STEP_DEG = 2.0
 _MIN_STEP   = 0.5  # meters
 
 class ProfileFeature:
@@ -191,22 +192,37 @@ class ProfileFeature:
             if s0 <= p.x <= s1:
                 stations.add(float(p.x))
 
-        # Axis vertex stations (so plan corners are not cut)
-        for vp in getattr(axis, "Points", []):
-            try:
-                sv, nv, zv = cm.world_to_station(Vector(vp.x, vp.y, vp.z))
-                if s0 < sv < s1:
-                    stations.add(float(sv))
-            except Exception:
-                continue
+        # Separate elements by type. Only stations strictly inside the profile
+        # span are added - s0/s1 are already in the set, and a station outside
+        # [s0, s1] would extend the wire past the PVI range.
+        try:
+            elements = json.loads(getattr(axis, "Elements", "") or "[]")
+        except Exception:
+            elements = []
 
-        # Fine grid for curved axis segments
-        span = s1 - s0
-        step = max(_MIN_STEP, span / float(_GRID_STEPS))
-        s = s0 + step
-        while s < s1:
-            stations.add(s)
-            s += step
+        for el in elements:
+            s_start = float(el["station_start"])
+            length = float(el["length"])
+            s_end = s_start + length
+
+            if el["type"] == "Line":
+                # Line is straight in plan: only its boundaries matter
+                for s in (s_start, s_end):
+                    if s0 < s < s1:
+                        stations.add(s)
+
+            elif el["type"] == "Arc":
+                # Fine grid for curved axis segments
+                radius = float(el["radius"])
+                step_angle = math.radians(_ARC_STEP_DEG) # angle per segment in radians
+                step = max(_MIN_STEP, radius * step_angle)
+                s = s_start
+                while s < s_end:
+                    if s0 < s < s1:
+                        stations.add(s)
+                    s += step
+                if s0 < s_end < s1:
+                    stations.add(s_end)
 
         return sorted(stations)
 
