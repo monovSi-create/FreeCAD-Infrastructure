@@ -30,6 +30,16 @@ A cheap correctness check without launching FreeCAD — the pure-geometry module
 python -c "import ast,io,glob; [ast.parse(io.open(f,encoding='utf-8').read()) for f in glob.glob('**/*.py',recursive=True)]"
 ```
 
+**Headless runs with `freecadcmd`** — the real geometry path (`execute()`, element building, `CoordinateManager`, profile sampling) can be exercised without the GUI, which is much faster than clicking through FreeCAD:
+```bash
+"/c/Program Files/FreeCAD 1.0/bin/freecadcmd.exe" C:\path\to\script.py
+```
+The `Feature` modules (`InfraAlignmentFeature`, `ProfileFeature`) import only `FreeCAD`/`Part`, so they work headless; anything under `Views/` pulls in PySide2 and does not. Two traps:
+- **The script path must be pure ASCII.** `freecadcmd` fails with a bare "Unknown exception while processing file" on a path containing Cyrillic — the same cp1251 issue as the source-encoding rule above. Keep scratch scripts outside `C:\Users\<Cyrillic name>\`.
+- Errors inside the script surface as `Exception while processing file: ... [message]` on the *first* line of output, before FreeCAD's banner, and the partial stdout is printed twice. Read the top of the output, not the bottom.
+
+`sys.path.insert(0, r"C:\FreeCAD_Mod\infrastructure")` at the top of the script is enough to import the workbench packages; `Mod/infrastructure_loader/` does the same thing for the installed GUI copy.
+
 ## Git workflow
 - Branch per feature: `git checkout -b feature/name`
 - Commit after each working feature
@@ -80,7 +90,7 @@ Key properties: `Points` (VectorList, PI points — primary user input), `Elemen
 - `ArcElement(station_start, start_pt, bearing_start_deg, radius, length, direction)` — circular arc, full implementation
 - `ClothoidElement(...)` — Euler spiral stub (serializable, geometry not yet implemented)
 - `build_elements_from_points(points)` — builds LineElements from PI point list (straight lines only)
-- `build_elements_with_curves(points, curve_params)` — builds elements with arc insertion at PIs; `curve_params` is a list of `{"radius": float}` dicts, one per PI (index 0 = first PI after start)
+- `build_elements_with_curves(points, curve_params)` — builds elements with arc insertion at PIs. `curve_params` is a **dict keyed by PI index as a string**: `{"1": {"type": "Arc", "radius": 100.0}}`. Endpoints (index 0 and N-1) cannot carry a curve. This is the parsed form of the `CurveParams` JSON property; back-to-back arcs work via an `effective_start` pointer
 - `serialize_elements(elements)` / `deserialize_elements(json_str)` — JSON storage
 
 Each element implements: `point_at(s_local)`, `tangent_at(s_local)`, `normal_at(s_local)`, `bearing_at(s_local)`, `project_point(point)`, `to_dict()`.
@@ -215,3 +225,4 @@ Registered in `InitGui.py`:
 - **`FreeCADGui` vs `FreeCAD`**: `FreeCAD` (App) is always available; `FreeCADGui` (Gui) is only available when running with a GUI — guard GUI-only code with `if FreeCAD.GuiUp:`.
 - **Document observer** (`InfraDocumentObserver`): module-level `attach()` / `detach()` functions (not class methods) register a singleton observer that keeps `InfraModel` in sync with opened/closed documents and sets the active alignment in `ViewSyncBus` when documents switch. `ViewSyncBus` has its own internal `_DocumentObserver` that translates document slot callbacks (`slotChangedObject`) into bus events for alignment/section property changes.
 - **Read-only properties**: use `obj.setEditorMode("PropName", 1)` after `addProperty()` to mark as read-only in the property panel.
+- **`TotalLength` is `App::PropertyLength`, everything else is `App::PropertyFloat`.** A `PropertyLength` returns a `Quantity`, not a float, so mixing it into arithmetic raises `Quantity::operator -(): Unit mismatch`. Every call site already wraps it — `float(alignment.TotalLength)` — and new code must too. FreeCAD also labels it "mm" in the property panel while the codebase means metres; the number itself round-trips correctly, so this is cosmetic, but do not "fix" it by scaling.
