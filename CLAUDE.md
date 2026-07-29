@@ -16,7 +16,13 @@ A **FreeCAD Workbench addon** (Python) for parametric linear infrastructure desi
 
 ## Testing
 
-There is **no automated test suite and no pytest** — FreeCAD has its own isolated Python environment. Changes are validated by running FreeCAD and exercising the feature manually. Ad-hoc scripts are run in the FreeCAD Python Console via `exec(open(r"path\to\script.py").read())`.
+There is **no pytest** — FreeCAD has its own isolated Python environment, so tests are plain scripts that build a document and assert on the recomputed result. Most validation is still manual: run FreeCAD and exercise the feature. Ad-hoc scripts are run in the FreeCAD Python Console via `exec(open(r"path\to\script.py").read())`.
+
+`tests/smoke_profile.py` is the one scripted regression test — it covers the alignment → profile geometry path (element table, arc sampling step, profile station range, `ProfileElements` maths) and takes a couple of seconds:
+```bash
+"/c/Program Files/FreeCAD 1.0/bin/freecadcmd.exe" C:\FreeCAD_Mod\infrastructure\tests\smoke_profile.py
+```
+It prints `ALL CHECKS PASSED` or a list of failures, and exits non-zero on failure. Run it after touching alignment or profile geometry. It deliberately imports nothing from `Views/`; the GUI layer is checked structurally via AST in its section 6, because a function accidentally defined at column 0 inside a class body silently truncates the class.
 
 Console helpers for inspecting state:
 ```python
