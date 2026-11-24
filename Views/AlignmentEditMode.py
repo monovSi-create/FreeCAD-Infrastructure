@@ -34,6 +34,8 @@ from PySide2 import QtWidgets, QtCore, QtGui
 from PySide2.QtCore import Qt, QPointF
 from PySide2.QtGui import QPen, QBrush, QColor, QFont
 
+from InfraAlignment import AlignmentConstruction as C
+
 
 # Sub-state constants
 IDLE         = "idle"
@@ -43,8 +45,11 @@ TWO_SEG      = "two_seg"
 INSERT_SEG   = "ins_seg"
 INSERT_END   = "ins_end"
 ARC_PREVIEW  = "arc_prev"
+RADIUS_DRAG  = "rad_drag"   # dragging the radius handle at an arc midpoint
 
 # Visual constants
+COLOR_RADIUS_HANDLE   = QColor( 30, 150, 255, 235)
+COLOR_RADIUS_HOVER    = QColor(255, 220,   0, 255)
 COLOR_HANDLE_NORMAL   = QColor(255, 140,   0, 220)
 COLOR_HANDLE_HOVER    = QColor(255, 220,   0, 255)
 COLOR_HANDLE_SELECTED = QColor(255,  40,  40, 255)
@@ -91,6 +96,11 @@ class AlignmentEditMode:
 
         # Arc preview state
         self._arc_radius   = 0.0
+
+        # Radius handles (one per arc, at the arc midpoint)
+        self._arc_handles  = []   # dicts, see _rebuild_arc_handles
+        self._rad_drag     = None # the dict being dragged
+        self._rad_value    = 0.0  # radius under the cursor while dragging
 
         # Graphics items
         self._handles      = []   # QGraphicsEllipseItem per PI
@@ -184,6 +194,10 @@ class AlignmentEditMode:
             self._update_drag(world_x, world_y)
             return True
 
+        if self._state == RADIUS_DRAG:
+            self._update_radius_drag(world_x, world_y)
+            return True
+
         if self._state in (INSERT_SEG, INSERT_END):
             self._update_insert_preview(world_x, world_y)
             return True
@@ -203,6 +217,10 @@ class AlignmentEditMode:
 
         if event.button() == Qt.LeftButton and self._state == DRAG_POINT:
             self._commit_drag(world_x, world_y)
+            return True
+
+        if event.button() == Qt.LeftButton and self._state == RADIUS_DRAG:
+            self._commit_radius_drag()
             return True
 
         return False
@@ -294,6 +312,13 @@ class AlignmentEditMode:
         if self._state == ARC_PREVIEW:
             self._commit_arc()
             return True
+
+        # Radius handle of an arc (diamond at the arc midpoint): press + drag
+        if self._state in (IDLE, SEG_SELECTED, TWO_SEG):
+            arc_h = self._find_arc_handle(world_x, world_y)
+            if arc_h is not None:
+                self._begin_radius_drag(arc_h)
+                return True
 
         # Check PI point handles first
         pt_idx = self._find_handle(world_x, world_y)
@@ -709,6 +734,176 @@ class AlignmentEditMode:
             item.setZValue(50)
             self._scene.addItem(item)
             self._handles.append(item)
+        self._rebuild_arc_handles()
+
+    # -------------------------------------------------------------------------
+    #  Radius handles (arc midpoint) - drag to change the radius
+    # -------------------------------------------------------------------------
+
+    def _rebuild_arc_handles(self):
+        """
+        One diamond handle per arc, at the arc midpoint. Each record keeps what
+        the drag needs: PI vertex, centre, deflection, the tangent directions
+        and the largest tangent length the neighbouring segments allow.
+        """
+        self._arc_handles = []
+        if self._obj is None:
+            return
+        try:
+            from InfraAlignment.AlignmentElements import (
+                deserialize_elements, LineElement, ArcElement
+            )
+            elements = deserialize_elements(self._obj.Elements)
+        except Exception:
+            return
+        pts = self._obj.Points
+        curves = self._read_curve_params()
+
+        for k, e in enumerate(elements):
+            if not isinstance(e, ArcElement):
+                continue
+            delta = e._delta_angle
+            if delta < 1e-6 or delta >= math.pi:
+                continue
+            radius = e._radius
+            tl = radius * math.tan(delta / 2.0)
+            b_in = math.radians(e._bearing_start)
+            b_out = math.radians(e._bearing_end)
+            t_in = (math.sin(b_in), math.cos(b_in))
+            t_out = (math.sin(b_out), math.cos(b_out))
+            pi = (e.start_pt.x + t_in[0] * tl, e.start_pt.y + t_in[1] * tl)
+
+            # PI index: the point of the list this arc is cut into
+            pi_idx = None
+            for i, p in enumerate(pts):
+                if math.hypot(p.x - pi[0], p.y - pi[1]) < 0.01:
+                    pi_idx = i
+                    break
+            if pi_idx is None or str(pi_idx) not in curves:
+                continue
+
+            # Room for a larger radius: this arc plus the straight on each side
+            prev_e = elements[k - 1] if k > 0 else None
+            next_e = elements[k + 1] if k + 1 < len(elements) else None
+            room_in = tl + (prev_e.length if isinstance(prev_e, LineElement) else 0.0)
+            room_out = tl + (next_e.length if isinstance(next_e, LineElement) else 0.0)
+
+            info = {
+                "start": (e.start_pt.x, e.start_pt.y), "pi": pi,
+                "radius": radius, "delta": delta,
+                "direction": e._direction, "t_in": t_in, "t_out": t_out,
+            }
+            mid = C.arc_midpoint(info)
+
+            diamond = QtGui.QPolygonF([
+                QPointF(0, -HANDLE_RADIUS_PX - 1), QPointF(HANDLE_RADIUS_PX + 1, 0),
+                QPointF(0, HANDLE_RADIUS_PX + 1), QPointF(-HANDLE_RADIUS_PX - 1, 0),
+            ])
+            item = QtWidgets.QGraphicsPolygonItem(diamond)
+            item.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+            item.setPos(mid[0], -mid[1])
+            item.setPen(QPen(COLOR_RADIUS_HANDLE, 2))
+            item.setBrush(QBrush(QColor(30, 150, 255, 90)))
+            item.setZValue(52)
+            item.setToolTip("Drag: radius (in = larger, out = smaller)")
+            self._scene.addItem(item)
+
+            self._arc_handles.append({
+                "item": item, "pi_idx": pi_idx, "pi": pi,
+                "centre": (e._cx, e._cy), "delta": delta,
+                "t_in": t_in, "t_out": t_out, "direction": e._direction,
+                "radius": radius, "mid": mid,
+                "tl_max": min(room_in, room_out),
+            })
+
+    def _find_arc_handle(self, world_x, world_y):
+        threshold = self._px_to_world(HIT_RADIUS_PX)
+        best, best_d = None, float("inf")
+        for h in self._arc_handles:
+            d = math.hypot(world_x - h["mid"][0], world_y - h["mid"][1])
+            if d < threshold and d < best_d:
+                best, best_d = h, d
+        return best
+
+    def _begin_radius_drag(self, handle):
+        self._rad_drag = handle
+        self._rad_value = handle["radius"]
+        self._state = RADIUS_DRAG
+        self._sel_pt_idx = None
+        self._refresh_handles()
+        self._pview._status.setText(
+            "R=%.1f m  |  drag in = larger radius, out = smaller  |  "
+            "release = apply  |  ESC = cancel" % handle["radius"]
+        )
+
+    def _radius_info(self, h, radius):
+        """Arc info dict for `radius` at the handle's PI (same tangents)."""
+        tl = radius * math.tan(h["delta"] / 2.0)
+        return {
+            "start": (h["pi"][0] - h["t_in"][0] * tl, h["pi"][1] - h["t_in"][1] * tl),
+            "end": (h["pi"][0] + h["t_out"][0] * tl, h["pi"][1] + h["t_out"][1] * tl),
+            "pi": h["pi"], "radius": radius, "delta": h["delta"],
+            "direction": h["direction"], "t_in": h["t_in"], "t_out": h["t_out"],
+        }
+
+    def _update_radius_drag(self, world_x, world_y):
+        h = self._rad_drag
+        if h is None:
+            return
+        radius = C.radius_from_handle(
+            h["pi"], h["centre"], h["delta"], (world_x, world_y), h["tl_max"]
+        )
+        if radius is None:
+            return
+        self._rad_value = radius
+        info = self._radius_info(h, radius)
+
+        self._clear_preview()
+        pen = QPen(COLOR_ARC_PREVIEW, 2.5)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+        poly = C.arc_polyline(info)
+        for k in range(len(poly) - 1):
+            self._add_preview_line(poly[k][0], -poly[k][1],
+                                   poly[k + 1][0], -poly[k + 1][1], pen, 60)
+        mid = C.arc_midpoint(info)
+        try:
+            h["item"].setPos(mid[0], -mid[1])   # handle follows the new arc
+        except RuntimeError:
+            return
+        lbl = self._scene.addSimpleText("R=%.1f m" % radius, QFont("Arial", 0))
+        lbl.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+        lbl.setPos(mid[0], -mid[1])
+        lbl.setBrush(QBrush(QColor(0, 90, 200)))
+        lbl.setZValue(62)
+        self._preview.append(lbl)
+        self._pview._status.setText(
+            "R=%.1f m  |  release = apply  |  ESC = cancel" % radius
+        )
+
+    def _commit_radius_drag(self):
+        h = self._rad_drag
+        radius = self._rad_value
+        self._rad_drag = None
+        self._state = IDLE
+        self._clear_preview()
+        if h is None or abs(radius - h["radius"]) < 1e-6:
+            self._rebuild_arc_handles_visual()
+            return
+        params = self._read_curve_params()
+        key = str(h["pi_idx"])
+        entry = dict(params.get(key, {"type": "Arc"}))
+        entry["radius"] = radius
+        params[key] = entry
+        self._write_curve_params(params)
+        self._pview._status.setText("")
+        App.ActiveDocument.recompute()
+        _notify_changed(self._obj)
+
+    def _rebuild_arc_handles_visual(self):
+        """Drop and recreate arc handles (used after a cancelled drag)."""
+        self._clear_handles()
+        self._rebuild_handles()
 
     def _refresh_handles(self):
         """Update handle colors without full rebuild."""
@@ -735,6 +930,14 @@ class AlignmentEditMode:
             except RuntimeError:
                 pass  # C++ item already deleted by scene.clear(); nothing to remove
         self._handles.clear()
+        for h in self._arc_handles:
+            try:
+                if h["item"].scene() is not None:
+                    self._scene.removeItem(h["item"])
+            except RuntimeError:
+                pass
+        self._arc_handles = []
+        self._rad_drag = None
 
     # -------------------------------------------------------------------------
     #  Preview items
@@ -864,12 +1067,16 @@ class AlignmentEditMode:
         self._arc_radius   = 0.0
 
     def _cancel(self):
+        was_radius_drag = (self._state == RADIUS_DRAG)
         self._clear_preview()
         self._reset_selection()
         self._state = IDLE
         self._gview.setCursor(Qt.ArrowCursor)
         self._pview._status.setText("")
-        self._refresh_handles()
+        if was_radius_drag:
+            self._rebuild_arc_handles_visual()   # handle jumps back to the arc
+        else:
+            self._refresh_handles()
 
     # -------------------------------------------------------------------------
     #  CurveParams helpers

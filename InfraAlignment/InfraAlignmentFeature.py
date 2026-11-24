@@ -32,6 +32,7 @@ from InfraAlignment.AlignmentElements import (
     serialize_elements,
     deserialize_elements,
 )
+from InfraAlignment.AlignmentStyle import ensure_style_properties
 
 
 class InfraAlignmentFeature:
@@ -146,6 +147,9 @@ class InfraAlignmentFeature:
         )
         obj.Offset = 0.0
 
+        # -- Display style (saved with the document) --------------------------
+        ensure_style_properties(obj)
+
     # -------------------------------------------------------------------------
     #  FreeCAD recompute
     # -------------------------------------------------------------------------
@@ -163,6 +167,14 @@ class InfraAlignmentFeature:
         """
         # Migration: old documents may still have "Route" enum value
         _migrate_alignment_type(obj)
+
+        # Migration: documents saved before the style existed get its properties
+        try:
+            ensure_style_properties(obj)
+        except Exception as e:
+            App.Console.PrintWarning(
+                "[InfraAlignment] Style properties not added: %s\n" % str(e)
+            )
 
         points = obj.Points
         if not points or len(points) < 2:
@@ -317,6 +329,9 @@ def make_infra_alignment(name="InfraAlignment", alignment_type="Alignment"):
     obj = doc.addObject("Part::FeaturePython", name)
     InfraAlignmentFeature(obj)
     obj.AlignmentType = alignment_type
+    if alignment_type == InfraAlignmentFeature.TYPE_STRUCTURE:
+        from InfraAlignment.AlignmentStyle import STRUCTURE_COLOR
+        obj.LineColor = STRUCTURE_COLOR
 
     App.Console.PrintLog(
         "[InfraAlignment] Created '%s' type='%s'\n" % (name, alignment_type)

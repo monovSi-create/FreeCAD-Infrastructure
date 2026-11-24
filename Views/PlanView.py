@@ -54,6 +54,14 @@ GRID_MAJOR_STEP     = 100   # meters (= 1 PK)
 
 FONT_LABEL          = QFont("Arial", 0)  # size set dynamically
 
+# AlignmentStyle.LINE_STYLES -> Qt pen style
+_QT_LINE_STYLES = {
+    "Solid":   Qt.SolidLine,
+    "Dash":    Qt.DashLine,
+    "Dot":     Qt.DotLine,
+    "DashDot": Qt.DashDotLine,
+}
+
 
 # -------------------------------------------------------------------------
 #  PlanView - main widget
@@ -77,6 +85,7 @@ class PlanView(QtWidgets.QWidget):
         self._input_mode = None   # None | "add_points"
         self._input_target = None
         self._edit_mode = None    # AlignmentEditMode, created lazily
+        self._builder = None      # AlignmentBuilder, created on first use
         self._add_preview_items = []  # temp scene items for add_points preview
 
         self._build_ui()
@@ -86,14 +95,20 @@ class PlanView(QtWidgets.QWidget):
             self._load_alignment(alignment)
 
     def start_add_points(self, obj):
-        """Activate point-input mode.Called from context menu."""
+        """Activate construction mode (line / arc figures). Called from the
+        context menu and the create-alignment command."""
+        from Views.AlignmentBuilder import AlignmentBuilder
+        if self._builder is None:
+            self._builder = AlignmentBuilder(self)
         self._input_mode = "add_points"
         self._input_target = obj
         self._view.setCursor(Qt.CrossCursor)
-        # Toolbar hint
-        self._status.setText("LeftMouseButton = add point| Right = finish")
+        self._view.setFocus(Qt.OtherFocusReason)   # Shift+1/2, R, Esc need focus
+        self._builder.start(obj)
 
     def _stop_add_points(self):
+        if self._builder is not None:
+            self._builder.stop()
         self._clear_add_preview()
         self._input_mode = None
         self._input_target = None
@@ -108,16 +123,6 @@ class PlanView(QtWidgets.QWidget):
             except RuntimeError:
                 pass
         self._add_preview_items = []
-
-    def _update_add_preview(self, from_x, from_y, to_x, to_y):
-        """Draw dashed preview line from last PI to cursor during add_points."""
-        self._clear_add_preview()
-        pen = QPen(QColor(100, 200, 100, 200), 2)
-        pen.setCosmetic(True)
-        pen.setStyle(Qt.DashLine)
-        line = self._scene.addLine(from_x, -from_y, to_x, -to_y, pen)
-        line.setZValue(60)
-        self._add_preview_items.append(line)
 
     # -------------------------------------------------------------------------
     #  UI construction
@@ -136,7 +141,20 @@ class PlanView(QtWidgets.QWidget):
         self._scene = PlanScene(self)
         self._view  = PlanGraphicsView(self._scene, self)
         self._view.coord_changed.connect(self._on_cursor_moved)
-        layout.addWidget(self._view)
+
+        # Left tool panel (always visible) + graphics view side by side.
+        # NOTE: PlanGraphicsView finds its PlanView through self.parent(),
+        # so the view keeps PlanView as its parent; the row below is only a
+        # layout, it does not re-parent the widgets away from PlanView.
+        from Views.PlanToolPanel import PlanToolPanel
+        self._panel = PlanToolPanel(self)
+        self._panel.tool_changed.connect(self._on_tool_changed)
+        row = QtWidgets.QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self._panel)
+        row.addWidget(self._view, 1)
+        layout.addLayout(row, 1)
 
         # -- Status bar -------------------------------------------------------
         self._status = QtWidgets.QLabel("  X: --  Y: --  |  PK: --  n: --")
@@ -230,17 +248,23 @@ class PlanView(QtWidgets.QWidget):
 
     def _on_alignment_changed(self, event):
         alignment = event.data.get("alignment")
-        if alignment is self._alignment:
-            # Remove handles and previews BEFORE full_rebuild clears the scene.
-            if self._edit_mode is not None:
-                self._edit_mode.before_rebuild()
-            self._clear_add_preview()
-            self._scene.update_alignment(alignment)
-            if self._edit_mode is not None:
-                if alignment is not None and len(alignment.Points) >= 1:
-                    self._edit_mode.set_alignment(alignment)
-                else:
-                    self._edit_mode.deactivate()
+        # Any alignment change redraws the whole plan (it shows all alignments);
+        # the edit handles stay bound to the active alignment.
+        active = self._alignment
+        if active is None:
+            active = alignment
+            self._alignment = alignment
+        # Remove handles and previews BEFORE full_rebuild clears the scene.
+        if self._edit_mode is not None:
+            self._edit_mode.before_rebuild()
+        self._clear_add_preview()
+        self._panel.set_alignment(active)
+        self._scene.update_alignment(active)
+        if self._edit_mode is not None:
+            if active is not None and len(active.Points) >= 1:
+                self._edit_mode.set_alignment(active)
+            else:
+                self._edit_mode.deactivate()
 
     def _on_section_changed(self, event):
         section = event.data.get("section")
@@ -272,8 +296,19 @@ class PlanView(QtWidgets.QWidget):
     #  Data loading
     # -------------------------------------------------------------------------
 
+    def current_tool(self):
+        """Shape tool selected in the left panel: 'line' | 'arc' | 'clothoid'."""
+        return self._panel.tool()
+
+    def _on_tool_changed(self, tool):
+        # Switching figure while constructing keeps the last point.
+        if self._input_mode == "add_points" and self._builder is not None:
+            self._builder.on_tool_changed(tool)
+            self._view.setFocus(Qt.OtherFocusReason)
+
     def _load_alignment(self, alignment):
         self._alignment = alignment
+        self._panel.set_alignment(alignment)
         self._scene.full_rebuild(alignment)
 
         # Create edit mode once; set_alignment rebuilds handles after full_rebuild
@@ -381,11 +416,28 @@ class PlanScene(QtWidgets.QGraphicsScene):
         self._layer_objects   = self.createItemGroup([])
         self._layer_labels    = self.createItemGroup([])
 
-        if alignment is None or len(alignment.Points) < 2:
-            return
+        # One plan per document: draw EVERY alignment of the document, not
+        # only the active one. The active alignment only decides what is
+        # editable (handles) - it never decides what is visible.
+        for obj in self._document_alignments(alignment):
+            if len(obj.Points) < 2:
+                continue
+            self._draw_alignment(obj)
+            self._draw_sections(obj)
 
-        self._draw_alignment(alignment)
-        self._draw_sections(alignment)
+    @staticmethod
+    def _document_alignments(active):
+        """Return all alignment objects of the document that owns `active`
+        (or of the active document when `active` is None)."""
+        doc = getattr(active, "Document", None) or App.ActiveDocument
+        if doc is None:
+            return []
+        result = [o for o in doc.Objects if hasattr(o, "AlignmentType")]
+        # Draw the active one last so it ends up on top
+        if active is not None and active in result:
+            result.remove(active)
+            result.append(active)
+        return result
 
     # -------------------------------------------------------------------------
     #  Drawing: alignment axis
@@ -396,11 +448,16 @@ class PlanScene(QtWidgets.QGraphicsScene):
         if len(points) < 2:
             return
 
+        from InfraAlignment.AlignmentStyle import read_style
+        style   = read_style(alignment)
         is_main = alignment.AlignmentType in ("Alignment", "Route")
-        color   = COLOR_AXIS_ALIGNMENT if is_main else COLOR_AXIS_STRUCT
+        r, g, b = style["LineColor"]
+        color   = QColor(int(round(r * 255)), int(round(g * 255)),
+                         int(round(b * 255)))
 
-        pen_axis = QPen(color, AXIS_WIDTH)
+        pen_axis = QPen(color, style["LineWidth"])
         pen_axis.setCosmetic(True)   # width in pixels regardless of zoom
+        pen_axis.setStyle(_QT_LINE_STYLES.get(style["LineStyle"], Qt.SolidLine))
 
         # Draw centerline from Elements JSON so arcs are rendered as curves.
         # Falls back to straight PI lines if Elements is absent / unparsable.
@@ -428,7 +485,7 @@ class PlanScene(QtWidgets.QGraphicsScene):
 
         # Station ticks and labels (main Alignment only)
         if is_main and self._show_stations:
-            self._draw_station_marks(alignment, color)
+            self._draw_station_marks(alignment, color, style)
 
     def _axis_wire_points(self, alignment):
         """
@@ -470,43 +527,61 @@ class PlanScene(QtWidgets.QGraphicsScene):
         # Fallback: straight lines between PI points
         return [(p.x, p.y) for p in alignment.Points]
 
-    def _draw_station_marks(self, alignment, color):
-        """Draw tick marks and PK labels every 100m along the axis."""
+    def _draw_station_marks(self, alignment, color, style):
+        """
+        Draw major / intermediate tick marks and PK labels, as configured
+        by the alignment style (steps, lengths, label format).
+        """
         from CoordinateManager.CoordinateManager import CoordinateManager
+        from InfraAlignment.AlignmentStyle import (
+            station_positions, format_station
+        )
         try:
-            cm       = CoordinateManager(alignment)
-            total    = cm.total_length()
-            step     = 100.0   # 1 PK = 100m
-            station  = 0.0
+            cm    = CoordinateManager(alignment)
+            total = cm.total_length()
+            start = cm.start_station()
 
-            pen_tick  = QPen(color, 1.0)
+            marks = station_positions(
+                start, total,
+                style["MajorStep"], style["MinorStep"],
+                show_major=bool(style["ShowMajorTicks"]),
+                show_minor=bool(style["ShowMinorTicks"]),
+            )
+
+            pen_tick = QPen(color, 1.0)
             pen_tick.setCosmetic(True)
+            pen_minor = QPen(color, 0.7)
+            pen_minor.setCosmetic(True)
 
             font = QFont("Arial", 0)
 
-            while station <= total + 1e-3:
-                pt  = cm.point_on_axis(station)
-                n   = cm.normal_at_station(station)
+            for station, is_major in marks:
+                pt = cm.point_on_axis(station)
+                n  = cm.normal_at_station(station)
 
-                # Tick mark: perpendicular to axis
-                tx = n.x * STATION_TICK
-                ty = n.y * STATION_TICK
+                # Tick mark: perpendicular to axis, centred on the axis
+                half = 0.5 * (style["MajorTickLength"] if is_major
+                              else style["MinorTickLength"])
+                tx = n.x * half
+                ty = n.y * half
 
                 tick = self.addLine(
                     pt.x - tx, -(pt.y - ty),
                     pt.x + tx, -(pt.y + ty),
-                    pen_tick
+                    pen_tick if is_major else pen_minor
                 )
                 tick.setZValue(12)
                 self._layer_sections.addToGroup(tick)
 
-                # Label
-                label_text = cm.station_label(station)
+                if not (is_major and style["ShowLabels"]):
+                    continue
+
+                # Label (major stations only)
+                label_text = format_station(style["LabelFormat"],
+                                            station + start)
                 lbl = self.addSimpleText(label_text, font)
                 lbl.setBrush(QBrush(COLOR_LABEL))
-                lbl_x = pt.x + tx * 1.5
-                lbl_y = -(pt.y + ty * 1.5)
-                lbl.setPos(lbl_x, lbl_y)
+                lbl.setPos(pt.x + tx * 1.5, -(pt.y + ty * 1.5))
                 lbl.setZValue(20)
 
                 # Scale label to be readable at any zoom
@@ -514,8 +589,6 @@ class PlanScene(QtWidgets.QGraphicsScene):
                     QtWidgets.QGraphicsItem.ItemIgnoresTransformations, True
                 )
                 self._layer_labels.addToGroup(lbl)
-
-                station += step
 
         except Exception as e:
             App.Console.PrintWarning(
@@ -528,7 +601,7 @@ class PlanScene(QtWidgets.QGraphicsScene):
 
     def _draw_sections(self, alignment):
         """Draw all CrossSection objects attached to this alignment."""
-        doc = App.ActiveDocument
+        doc = getattr(alignment, "Document", None) or App.ActiveDocument
         if doc is None:
             return
 
@@ -537,13 +610,15 @@ class PlanScene(QtWidgets.QGraphicsScene):
                     getattr(obj.Proxy, "PROXY_TYPE", "") == "CrossSectionFeature" and
                     obj.ParentAlignment is not None and
                     obj.ParentAlignment.Name == alignment.Name):
-                self._draw_section_marker(obj, active=False)
+                self._draw_section_marker(obj, active=False, alignment=alignment)
 
-    def _draw_section_marker(self, section_obj, active=False):
+    def _draw_section_marker(self, section_obj, active=False, alignment=None):
         """Draw a single cross section marker line in plan view."""
         from CoordinateManager.CoordinateManager import CoordinateManager
         try:
-            cm = CoordinateManager(self._alignment)
+            if alignment is None:
+                alignment = section_obj.ParentAlignment or self._alignment
+            cm = CoordinateManager(alignment)
             station   = float(section_obj.Station)
             angle_deg = float(section_obj.Angle)
             half_w    = float(section_obj.HalfWidth)
@@ -637,8 +712,8 @@ class PlanScene(QtWidgets.QGraphicsScene):
         pass
 
     def add_alignment_item(self, alignment_obj):
-        """Add a newly created alignment to the scene."""
-        self._draw_alignment(alignment_obj)
+        """A new alignment appeared: redraw the whole document (no duplicates)."""
+        self.full_rebuild(self._alignment or alignment_obj)
 
     # -------------------------------------------------------------------------
     #  Visibility toggles
@@ -769,12 +844,9 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
         if not in_add_points and edit_mode and edit_mode.is_active():
             edit_mode.handle_move(event, scene_pt.x(), scene_pt.y(), wx, wy)
 
-        # Preview line during add_points: dashed line from last PI to cursor
-        if in_add_points:
-            obj = getattr(plan_view, "_input_target", None)
-            if obj is not None and len(obj.Points) >= 1:
-                last = obj.Points[-1]
-                plan_view._update_add_preview(last.x, last.y, wx, wy)
+        # Construction preview (line / arc under the cursor)
+        if in_add_points and plan_view._builder is not None:
+            plan_view._builder.handle_move(wx, wy)
 
         super().mouseMoveEvent(event)
 
@@ -787,16 +859,10 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
             world_x  = scene_pt.x()
             world_y  = -scene_pt.y()
 
-            from FreeCAD import Vector
-            import FreeCAD as App
-            obj = self.parent()._input_target
-            pts = list(obj.Points)
-            pts.append(Vector(world_x, world_y, 0.0))
-            obj.Points = pts
-            App.ActiveDocument.recompute()
-
-            from Views.ViewSyncBus import get_bus
-            get_bus().notify_alignment_changed(obj)
+            # The builder decides what the click means (line point, arc, ...)
+            builder = self.parent()._builder
+            if builder is not None:
+                builder.handle_click(world_x, world_y)
             return   # <-- выходим, клик "съеден"
 
         # --- Обычный режим: выбор объекта/сечения ---
@@ -827,17 +893,20 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
     def keyPressEvent(self, event):
         plan_view = self.parent()
 
+        # Construction mode owns the keyboard (Shift+1/2, R, Esc, Esc Esc);
+        # the edit-mode keys (I, X) must not fire while building.
+        if getattr(plan_view, "_input_mode", None) == "add_points":
+            builder = getattr(plan_view, "_builder", None)
+            if builder is not None and builder.handle_key(event):
+                event.accept()
+                return
+            super().keyPressEvent(event)
+            return
+
         # Edit mode gets first chance at all keys
         edit_mode = getattr(plan_view, "_edit_mode", None)
         if edit_mode and edit_mode.is_active():
             if edit_mode.handle_key(event):
-                event.accept()
-                return
-
-        # Legacy: ESC cancels add_points mode
-        if event.key() == Qt.Key_Escape:
-            if getattr(plan_view, "_input_mode", None) == "add_points":
-                plan_view._stop_add_points()
                 event.accept()
                 return
 

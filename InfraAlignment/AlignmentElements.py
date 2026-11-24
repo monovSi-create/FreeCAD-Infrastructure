@@ -271,14 +271,17 @@ class ArcElement(AlignmentElement):
         )
 
     def tangent_at(self, s_local):
+        # Direction of travel = d/ds of the point (cx + R cos a, cy + R sin a),
+        # with a decreasing for "right" (CW) and increasing for "left" (CCW).
+        # (The signs used to be swapped, which made every arc tangent point
+        # backwards: bearing_at was 180 deg off and normals were flipped.)
         angle = self._angle_at(s_local)
         if self._direction == "right":
-            # CW rotation: tangent = (sin(angle), -cos(angle)) rotated by sign
-            tx = -math.sin(angle)  # derivative of cos with -da/ds
-            ty =  math.cos(angle)
-        else:
             tx =  math.sin(angle)
             ty = -math.cos(angle)
+        else:
+            tx = -math.sin(angle)
+            ty =  math.cos(angle)
         length = math.sqrt(tx*tx + ty*ty)
         if length < 1e-9:
             return Vector(1.0, 0.0, 0.0)
@@ -565,7 +568,9 @@ def build_elements_with_curves(points, curve_params):
             TL = radius * math.tan(delta / 2.0)
 
             # Clamp TL so arc fits within both adjacent segments
-            max_TL = min(len_in * 0.95, len_out * 0.95)
+            # The arc may use the WHOLE adjacent segment (a tangent arc built
+            # by the Plan view starts/ends exactly on the neighbouring points).
+            max_TL = min(len_in, len_out)
             if TL > max_TL:
                 TL = max_TL
                 radius = TL / math.tan(delta / 2.0)

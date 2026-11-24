@@ -1,0 +1,288 @@
+# -*- coding: utf-8 -*-
+# Infrastructure Workbench - Views/PlanToolPanel.py
+#
+# Left-hand tool panel of the Plan view (always visible):
+#   - shape selector: Line / Arc / Clothoid (clothoid is not implemented yet)
+#   - line style, major / intermediate ticks, station label format
+#
+# The style controls are bound to the ACTIVE alignment: every change is
+# written straight into the alignment style properties
+# (InfraAlignment/AlignmentStyle.py), so it is saved with the document and
+# every Plan view redraws through the ViewSyncBus.
+#
+# The panel never draws anything itself and never touches geometry.
+
+import FreeCAD as App
+
+from PySide2 import QtWidgets, QtCore, QtGui
+from PySide2.QtCore import Qt
+
+TOOL_LINE = "line"
+TOOL_ARC = "arc"
+TOOL_CLOTHOID = "clothoid"
+
+_PANEL_WIDTH = 230
+
+
+# -------------------------------------------------------------------------
+#  Icons drawn in code (there are no shape icons in Icons/)
+# -------------------------------------------------------------------------
+
+def _make_icon(tool):
+    size = 32
+    pix = QtGui.QPixmap(size, size)
+    pix.fill(Qt.transparent)
+    p = QtGui.QPainter(pix)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    pen = QtGui.QPen(QtGui.QColor(40, 40, 40), 2.4)
+    pen.setCapStyle(Qt.RoundCap)
+    p.setPen(pen)
+    if tool == TOOL_LINE:
+        p.drawLine(5, 26, 27, 6)
+    elif tool == TOOL_ARC:
+        path = QtGui.QPainterPath()
+        path.moveTo(5, 26)
+        path.quadTo(5, 6, 27, 6)
+        p.drawPath(path)
+    else:
+        path = QtGui.QPainterPath()
+        path.moveTo(4, 27)
+        path.cubicTo(18, 27, 20, 20, 22, 14)
+        path.cubicTo(24, 8, 26, 7, 28, 5)
+        p.drawPath(path)
+    p.end()
+    return QtGui.QIcon(pix)
+
+
+def _spin(minimum, maximum, step, decimals, suffix=""):
+    box = QtWidgets.QDoubleSpinBox()
+    box.setRange(minimum, maximum)
+    box.setSingleStep(step)
+    box.setDecimals(decimals)
+    box.setKeyboardTracking(False)   # commit on Enter / focus loss, not per digit
+    if suffix:
+        box.setSuffix(suffix)
+    return box
+
+
+class PlanToolPanel(QtWidgets.QWidget):
+    """Always-visible left panel of the Plan view."""
+
+    # Emitted with TOOL_LINE / TOOL_ARC / TOOL_CLOTHOID
+    tool_changed = QtCore.Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedWidth(_PANEL_WIDTH)
+        self._alignment = None
+        self._loading = False      # True while widgets are filled from the model
+        self._tool = TOOL_LINE
+        self._color = (1.0, 0.549, 0.0)
+        self._build()
+        self.set_alignment(None)
+
+    # ------------------------------------------------------------------
+    #  Public API
+    # ------------------------------------------------------------------
+
+    def tool(self):
+        return self._tool
+
+    def set_tool(self, tool):
+        """Select a shape tool (used by keyboard shortcuts as well)."""
+        button = self._tool_buttons.get(tool)
+        if button is None or not button.isEnabled():
+            return
+        button.setChecked(True)   # triggers _on_tool_clicked
+
+    def set_alignment(self, alignment):
+        """Bind the style controls to `alignment` (None disables them)."""
+        self._alignment = alignment
+        self._style_box.setEnabled(alignment is not None)
+        if alignment is None:
+            self._title.setText("No alignment selected")
+            return
+
+        from InfraAlignment.AlignmentStyle import read_style, LINE_STYLES
+        style = read_style(alignment)
+        self._title.setText(str(alignment.Label))
+
+        self._loading = True
+        try:
+            self._color = style["LineColor"]
+            self._paint_color_button()
+            self._width.setValue(style["LineWidth"])
+            self._line_style.setCurrentIndex(
+                LINE_STYLES.index(style["LineStyle"]))
+            self._major_on.setChecked(bool(style["ShowMajorTicks"]))
+            self._major_step.setValue(style["MajorStep"])
+            self._major_len.setValue(style["MajorTickLength"])
+            self._minor_on.setChecked(bool(style["ShowMinorTicks"]))
+            self._minor_step.setValue(style["MinorStep"])
+            self._minor_len.setValue(style["MinorTickLength"])
+            self._labels_on.setChecked(bool(style["ShowLabels"]))
+            self._label_fmt.setText(style["LabelFormat"])
+        finally:
+            self._loading = False
+
+    # ------------------------------------------------------------------
+    #  UI
+    # ------------------------------------------------------------------
+
+    def _build(self):
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(6, 6, 6, 6)
+        root.setSpacing(8)
+
+        # -- Shape selector ---------------------------------------------
+        shape_box = QtWidgets.QGroupBox("Shape")
+        row = QtWidgets.QHBoxLayout(shape_box)
+        self._tool_group = QtWidgets.QButtonGroup(self)
+        self._tool_group.setExclusive(True)
+        self._tool_buttons = {}
+        for tool, tip in (
+            (TOOL_LINE, "Line  (Shift+1)"),
+            (TOOL_ARC, "Arc  (Shift+2)"),
+            (TOOL_CLOTHOID, "Clothoid - not implemented yet"),
+        ):
+            btn = QtWidgets.QToolButton()
+            btn.setIcon(_make_icon(tool))
+            btn.setIconSize(QtCore.QSize(32, 32))
+            btn.setCheckable(True)
+            btn.setAutoRaise(False)
+            btn.setToolTip(tip)
+            btn.setFixedSize(48, 48)
+            self._tool_group.addButton(btn)
+            self._tool_buttons[tool] = btn
+            row.addWidget(btn)
+            btn.toggled.connect(
+                lambda checked, t=tool: self._on_tool_toggled(t, checked))
+        self._tool_buttons[TOOL_CLOTHOID].setEnabled(False)
+        self._tool_buttons[TOOL_LINE].setChecked(True)
+        root.addWidget(shape_box)
+
+        # -- Style (bound to the active alignment) ----------------------
+        self._style_box = QtWidgets.QGroupBox("Display style")
+        form = QtWidgets.QVBoxLayout(self._style_box)
+        self._title = QtWidgets.QLabel("")
+        self._title.setStyleSheet("font-weight: bold;")
+        form.addWidget(self._title)
+
+        # line
+        grid = QtWidgets.QGridLayout()
+        grid.addWidget(QtWidgets.QLabel("Color"), 0, 0)
+        self._color_btn = QtWidgets.QPushButton()
+        self._color_btn.setFixedHeight(22)
+        self._color_btn.clicked.connect(self._pick_color)
+        grid.addWidget(self._color_btn, 0, 1)
+
+        grid.addWidget(QtWidgets.QLabel("Width"), 1, 0)
+        self._width = _spin(0.5, 20.0, 0.5, 1, " px")
+        self._width.valueChanged.connect(
+            lambda v: self._write("LineWidth", float(v)))
+        grid.addWidget(self._width, 1, 1)
+
+        grid.addWidget(QtWidgets.QLabel("Type"), 2, 0)
+        from InfraAlignment.AlignmentStyle import LINE_STYLES
+        self._line_style = QtWidgets.QComboBox()
+        self._line_style.addItems(LINE_STYLES)
+        self._line_style.currentIndexChanged.connect(
+            lambda i: self._write("LineStyle", LINE_STYLES[i]))
+        grid.addWidget(self._line_style, 2, 1)
+        form.addLayout(grid)
+
+        # major ticks
+        self._major_on = QtWidgets.QCheckBox("Major ticks")
+        self._major_on.toggled.connect(
+            lambda v: self._write("ShowMajorTicks", bool(v)))
+        form.addWidget(self._major_on)
+        g2 = QtWidgets.QGridLayout()
+        g2.addWidget(QtWidgets.QLabel("Step"), 0, 0)
+        self._major_step = _spin(1.0, 100000.0, 10.0, 1, " m")
+        self._major_step.valueChanged.connect(
+            lambda v: self._write("MajorStep", float(v)))
+        g2.addWidget(self._major_step, 0, 1)
+        g2.addWidget(QtWidgets.QLabel("Length"), 1, 0)
+        self._major_len = _spin(0.5, 1000.0, 1.0, 1, " m")
+        self._major_len.valueChanged.connect(
+            lambda v: self._write("MajorTickLength", float(v)))
+        g2.addWidget(self._major_len, 1, 1)
+        form.addLayout(g2)
+
+        # intermediate ticks
+        self._minor_on = QtWidgets.QCheckBox("Intermediate ticks")
+        self._minor_on.toggled.connect(
+            lambda v: self._write("ShowMinorTicks", bool(v)))
+        form.addWidget(self._minor_on)
+        g3 = QtWidgets.QGridLayout()
+        g3.addWidget(QtWidgets.QLabel("Step"), 0, 0)
+        self._minor_step = _spin(1.0, 100000.0, 5.0, 1, " m")
+        self._minor_step.valueChanged.connect(
+            lambda v: self._write("MinorStep", float(v)))
+        g3.addWidget(self._minor_step, 0, 1)
+        g3.addWidget(QtWidgets.QLabel("Length"), 1, 0)
+        self._minor_len = _spin(0.5, 1000.0, 1.0, 1, " m")
+        self._minor_len.valueChanged.connect(
+            lambda v: self._write("MinorTickLength", float(v)))
+        g3.addWidget(self._minor_len, 1, 1)
+        form.addLayout(g3)
+
+        # labels
+        self._labels_on = QtWidgets.QCheckBox("Station labels")
+        self._labels_on.toggled.connect(
+            lambda v: self._write("ShowLabels", bool(v)))
+        form.addWidget(self._labels_on)
+        self._label_fmt = QtWidgets.QLineEdit()
+        self._label_fmt.setToolTip(
+            "Label format. Fields: {pk} {rest} {s}\n"
+            "Example: PK {pk}+{rest:05.2f}")
+        self._label_fmt.editingFinished.connect(
+            lambda: self._write("LabelFormat", self._label_fmt.text()))
+        form.addWidget(self._label_fmt)
+
+        root.addWidget(self._style_box)
+        root.addStretch(1)
+
+    # ------------------------------------------------------------------
+    #  Handlers
+    # ------------------------------------------------------------------
+
+    def _on_tool_toggled(self, tool, checked):
+        if not checked:
+            return
+        self._tool = tool
+        self.tool_changed.emit(tool)
+
+    def _paint_color_button(self):
+        r, g, b = self._color
+        self._color_btn.setStyleSheet(
+            "background-color: rgb(%d, %d, %d); border: 1px solid #555;"
+            % (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
+        )
+
+    def _pick_color(self):
+        r, g, b = self._color
+        start = QtGui.QColor(int(round(r * 255)), int(round(g * 255)),
+                             int(round(b * 255)))
+        chosen = QtWidgets.QColorDialog.getColor(start, self, "Line color")
+        if not chosen.isValid():
+            return
+        self._color = (chosen.redF(), chosen.greenF(), chosen.blueF())
+        self._paint_color_button()
+        self._write("LineColor", self._color)
+
+    def _write(self, name, value):
+        """Write one style property of the active alignment."""
+        if self._loading or self._alignment is None:
+            return
+        obj = self._alignment
+        try:
+            from InfraAlignment.AlignmentStyle import ensure_style_properties
+            ensure_style_properties(obj)
+            setattr(obj, name, value)
+            if obj.Document is not None:
+                obj.Document.recompute()
+        except Exception as e:
+            App.Console.PrintWarning(
+                "[PlanToolPanel] Could not set %s: %s\n" % (name, str(e))
+            )
