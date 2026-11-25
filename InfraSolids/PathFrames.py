@@ -83,22 +83,24 @@ def profile_pieces(profile, step=5.0, orientation=ORIENT_VERTICAL,
     """Frames along a profile as a list of pieces (lists of Frame). A vertical
     jump of the profile ends one piece and starts the next. s_from / s_to
     (local stations) limit a Function profile to a range."""
-    got = profile.Proxy.dense_path(profile, step=1.0, extra_step=step)
+    got = profile.Proxy.dense_pieces(profile, step=1.0, extra_step=step)
     if got is None:
         return []
-    cm, dense = got
+    cm, raw = got
 
-    # split at vertical jumps
-    pieces, cur = [], [dense[0]]
-    for a, b in zip(dense[:-1], dense[1:]):
-        if abs(b[0] - a[0]) < 1e-9 and abs(b[1] - a[1]) > 1e-9:
-            if len(cur) >= 2:
-                pieces.append(cur)
-            cur = [b]
-        else:
-            cur.append(b)
-    if len(cur) >= 2:
-        pieces.append(cur)
+    # split at vertical jumps (a deleted figure already ends a raw piece)
+    pieces = []
+    for dense in raw:
+        cur = [dense[0]]
+        for a, b in zip(dense[:-1], dense[1:]):
+            if abs(b[0] - a[0]) < 1e-9 and abs(b[1] - a[1]) > 1e-9:
+                if len(cur) >= 2:
+                    pieces.append(cur)
+                cur = [b]
+            else:
+                cur.append(b)
+        if len(cur) >= 2:
+            pieces.append(cur)
 
     is_function = profile.ProfileKind == "Function"
     out = []

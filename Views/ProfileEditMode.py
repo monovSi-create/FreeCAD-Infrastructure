@@ -47,6 +47,8 @@ from PySide2.QtCore import Qt, QPointF
 from PySide2.QtGui import QPen, QBrush, QColor, QFont
 
 from InfraProfile import ProfileEdit as E
+from InfraProfile import ProfileGeometry as G
+from InfraAlignment import Gaps as GP
 from Views.Widgets import NumberSpin
 
 
@@ -99,6 +101,7 @@ class ProfileEditMode:
         self._hover_obj  = None
         self._hover_idx  = None
         self._persistent = False   # INSERT_PVI stays on after a click (add points)
+        self._add_front = False    # polyline drawing continues BEFORE the first PVI
 
         # Drag state
         self._drag_obj    = None
@@ -184,14 +187,154 @@ class ProfileEditMode:
             return {}
 
     @staticmethod
-    def _write(obj, pts, curves):
+    def _gaps(obj):
+        try:
+            v = json.loads(obj.PVIGaps) if obj.PVIGaps else []
+            return [int(b) for b in v]
+        except Exception:
+            return []
+
+    @staticmethod
+    def _write(obj, pts, curves, gaps=None):
+        if gaps is not None:
+            obj.PVIGaps = json.dumps(sorted(gaps)) if gaps else ""
         obj.PVICurves = json.dumps(curves) if curves else ""
         obj.PVIPoints = [Vector(s, z, 0.0) for s, z in pts]
         App.ActiveDocument.recompute()
 
+    # -------------------------------------------------------------------------
+    #  Tools of the left panel
+    # -------------------------------------------------------------------------
+
+    def _tool(self):
+        try:
+            return self._pview.current_tool()
+        except Exception:
+            return "line"
+
+    def on_tool_changed(self, tool):
+        hints = {
+            "delete": "Delete: click a line or a curve - the profile is "
+                      "broken there",
+            "parabola": "Parabola: click a PVI",
+            "arc": "Arc: click a PVI",
+            "transition": "Transition curves: click a PVI",
+        }
+        self._pview._status.setText(hints.get(tool, ""))
+
+    def _figure_at(self, view_pos, px=8.0):
+        """(profile, chain, element index) of the figure nearest to the cursor
+        (screen distance), or None."""
+        best = None
+        for obj in self._profiles():
+            try:
+                chain = obj.Proxy.chain(obj)
+            except Exception:
+                continue
+            for k, e in enumerate(chain):
+                n = 1 if e.element_type == "Line" else max(4, int(e.length / 2.0))
+                prev = None
+                for i in range(n + 1):
+                    p = e.point_at(e.length * i / n)
+                    sp = self._gview.mapFromScene(
+                        QPointF(p.x, self._z_to_scene_y(p.y)))
+                    cur = (sp.x(), sp.y())
+                    if prev is not None:
+                        d = _seg_dist(view_pos.x(), view_pos.y(), prev, cur)
+                        if d < px and (best is None or d < best[0]):
+                            best = (d, obj, chain, k)
+                    prev = cur
+        return None if best is None else best[1:]
+
+    def _on_delete_pick(self, event):
+        hit = self._figure_at(event.pos())
+        if hit is None:
+            self._pview._status.setText("No figure here.")
+            return True
+        obj, chain, k = hit
+        kind = obj.ProfileKind
+        pts = G.normalize_points(list(obj.PVIPoints), kind)
+        res = GP.delete_figure(chain, k, pts, self._curves(obj), self._gaps(obj))
+        if res is None:
+            self._pview._status.setText("That figure cannot be deleted.")
+            return True
+        self._reset_selection()
+        new_pts, curves, gaps = res
+        self._pview._panel.set_tool("line")     # one deletion, then draw on
+        self._write(obj, new_pts, curves, gaps)
+        if len(new_pts) < 2:
+            self._pview._panel.set_tool("line")
+            self.begin_add(obj)
+            self._pview._status.setText(
+                "Everything is deleted - draw the profile again: click to "
+                "add points (RMB / Esc = finish).")
+        elif gaps:
+            self._pview._status.setText("Figure deleted - the profile is broken there.")
+        else:
+            self._pview._status.setText("Figure deleted with its points.")
+        return True
+
+    def clear_profile(self, obj):
+        """Delete every point of the profile and start adding them again."""
+        self._reset_selection()
+        self._write(obj, [], {}, [])
+        self._pview._panel.set_tool("line")
+        self.begin_add(obj)
+
+    def _on_curve_pick(self, event, tool):
+        hit = self._find_handle(event.pos())
+        if hit is None:
+            return False
+        obj, idx = hit
+        self._sel_obj, self._sel_idx = obj, idx
+        self._refresh_handles()
+        kind = {"parabola": E.CURVE_PARABOLA, "arc": E.CURVE_ARC,
+                "transition": E.CURVE_TRANSITION}[tool]
+        pts = self._pts(obj)
+        sug = E.suggest_curve(pts, idx, kind)
+        if sug is None:
+            self._pview._status.setText("A curve needs a PVI with a neighbour on both sides.")
+            return True
+        cur = self._curves(obj).get(str(idx))
+        values = self._ask(kind, sug, cur)
+        if values is not None:
+            self._pview._status.setText(self.apply_curve(kind, **values))
+        return True
+
     def selected(self):
         """(profile object, PVI index) or (None, None)."""
         return self._sel_obj, self._sel_idx
+
+    def _auto_add(self, scene_x, scene_y):
+        """Line tool click: add a PVI to the profile being edited (the
+        selected one, or the only one; none yet = a new Function profile).
+        A Function profile keeps the PVI sorted by station - the new one goes
+        where its station is. A Polyline joins the end nearest to the click."""
+        pv = self._pview
+        obj = pv._current_profile()
+        if obj is None:
+            if pv._profiles():
+                pv._status.setText("Select a profile first (click one of its points).")
+                return True
+            obj = pv._create_profile(pv._panel_kind())
+        pts = self._pts(obj)
+        if obj.ProfileKind == "Polyline" and len(pts) >= 2:
+            s = max(0.0, min(self._axis_length(), scene_x))
+            z = self._scene_y_to_z(scene_y)
+            d0 = (pts[0][0] - s) ** 2 + ((pts[0][1] - z) * self._vexag()) ** 2
+            d1 = (pts[-1][0] - s) ** 2 + ((pts[-1][1] - z) * self._vexag()) ** 2
+            self._sel_obj = obj
+            self._add_front = d0 < d1
+            self._sel_idx = -1 if d0 < d1 else len(pts) - 1
+        else:
+            self._add_front = False
+            self._sel_obj = obj
+            self._sel_idx = len(pts) - 1 if pts else None
+        self._persistent = True
+        self._state = INSERT_PVI
+        self._gview.setCursor(Qt.CrossCursor)
+        self._insert_pvi(scene_x, scene_y)
+        return True
 
     def begin_add(self, obj):
         """Add-points mode for `obj`: every click adds a PVI (a Function
@@ -203,6 +346,7 @@ class ProfileEditMode:
         n = len(obj.PVIPoints)
         self._sel_idx = n - 1 if n else None
         self._persistent = True
+        self._add_front = False
         self._state = INSERT_PVI
         self._gview.setCursor(Qt.CrossCursor)
         self._refresh_handles()
@@ -399,6 +543,13 @@ class ProfileEditMode:
             self._insert_pvi(scene_x, scene_y)
             return True
 
+        tool = self._tool()
+        if self._state == IDLE and tool == "delete":
+            return self._on_delete_pick(event)
+        if self._state == IDLE and tool in ("parabola", "arc", "transition"):
+            if self._on_curve_pick(event, tool):
+                return True
+
         hit = self._find_handle(event.pos())
         if hit is not None:
             obj, idx = hit
@@ -416,14 +567,17 @@ class ProfileEditMode:
                 self._pview._status.setText(self._selection_text(obj, idx))
             return True
 
-        # Clicked empty space: deselect and let the view handle the click
-        # (section markers are picked by ProfileGraphicsView._handle_click).
+        # Clicked empty space: deselect; with the Line tool the click also adds a
+        # PVI (see _auto_add). Otherwise the view handles it (section markers
+        # are picked by ProfileGraphicsView._handle_click).
         if self._sel_obj is not None:
             self._reset_selection()
             self._clear_preview()
             self._state = IDLE
             self._refresh_handles()
             self._pview._status.setText("")
+        if self._state == IDLE and tool == "line":
+            return self._auto_add(scene_x, scene_y)
         return False
 
     # -------------------------------------------------------------------------
@@ -588,9 +742,12 @@ class ProfileEditMode:
         s = max(0.0, min(self._axis_length(), scene_x))
         z = self._scene_y_to_z(scene_y)
         kind = getattr(obj, "ProfileKind", "Function")
+        if self._persistent and self._add_front and kind == "Polyline":
+            self._sel_idx = -1          # keep drawing in front of the profile
 
         pts, curves, pos = E.insert_pvi(self._pts(obj), self._curves(obj),
                                         kind, s, z, self._sel_idx)
+        gaps = GP.gaps_after_insert(self._gaps(obj), pos)
 
         if not self._persistent:
             self._state = IDLE
@@ -598,7 +755,7 @@ class ProfileEditMode:
         self._sel_idx = pos
         self._clear_preview()
 
-        self._write(obj, pts, curves)
+        self._write(obj, pts, curves, gaps)
 
         self._pview._status.setText(
             ("Add PVI to '%s'  |  LMB = add  |  RMB / Esc = finish" % obj.Label)
@@ -623,13 +780,15 @@ class ProfileEditMode:
         if idx >= len(pts):
             return
 
+        n_before = len(pts)
         pts, curves = E.delete_pvi(pts, self._curves(obj), idx)
+        gaps = GP.gaps_after_delete(self._gaps(obj), idx, n_before)
 
         self._reset_selection()
         self._state = IDLE
         self._clear_preview()
 
-        self._write(obj, pts, curves)
+        self._write(obj, pts, curves, gaps)
 
         self._pview._status.setText("PVI %d deleted." % idx)
 
@@ -943,6 +1102,16 @@ class ProfileEditMode:
 # -------------------------------------------------------------------------
 #  Private helpers
 # -------------------------------------------------------------------------
+
+def _seg_dist(px, py, a, b):
+    """Distance from a point to the segment a-b (screen pixels)."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    l2 = dx * dx + dy * dy
+    if l2 < 1e-12:
+        return math.hypot(px - a[0], py - a[1])
+    t = max(0.0, min(1.0, ((px - a[0]) * dx + (py - a[1]) * dy) / l2))
+    return math.hypot(px - (a[0] + t * dx), py - (a[1] + t * dy))
+
 
 def _grade_between(p1, p2):
     """Dimensionless grade (dz/ds) between two PVI, or None if coincident."""

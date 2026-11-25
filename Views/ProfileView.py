@@ -93,6 +93,7 @@ class ProfileView(QtWidgets.QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
+        layout.addWidget(self._build_mode_bar())
         layout.addWidget(self._build_toolbar())
 
         self._scene = ProfileScene(self)
@@ -102,7 +103,20 @@ class ProfileView(QtWidgets.QWidget):
         self._edit_mode = ProfileEditMode(self._scene, self._view, self)
         from Views.CoordSystems import install_tab_cycle
         install_tab_cycle(self, self._view)   # Tab = next coordinate system
-        layout.addWidget(self._view)
+
+        # Left tool panel (Edit mode) + graphics view side by side, like the plan
+        from Views.ProfileToolPanel import ProfileToolPanel
+        self._panel = ProfileToolPanel(self)
+        self._panel.tool_changed.connect(self._on_tool_changed)
+        self._panel.action_requested.connect(self._on_panel_action)
+        self._panel.kind_changed.connect(self._on_kind_changed)
+        self._panel.setVisible(False)
+        row = QtWidgets.QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self._panel)
+        row.addWidget(self._view, 1)
+        layout.addLayout(row, 1)
 
         self._status = QtWidgets.QLabel(
             "  PK: --  s: --  z: --"
@@ -114,6 +128,61 @@ class ProfileView(QtWidgets.QWidget):
             "border-top: 1px solid #ddd;"
         )
         layout.addWidget(self._status)
+
+    def _build_mode_bar(self):
+        """Top strip: Drawing / Edit profile tabs and the mode caption."""
+        bar = QtWidgets.QWidget()
+        bar.setObjectName("profileModeBar")
+        bar.setStyleSheet("QWidget#profileModeBar { background: #ececec; "
+                          "border-bottom: 1px solid #ccc; }")
+        row = QtWidgets.QHBoxLayout(bar)
+        row.setContentsMargins(4, 2, 6, 0)
+        row.setSpacing(8)
+        self._tabs = QtWidgets.QTabBar()
+        self._tabs.setDrawBase(False)
+        self._tabs.addTab("Drawing")
+        self._tabs.addTab("Edit profile")
+        self._tabs.setToolTip("Drawing: view the profiles.\n"
+                              "Edit profile: create and edit them.")
+        self._tabs.currentChanged.connect(
+            lambda i: self.set_editing(i == 1))
+        row.addWidget(self._tabs)
+        self._lbl_mode = QtWidgets.QLabel("Mode: DRAWING")
+        self._lbl_mode.setStyleSheet("color: #333; font-size: 11px; font-weight: bold;")
+        row.addWidget(self._lbl_mode, 1)
+        return bar
+
+    def current_tool(self):
+        """Figure tool of the left panel: line | parabola | arc | transition | delete."""
+        return self._panel.tool() if hasattr(self, "_panel") else "line"
+
+    def _on_tool_changed(self, tool):
+        em = self._edit_mode
+        if em is None:
+            return
+        if tool == "delete" and getattr(em, "_persistent", False):
+            self._panel.set_tool("line")        # not while adding points
+            return
+        em.on_tool_changed(tool)
+        self._view.setFocus(Qt.OtherFocusReason)
+
+    def _on_panel_action(self, action):
+        if action == "new_profile":
+            self._new_profile()
+        elif action == "remove_curve":
+            self._remove_curve()
+        elif action == "clear":
+            obj = self._current_profile()
+            if obj is None:
+                self._status.setText("Select a PVI of a profile first.")
+                return
+            ans = QtWidgets.QMessageBox.question(
+                self, "Delete geometry",
+                "Delete every point of '%s' and draw it again?" % obj.Label,
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No)
+            if ans == QtWidgets.QMessageBox.Yes:
+                self._edit_mode.clear_profile(obj)
 
     def _build_toolbar(self):
         tb = QtWidgets.QToolBar()
@@ -168,6 +237,14 @@ class ProfileView(QtWidgets.QWidget):
         )
         tb.addAction(self._act_sections)
 
+        self._act_inter = QtWidgets.QAction("Intersections", self)
+        self._act_inter.setCheckable(True)
+        self._act_inter.setChecked(True)
+        self._act_inter.setToolTip("Show where model objects cut the "
+                                   "development space of this alignment")
+        self._act_inter.toggled.connect(self._toggle_intersections)
+        tb.addAction(self._act_inter)
+
         self._act_grid = QtWidgets.QAction("Grid", self)
         self._act_grid.setCheckable(True)
         self._act_grid.setChecked(True)
@@ -175,50 +252,6 @@ class ProfileView(QtWidgets.QWidget):
             lambda v: self._scene.set_grid_visible(v)
         )
         tb.addAction(self._act_grid)
-
-        tb.addSeparator()
-
-        # -- profile editing ------------------------------------------------
-        self._act_edit = QtWidgets.QAction("Edit profiles", self)
-        self._act_edit.setCheckable(True)
-        self._act_edit.setToolTip("Show the PVI handles and the profile tools")
-        self._act_edit.toggled.connect(self.set_editing)
-        tb.addAction(self._act_edit)
-
-        self._edit_widgets = []
-
-        def add_action(text, tip, slot):
-            act = QtWidgets.QAction(text, self)
-            act.setToolTip(tip)
-            act.triggered.connect(slot)
-            tb.addAction(act)
-            btn = tb.widgetForAction(act)
-            self._edit_widgets.append(btn)
-            btn.setVisible(False)
-            return act
-
-        add_action("New profile", "Create a profile on this alignment and "
-                   "start adding points", self._new_profile)
-        add_action("Add points", "Click to add PVI to the selected profile "
-                   "(RMB / Esc = finish)", self._add_points)
-        self._kind_combo = QtWidgets.QComboBox()
-        self._kind_combo.addItems(["Function", "Polyline"])
-        self._kind_combo.setToolTip(
-            "Profile kind. Function: z = f(s), vertical jumps allowed.\n"
-            "Polyline: any layout in the plane.")
-        self._kind_combo.currentTextChanged.connect(self._on_kind_changed)
-        w = tb.addWidget(self._kind_combo)
-        self._edit_widgets.append(self._kind_combo)
-        self._kind_combo.setVisible(False)
-        add_action("Parabola", "Parabolic vertical curve at the selected PVI "
-                   "(right-click a PVI to set the length)",
-                   lambda: self._curve("Parabola"))
-        add_action("Arc", "Circular vertical curve at the selected PVI",
-                   lambda: self._curve("Arc"))
-        add_action("Transition", "Arc with transition curves at the selected PVI",
-                   lambda: self._curve("Transition"))
-        add_action("No curve", "Remove the curve from the selected PVI",
-                   self._remove_curve)
 
         return tb
 
@@ -275,11 +308,21 @@ class ProfileView(QtWidgets.QWidget):
 
     # -------------------------------------------------------------------------
 
+    def _toggle_intersections(self, on):
+        self._scene._show_intersections = bool(on)
+        self._rebuild_scene()
+
     def _rebuild_scene(self, alignment=None, vexag=None):
         """Redraw the scene; edit handles are removed before and restored
         after (they are scene items)."""
         if alignment is not None:
             self._alignment = alignment
+        if self._alignment is not None:
+            try:       # older documents: create the development space on demand
+                from InfraProfile.ProfileSpace import ensure_profile_space
+                ensure_profile_space(self._alignment)
+            except Exception:
+                pass
         em = self._edit_mode
         if em is not None:
             em.before_rebuild()
@@ -300,15 +343,18 @@ class ProfileView(QtWidgets.QWidget):
 
     def set_editing(self, on):
         self._editing = bool(on) and self._alignment is not None
-        if hasattr(self, "_act_edit"):
-            self._act_edit.blockSignals(True)
-            self._act_edit.setChecked(self._editing)
-            self._act_edit.blockSignals(False)
-        for w in getattr(self, "_edit_widgets", []):
-            w.setVisible(self._editing)
+        self._tabs.blockSignals(True)
+        self._tabs.setCurrentIndex(1 if self._editing else 0)
+        self._tabs.setTabEnabled(1, self._alignment is not None)
+        self._tabs.blockSignals(False)
+        self._panel.setVisible(self._editing)
+        self._lbl_mode.setText("Mode: EDIT" if self._editing else "Mode: DRAWING")
         self._rebuild_scene()
+        self._sync_kind_combo()
         if self._editing:
             self._view.setFocus(Qt.OtherFocusReason)
+        elif self._edit_mode is not None:
+            self._edit_mode._persistent = False
 
     def _current_profile(self):
         """The profile being edited: the one with the selected PVI, else the
@@ -325,6 +371,20 @@ class ProfileView(QtWidgets.QWidget):
             return []
         return [o for o in doc.Objects if _is_profile_obj(o)
                 and getattr(o, "ParentAxis", None) is self._alignment]
+
+    def _panel_kind(self):
+        return self._panel._kind.currentText() if hasattr(self, "_panel") else "Function"
+
+    def _create_profile(self, kind):
+        """A new empty profile of `kind` on the active alignment."""
+        from InfraProfile.ProfileFeature import make_profile
+        from InfraProfile.ProfileViewProvider import attach_view_provider
+        obj = make_profile(self._alignment, name="Profile")
+        obj.ProfileKind = kind
+        attach_view_provider(obj)
+        App.ActiveDocument.recompute()
+        self._sync_kind_combo()
+        return obj
 
     def _new_profile(self):
         if self._alignment is None:
@@ -373,10 +433,10 @@ class ProfileView(QtWidgets.QWidget):
 
     def _sync_kind_combo(self):
         obj = self._current_profile()
-        if obj is not None and hasattr(self, "_kind_combo"):
-            self._kind_combo.blockSignals(True)
-            self._kind_combo.setCurrentText(obj.ProfileKind)
-            self._kind_combo.blockSignals(False)
+        if hasattr(self, "_panel"):
+            self._panel.set_profile_name(obj.Label if obj is not None else "")
+            if obj is not None:
+                self._panel.set_kind(obj.ProfileKind)
 
     def _load_alignment(self, alignment):
         self._alignment = alignment
@@ -467,6 +527,7 @@ class ProfileScene(QtWidgets.QGraphicsScene):
 
         self._draw_grid()
         self._draw_grade_line()
+        self._draw_intersections()
         self._draw_profiles()
         self._draw_section_markers()
 
@@ -636,6 +697,35 @@ class ProfileScene(QtWidgets.QGraphicsScene):
     #  Profile objects (design lines built from PVI / Elements)
     # -------------------------------------------------------------------------
 
+    def _draw_intersections(self):
+        """Curves where model objects cut the development space (sheet)."""
+        from InfraProfile.ProfileSpace import find_space, intersections
+        if self._alignment is None or not getattr(self, "_show_intersections", True):
+            return
+        sp = find_space(self._alignment)
+        if sp is None or not sp.ShowIntersections:
+            return
+        try:
+            found = intersections(sp)
+        except Exception as e:
+            App.Console.PrintWarning("[ProfileView] intersections: %s\n" % str(e))
+            return
+        pen = QPen(QColor(120, 120, 120), 1.2)
+        pen.setCosmetic(True)
+        for entry in found:
+            for line in entry["polylines"]:
+                path = QPainterPath()
+                for i, (s, z) in enumerate(line):
+                    y = -(z * self._vexag)
+                    if i == 0:
+                        path.moveTo(s, y)
+                    else:
+                        path.lineTo(s, y)
+                item = self.addPath(path, pen)
+                item.setZValue(9)
+                item.setToolTip(entry["label"])
+                self._layer_profiles.addToGroup(item)
+
     def _draw_profiles(self):
         """Draw every Profile object whose ParentAxis is the active alignment:
         the planar chain (grades, curves, transition curves, vertical jumps)
@@ -653,28 +743,29 @@ class ProfileScene(QtWidgets.QGraphicsScene):
 
     def _draw_one_profile(self, obj):
         """Draw a single Profile object: design line + PVI dots."""
-        from InfraProfile.ProfileGeometry import sample_path
+        from InfraProfile.ProfileGeometry import sample_pieces
         pvi = list(obj.PVIPoints)
         if len(pvi) < 2:
             return
         try:
-            path = sample_path(obj.Proxy.chain(obj), 1.0)
+            pieces = sample_pieces(obj.Proxy.chain(obj), 1.0)
         except Exception as e:
-            App.Console.PrintWarning("[ProfileView] chain error: %s\n" % str(e))
+            App.Console.PrintWarning("[ProfileView] chain error: %s" % str(e) + chr(10))
             return
 
         pen = QPen(COLOR_PROFILE, PROFILE_WIDTH)
         pen.setCosmetic(True)
-        poly = QPainterPath()
-        for i, (s, z) in enumerate(path):
-            y = -(z * self._vexag)
-            if i == 0:
-                poly.moveTo(s, y)
-            else:
-                poly.lineTo(s, y)
-        item = self.addPath(poly, pen)
-        item.setZValue(13)
-        self._layer_profiles.addToGroup(item)
+        for path in pieces:             # a deleted figure leaves a break
+            poly = QPainterPath()
+            for i, (s, z) in enumerate(path):
+                y = -(z * self._vexag)
+                if i == 0:
+                    poly.moveTo(s, y)
+                else:
+                    poly.lineTo(s, y)
+            item = self.addPath(poly, pen)
+            item.setZValue(13)
+            self._layer_profiles.addToGroup(item)
 
         # curve markers: small ticks where a vertical curve starts / ends
         pen_pt   = QPen(COLOR_PROFILE_PVI, 1)

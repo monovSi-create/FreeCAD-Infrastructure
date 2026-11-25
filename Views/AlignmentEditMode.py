@@ -36,7 +36,8 @@ from PySide2.QtGui import QPen, QBrush, QColor, QFont
 
 from InfraAlignment import AlignmentConstruction as C
 from InfraAlignment import SpiralGeometry as G
-from Views.PlanToolPanel import TOOL_CLOTHOID
+from Views.PlanToolPanel import TOOL_CLOTHOID, TOOL_DELETE, TOOL_LINE, TOOL_ARC
+from InfraAlignment import AlignmentGaps as AG
 
 
 # Sub-state constants
@@ -361,6 +362,10 @@ class AlignmentEditMode:
         if self._pview.current_tool() == TOOL_CLOTHOID and self._state == IDLE:
             return self._on_clothoid_pick(world_x, world_y)
 
+        # Delete tool: a click on a figure deletes it (also before the handles)
+        if self._pview.current_tool() == TOOL_DELETE and self._state == IDLE:
+            return self._on_delete_pick(world_x, world_y)
+
         # Radius handle of an arc (diamond at the arc midpoint): press + drag
         if self._state in (IDLE, SEG_SELECTED, TWO_SEG):
             arc_h = self._find_arc_handle(world_x, world_y)
@@ -404,11 +409,15 @@ class AlignmentEditMode:
         if seg_idx is not None:
             return self._on_segment_click(seg_idx)
 
-        # Clicked on empty space: deselect
+        # Clicked on empty space: deselect; with a drawing tool (Line / Arc) the
+        # click also draws - the figure joins the end of the alignment nearest
+        # to the click (see PlanView.auto_extend)
         self._reset_selection()
         self._clear_preview()
         self._state = IDLE
         self._refresh_handles()
+        if self._pview.current_tool() in (TOOL_LINE, TOOL_ARC):
+            return self._pview.auto_extend(world_x, world_y)
         return False
 
     def _on_segment_click(self, seg_idx):
@@ -567,6 +576,7 @@ class AlignmentEditMode:
         new_pt = Vector(world_x, world_y, 0.0)
         pts.insert(seg_idx + 1, new_pt)
         self._obj.Points = pts
+        AG.shift_for_insert(self._obj, seg_idx + 1)
 
         # Shift CurveParams indices above insertion point
         self._shift_curve_params(seg_idx + 1, +1)
@@ -606,6 +616,7 @@ class AlignmentEditMode:
 
         pts.pop(idx)
         self._obj.Points = pts
+        AG.shift_for_delete(self._obj, idx)
         self._remove_curve_param(idx)
         self._shift_curve_params(idx, -1)
 
@@ -1091,9 +1102,43 @@ class AlignmentEditMode:
         """Called by PlanView when the shape tool changes (not constructing)."""
         self._cl_first = None
         self._clear_preview()
-        self._pview._status.setText(
-            self._CLOTHOID_HINT if tool == TOOL_CLOTHOID else ""
-        )
+        hint = ""
+        if tool == TOOL_CLOTHOID:
+            hint = self._CLOTHOID_HINT
+        elif tool == TOOL_DELETE:
+            hint = ("Delete: click a line or an arc  |  the alignment stays "
+                    "open until you join the parts or leave Edit mode")
+        self._pview._status.setText(hint)
+
+    def _on_delete_pick(self, world_x, world_y):
+        """Delete the figure under the cursor; the alignment is left in parts."""
+        elements = self._elements()
+        k = self._find_element(elements, world_x, world_y)
+        if k is None:
+            self._pview._status.setText("No figure here.")
+            return True
+        self._clear_preview()
+        obj = self._obj
+        if AG.delete_figure(obj, k):
+            n = AG.part_count(obj) if len(obj.Points) >= 2 else 1
+            empty = len(obj.Points) < 2
+            if empty:
+                msg = ("Everything is deleted - draw the alignment again: "
+                       "click to place points (stations are rebuilt).")
+            elif n > 1:
+                msg = ("Figure deleted - the alignment is in %d parts. Join "
+                       "them (right-click the dashed gap) or it will be split "
+                       "into %d alignments when you leave Edit mode." % (n, n))
+            else:
+                msg = "Figure deleted with its points."
+            _notify_changed(obj)          # may unbind this edit mode
+            self._pview._panel.set_tool("line")     # one deletion, then draw on
+            self._pview._status.setText(msg)
+            if empty:
+                self._pview.restart_drawing(obj)
+        else:
+            self._pview._status.setText("That figure cannot be deleted.")
+        return True
 
     def _find_element(self, elements, world_x, world_y):
         """Index of the element nearest to the point (within a few px), or None."""

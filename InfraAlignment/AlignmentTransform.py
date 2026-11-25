@@ -74,9 +74,16 @@ def shift_dependents(obj, delta):
 
 
 def _write_reversed(obj):
+    n = len(obj.Points)
     pts, curves = reverse_points_curves(list(obj.Points), _curves(obj))
     obj.CurveParams = json.dumps(curves) if curves else ""
     obj.Points = pts
+    try:       # gaps: segment b becomes segment n - 2 - b
+        g = json.loads(obj.Gaps) if getattr(obj, "Gaps", "") else []
+        if g:
+            obj.Gaps = json.dumps(sorted(n - 2 - int(b) for b in g))
+    except Exception:
+        pass
 
 
 def reverse_data(obj):

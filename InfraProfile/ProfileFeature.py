@@ -30,7 +30,7 @@ _ARC_STEP_DEG = 2.0
 _MIN_STEP   = 0.5  # meters
 
 from InfraProfile.ProfileGeometry import (
-    build_profile_chain, sample_path, KINDS, KIND_FUNCTION,
+    build_profile_chain, sample_pieces, KINDS, KIND_FUNCTION,
 )
 from InfraAlignment.AlignmentElements import serialize_elements
 
@@ -45,6 +45,15 @@ def ensure_profile_properties(obj):
             "Polyline: any layout in the development plane")
         obj.ProfileKind = list(KINDS)
         obj.ProfileKind = KIND_FUNCTION
+    if "Space" not in names:
+        obj.addProperty("App::PropertyLink", "Space", "Profile",
+                        "Development space (s, z) of the parent alignment")
+    if "PVIGaps" not in names:
+        obj.addProperty(
+            "App::PropertyString", "PVIGaps", "Profile",
+            "JSON list of segment indices whose figure was deleted "
+            "(the profile is broken there)")
+        obj.PVIGaps = ""
     if "PVICurves" not in names:
         obj.addProperty(
             "App::PropertyString", "PVICurves", "Profile",
@@ -149,17 +158,19 @@ class ProfileFeature:
         frozen BakedPoints, ignoring the (now missing) parent axis.
         """
         ensure_profile_properties(obj)
-        world_pts = self._world_points(obj)
+        pieces = self._world_pieces(obj)
+        pieces = [p for p in pieces if len(p) >= 2]
 
-        if len(world_pts) < 2:
+        if not pieces:
             obj.Shape = Part.Shape()
             obj.Length3D = 0.0
             return
 
         try:
-            wire = Part.makePolygon(world_pts)
-            obj.Shape = wire
-            obj.Length3D = float(wire.Length)
+            wires = [Part.makePolygon(p) for p in pieces]
+            shape = wires[0] if len(wires) == 1 else Part.makeCompound(wires)
+            obj.Shape = shape
+            obj.Length3D = float(sum(w.Length for w in wires))
         except Exception as e:
             App.Console.PrintError(
                 "[Profile] Geometry error: %s\n" % str(e)
@@ -167,28 +178,46 @@ class ProfileFeature:
             obj.Shape = Part.Shape()
             obj.Length3D = 0.0
 
-    def _world_points(self, obj):
-        """Return the list of world Vectors for the polyline."""
+    def _world_pieces(self, obj):
+        """World polylines of the profile: one list of points per connected
+        piece (a deleted figure leaves a break)."""
         if obj.Baked:
-            return list(obj.BakedPoints)
-        got = self.dense_path(obj)
+            return [list(obj.BakedPoints)]
+        got = self.dense_pieces(obj)
         if got is None:
             return []
-        cm, dense = got
-        world_pts = []
-        for s, z in dense:
-            try:
-                # n = 0: profile rides its own axis; offset lives in the axis
-                world_pts.append(cm.station_to_world(s, 0.0, z))
-            except Exception:
-                continue
-        return world_pts
+        cm, pieces = got
+        out = []
+        for dense in pieces:
+            pts = []
+            for s, z in dense:
+                try:
+                    # n = 0: profile rides its own axis; offset lives in the axis
+                    pts.append(cm.station_to_world(s, 0.0, z))
+                except Exception:
+                    continue
+            out.append(pts)
+        return out
+
+    def _world_points(self, obj):
+        """All world points of the profile in order (pieces concatenated)."""
+        return [p for piece in self._world_pieces(obj) for p in piece]
 
     def dense_path(self, obj, step=1.0, extra_step=None):
-        """(CoordinateManager, [(s, z)]) - the profile sampled for 3D use, or
-        None. Between two path points that advance in s the list gets extra
-        stations along curved parts of the axis (so the wire bends with the
-        plan) and, with extra_step, a regular grid of that spacing."""
+        """(CoordinateManager, [(s, z)]) of the first... see dense_pieces;
+        pieces concatenated (kept for callers that ignore breaks)."""
+        got = self.dense_pieces(obj, step, extra_step)
+        if got is None:
+            return None
+        cm, pieces = got
+        return cm, [p for piece in pieces for p in piece]
+
+    def dense_pieces(self, obj, step=1.0, extra_step=None):
+        """(CoordinateManager, [[(s, z), ...], ...]) - the profile sampled for
+        3D use, one list per connected piece, or None. Between two path points
+        that advance in s the list gets extra stations along curved parts of
+        the axis (so the wire bends with the plan) and, with extra_step, a
+        regular grid of that spacing."""
         parent = obj.ParentAxis
         if parent is None or not hasattr(parent, "Points"):
             return None
@@ -206,12 +235,12 @@ class ProfileFeature:
 
         chain = self.chain(obj)
         obj.Elements = serialize_elements(chain)
-        path = sample_path(chain, step)
-        if len(path) < 2:
+        paths = [p for p in sample_pieces(chain, step) if len(p) >= 2]
+        if not paths:
             return None
 
-        lo = min(p[0] for p in path)
-        hi = max(p[0] for p in path)
+        lo = min(p[0] for path in paths for p in path)
+        hi = max(p[0] for path in paths for p in path)
         grid = []
         if hi > lo:
             span = [Vector(lo, 0, 0), Vector(hi, 0, 0)]
@@ -223,15 +252,18 @@ class ProfileFeature:
                     k += 1
                 grid = sorted(set(grid))
 
-        dense = [path[0]]
-        for a, b in zip(path[:-1], path[1:]):
-            if b[0] > a[0] + 1e-9:
-                for g in grid:
-                    if a[0] + 1e-9 < g < b[0] - 1e-9:
-                        t = (g - a[0]) / (b[0] - a[0])
-                        dense.append((g, a[1] + t * (b[1] - a[1])))
-            dense.append(b)
-        return cm, dense
+        pieces = []
+        for path in paths:
+            dense = [path[0]]
+            for a, b in zip(path[:-1], path[1:]):
+                if b[0] > a[0] + 1e-9:
+                    for g in grid:
+                        if a[0] + 1e-9 < g < b[0] - 1e-9:
+                            t = (g - a[0]) / (b[0] - a[0])
+                            dense.append((g, a[1] + t * (b[1] - a[1])))
+                dense.append(b)
+            pieces.append(dense)
+        return cm, pieces
 
     @staticmethod
     def chain(obj):
@@ -240,7 +272,12 @@ class ProfileFeature:
             curves = json.loads(obj.PVICurves) if obj.PVICurves else {}
         except Exception:
             curves = {}
-        return build_profile_chain(list(obj.PVIPoints), curves, obj.ProfileKind)
+        try:
+            gaps = json.loads(obj.PVIGaps) if obj.PVIGaps else []
+        except Exception:
+            gaps = []
+        return build_profile_chain(list(obj.PVIPoints), curves, obj.ProfileKind,
+                                   gaps)
 
     # -------------------------------------------------------------------------
     #  Sampling and interpolation
@@ -359,7 +396,7 @@ class ProfileFeature:
     def onChanged(self, obj, prop):
         """Notify the view bus when geometry-affecting properties change."""
         if prop in ("PVIPoints", "ParentAxis", "Baked", "PVICurves",
-                    "ProfileKind"):
+                    "ProfileKind", "PVIGaps"):
             self._notify_bus(obj)
 
     def _notify_bus(self, obj):
@@ -404,6 +441,11 @@ def make_profile(parent_axis, name="Profile"):
     obj = doc.addObject("Part::FeaturePython", name)
     ProfileFeature(obj)
     obj.ParentAxis = parent_axis
+    try:
+        from InfraProfile.ProfileSpace import ensure_profile_space
+        obj.Space = ensure_profile_space(parent_axis)
+    except Exception as e:
+        App.Console.PrintWarning("[Profile] space not linked: %s\n" % str(e))
 
     # attach_view_provider(obj) is called by the command layer after creation
     return obj

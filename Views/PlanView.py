@@ -107,6 +107,8 @@ class PlanView(QtWidgets.QWidget):
         if self._alignment is None:
             self._alignment = obj
         self.set_mode("edit")
+        if self._panel.tool() not in ("line", "arc"):
+            self._panel.set_tool("line")        # a drawing tool is needed
         self._input_mode = "add_points"
         self._input_target = obj
         self._view.setCursor(Qt.CrossCursor)
@@ -125,14 +127,62 @@ class PlanView(QtWidgets.QWidget):
         if is_derived(obj):
             self._status.setText("'%s' follows its parent - detach it first" % obj.Label)
             return
-        if action == "extend_end":
-            self.start_add_points(obj)
-        elif action == "extend_start":
-            self.start_extend_at_start(obj)
+        if action == "clear":
+            ans = QtWidgets.QMessageBox.question(
+                self, "Delete geometry",
+                "Delete the whole geometry of '%s' and draw it again?" % obj.Label,
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No)
+            if ans == QtWidgets.QMessageBox.Yes:
+                self.clear_alignment(obj)
         elif action == "start_dialog":
             from Views.AlignmentTools import StartDialog
             self._tool_dialog = StartDialog(obj, plan_view=self, parent=self)
             self._tool_dialog.show()
+
+    def auto_extend(self, wx, wy):
+        """A click with a drawing tool in Edit mode: the figure joins the end
+        of the alignment NEAREST to the click - its start (the data is turned
+        around while drawing, stations before the old start are negative) or
+        its end. On an empty alignment the click is the first point."""
+        obj = self._alignment
+        if obj is None:
+            return False
+        from InfraAlignment.DerivedAlignment import is_derived
+        if is_derived(obj):
+            self._status.setText("'%s' follows its parent - detach it first" % obj.Label)
+            return True
+        pts = list(obj.Points)
+        if len(pts) >= 2:
+            d0 = (pts[0].x - wx) ** 2 + (pts[0].y - wy) ** 2
+            d1 = (pts[-1].x - wx) ** 2 + (pts[-1].y - wy) ** 2
+            if d0 < d1:
+                self.start_extend_at_start(obj)
+            else:
+                self.start_add_points(obj)
+        else:
+            self.start_add_points(obj)
+        if self._builder is not None and self._input_mode == "add_points":
+            self._builder.handle_click(wx, wy)
+        return True
+
+    def restart_drawing(self, obj):
+        """The alignment was emptied in Edit mode: go straight to drawing it
+        again with the Line tool."""
+        self._panel.set_tool("line")
+        self.start_add_points(obj)
+
+    def clear_alignment(self, obj):
+        """Delete the whole geometry of `obj` and start drawing it again."""
+        from InfraAlignment import AlignmentGaps as AG
+        if self._input_mode == "add_points":
+            self._stop_add_points()
+        AG.clear(obj)
+        from Views.ViewSyncBus import get_bus
+        get_bus().notify_alignment_changed(obj)
+        self.restart_drawing(obj)
+        self._status.setText("Geometry deleted - draw the alignment again "
+                             "(click to place points).")
 
     def start_extend_at_start(self, obj):
         """Build BEFORE the first point. The alignment is reversed for the
@@ -171,6 +221,8 @@ class PlanView(QtWidgets.QWidget):
         self._view.setCursor(Qt.ArrowCursor)
         self._status.setText("")
         self._finish_prepend()
+        if self._panel.tool() not in ("line", "arc"):
+            self._panel.set_tool("line")
 
     # -------------------------------------------------------------------------
     #  Picking a station on an alignment (used by the offset / detach dialogs)
@@ -415,6 +467,56 @@ class PlanView(QtWidgets.QWidget):
         """'drawing' (alignment = extra coordinate system) or 'edit'."""
         return self._mode
 
+    def _gap_guard(self):
+        """True when it is fine to leave the alignment being edited. An
+        alignment with gaps (deleted figures) must be joined or is split."""
+        a = self._alignment
+        if a is None:
+            return True
+        from InfraAlignment import AlignmentGaps as AG
+        if not AG.gaps(a):
+            return True
+        n = AG.part_count(a)
+        if n <= 1:
+            return True
+        if not self._ask_split(a, n):
+            return False
+        created = AG.split_at_gaps(a)
+        from Views.ViewSyncBus import get_bus, ViewEvent
+        bus = get_bus()
+        for new in created:
+            bus.publish(ViewEvent("object_added", source=None, object=new))
+        bus.notify_alignment_changed(a)
+        self._status.setText("Split into %d alignments." % (len(created) + 1))
+        return True
+
+    def _ask_split(self, a, n):
+        """Ask whether to split an alignment left in n parts (True = split)."""
+        box = QtWidgets.QMessageBox(self)
+        box.setIcon(QtWidgets.QMessageBox.Warning)
+        box.setWindowTitle("Alignment in parts")
+        box.setText("Alignment '%s' was left in %d parts (a figure was "
+                    "deleted)." % (a.Label, n))
+        box.setInformativeText(
+            "If you leave now it will be split into %d alignments, each "
+            "with its own stationing. To keep one alignment, go back and "
+            "join the parts (right-click the dashed gap)." % n)
+        split = box.addButton("Split into %d alignments" % n,
+                              QtWidgets.QMessageBox.AcceptRole)
+        keep = box.addButton("Keep editing", QtWidgets.QMessageBox.RejectRole)
+        box.setDefaultButton(keep)
+        box.exec_()
+        return box.clickedButton() is split
+
+    def show_gap_menu(self, alignment, gap_index, global_pos):
+        menu = QtWidgets.QMenu(self)
+        act = menu.addAction("Close gap with a line")
+        if menu.exec_(global_pos) is act:
+            from InfraAlignment import AlignmentGaps as AG
+            AG.close_gap(alignment, gap_index)
+            from Views.ViewSyncBus import get_bus
+            get_bus().notify_alignment_changed(alignment)
+
     def set_mode(self, mode):
         """Switch between Drawing and Edit-alignment mode.
 
@@ -422,6 +524,12 @@ class PlanView(QtWidgets.QWidget):
         hides the PI / radius / clothoid handles and the tool panel."""
         if mode == "edit" and self._alignment is None:
             mode = "drawing"
+        if mode == "drawing" and self._mode == "edit":
+            if self._input_mode == "add_points":
+                self._stop_add_points()
+            if not self._gap_guard():
+                self._update_mode_ui()      # stay in Edit mode
+                return
         if mode == "drawing" and self._input_mode == "add_points":
             self._stop_add_points()
         self._mode = mode
@@ -440,6 +548,8 @@ class PlanView(QtWidgets.QWidget):
         """Make `alignment` the active one (click on it in the plan). Unlike
         a bus 'active_alignment' it does not refit the view."""
         if alignment is None or self._alignment is alignment:
+            return
+        if self._mode == "edit" and not self._gap_guard():
             return
         self._alignment = alignment
         em = self._ensure_edit_mode()
@@ -503,6 +613,9 @@ class PlanView(QtWidgets.QWidget):
         bus.subscribe("cs_changed",        self._on_cs_changed,        self)
 
     def closeEvent(self, event):
+        if self._mode == "edit" and not self._gap_guard():
+            event.ignore()
+            return
         if self._edit_mode is not None:
             self._edit_mode.deactivate()
             self._edit_mode = None
@@ -578,6 +691,11 @@ class PlanView(QtWidgets.QWidget):
         return self._panel.tool()
 
     def _on_tool_changed(self, tool):
+        if self._input_mode == "add_points":
+            if tool == "delete":
+                self._panel.set_tool("line")     # deleting is not a construction tool
+                return
+
         # Switching figure while constructing keeps the last point.
         if self._input_mode == "add_points" and self._builder is not None:
             self._builder.on_tool_changed(tool)
@@ -589,6 +707,9 @@ class PlanView(QtWidgets.QWidget):
             self._view.setFocus(Qt.OtherFocusReason)
 
     def _load_alignment(self, alignment):
+        if (self._alignment is not None and alignment is not self._alignment
+                and self._mode == "edit" and not self._gap_guard()):
+            return
         self._alignment = alignment
         self._panel.set_alignment(alignment)
         self._scene.full_rebuild(alignment)
@@ -765,6 +886,9 @@ class PlanScene(QtWidgets.QGraphicsScene):
         brush_pt = QBrush(color)
         r = 2.0
 
+        if self._show_vertices:
+            self._draw_gaps(alignment, color)
+
         for pt in (points if self._show_vertices else []):
             circle = self.addEllipse(
                 pt.x - r, -pt.y - r, r * 2, r * 2,
@@ -776,6 +900,23 @@ class PlanScene(QtWidgets.QGraphicsScene):
         # Station ticks and labels (main Alignment only)
         if is_main and self._show_stations:
             self._draw_station_marks(alignment, color, style)
+
+    def _draw_gaps(self, alignment, color):
+        """Dashed red lines where a deleted figure left the alignment open."""
+        try:
+            from InfraAlignment import AlignmentGaps as AG
+            links = AG.gap_links(alignment)
+        except Exception:
+            return
+        pen = QPen(QColor(210, 40, 40), 2.0)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+        for (x1, y1), (x2, y2), idx in links:
+            line = self.addLine(x1, -y1, x2, -y2, pen)
+            line.setZValue(12)
+            line.setData(2, "%s:%s" % (alignment.Name, idx))
+            line.setToolTip("Gap - right-click to close it with a line")
+            self._layer_alignment.addToGroup(line)
 
     def _is_active(self, alignment):
         try:
@@ -1122,6 +1263,14 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
                 plan_view._stop_add_points()
                 event.accept()
                 return
+            gap = self._gap_at(event.pos())
+            if gap is not None:
+                doc = App.ActiveDocument
+                obj = doc.getObject(gap[0]) if doc else None
+                if obj is not None:
+                    plan_view.show_gap_menu(obj, gap[1], event.globalPos())
+                    event.accept()
+                    return
             name = self._alignment_name_at(event.pos())
             doc = App.ActiveDocument
             obj = doc.getObject(name) if (name and doc) else None
@@ -1130,6 +1279,17 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
                 event.accept()
                 return
         super().mousePressEvent(event)
+
+    def _gap_at(self, pos):
+        """(alignment name, gap index) of a dashed gap line under pos, or None."""
+        rect = self.mapToScene(QtCore.QRect(pos.x() - 6, pos.y() - 6, 12, 12))
+        for item in self.scene().items(rect.boundingRect()):
+            tag = item.data(2)
+            if tag:
+                name, _, idx = str(tag).partition(":")
+                if idx not in ("", "None"):
+                    return name, int(idx)
+        return None
 
     def _show_alignment_tip(self):
         if self._tip_pos is None:

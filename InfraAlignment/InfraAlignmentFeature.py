@@ -33,6 +33,7 @@ from InfraAlignment.AlignmentElements import (
     deserialize_elements,
 )
 from InfraAlignment.AlignmentStyle import ensure_style_properties
+from InfraAlignment import Gaps as GP
 from InfraAlignment.DerivedAlignment import (
     ensure_derived_properties, build_derived_elements, is_derived,
     source_start,
@@ -156,6 +157,7 @@ class InfraAlignmentFeature:
 
         # -- Derived (offset) alignment: link to the parent + zones -----------
         ensure_derived_properties(obj)
+        ensure_gap_property(obj)
 
     # -------------------------------------------------------------------------
     #  FreeCAD recompute
@@ -191,6 +193,7 @@ class InfraAlignmentFeature:
                 "[InfraAlignment] Derived properties not added: %s\n" % str(e)
             )
 
+        ensure_gap_property(obj)
         if is_derived(obj):
             self._execute_derived(obj)
             return
@@ -220,6 +223,12 @@ class InfraAlignmentFeature:
             else:
                 elements = build_elements_from_points(points)
 
+            # Deleted figures (gaps): drop the straights on the gap segments
+            gaps = gaps_of(obj)
+            if gaps:
+                elements = GP.drop_gap_lines(
+                    elements, [(p.x, p.y) for p in points], gaps)
+
             if not elements:
                 obj.Shape       = Part.Shape()
                 obj.TotalLength  = 0.0
@@ -229,23 +238,30 @@ class InfraAlignmentFeature:
             # Serialize element table
             obj.Elements = serialize_elements(elements)
 
-            # Build Part.Wire from element start/end points
+            # Build Part.Wire(s) from element start/end points - one wire per
+            # connected piece (a gap ends a piece).
             # For Line elements this is exact; for arcs a discretized polyline is used
-            wire_pts = _collect_wire_points(elements)
-            edges = []
-            for i in range(len(wire_pts) - 1):
-                p1 = wire_pts[i]
-                p2 = wire_pts[i + 1]
-                if (Vector(p2) - Vector(p1)).Length > 1e-6:
-                    edges.append(Part.makeLine(
-                        Vector(p1.x, p1.y, 0.0),
-                        Vector(p2.x, p2.y, 0.0),
-                    ))
+            wires = []
+            for piece in GP.chain_pieces(elements):
+                wire_pts = _collect_wire_points(piece)
+                edges = []
+                for i in range(len(wire_pts) - 1):
+                    p1 = wire_pts[i]
+                    p2 = wire_pts[i + 1]
+                    if (Vector(p2) - Vector(p1)).Length > 1e-6:
+                        edges.append(Part.makeLine(
+                            Vector(p1.x, p1.y, 0.0),
+                            Vector(p2.x, p2.y, 0.0),
+                        ))
+                if edges:
+                    wires.append(Part.Wire(edges))
 
-            if edges:
-                obj.Shape = Part.Wire(edges)
-            else:
+            if not wires:
                 obj.Shape = Part.Shape()
+            elif len(wires) == 1:
+                obj.Shape = wires[0]
+            else:
+                obj.Shape = Part.makeCompound(wires)
 
             obj.TotalLength = elements[-1].station_end
 
@@ -313,6 +329,23 @@ class InfraAlignmentFeature:
 # -------------------------------------------------------------------------
 #  Private helpers
 # -------------------------------------------------------------------------
+
+def ensure_gap_property(obj):
+    """Gaps: JSON list of segment indices whose figure was deleted (an
+    alignment with gaps is being edited; see InfraAlignment/Gaps.py)."""
+    if "Gaps" not in obj.PropertiesList:
+        obj.addProperty("App::PropertyString", "Gaps", "InfraAlignment",
+                        "JSON list of segment indices whose figure was deleted")
+        obj.Gaps = ""
+
+
+def gaps_of(obj):
+    try:
+        v = json.loads(obj.Gaps) if obj.Gaps else []
+        return GP.valid_gaps([int(b) for b in v], len(obj.Points))
+    except Exception:
+        return []
+
 
 def _migrate_alignment_type(obj):
     """
@@ -398,6 +431,15 @@ def make_infra_alignment(name="InfraAlignment", alignment_type="Alignment"):
     if alignment_type == InfraAlignmentFeature.TYPE_STRUCTURE:
         from InfraAlignment.AlignmentStyle import STRUCTURE_COLOR
         obj.LineColor = STRUCTURE_COLOR
+
+    # every alignment gets its development space (s, z): where profiles are
+    # drawn and intersections with objects are shown
+    try:
+        from InfraProfile.ProfileSpace import ensure_profile_space
+        ensure_profile_space(obj)
+    except Exception as e:
+        App.Console.PrintWarning("[InfraAlignment] development space not "
+                                 "created: %s\n" % str(e))
 
     App.Console.PrintLog(
         "[InfraAlignment] Created '%s' type='%s'\n" % (name, alignment_type)

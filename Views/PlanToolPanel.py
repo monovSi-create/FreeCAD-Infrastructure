@@ -18,9 +18,11 @@ from PySide2 import QtWidgets, QtCore, QtGui
 from PySide2.QtCore import Qt
 from Views.Widgets import NumberSpin
 
+TOOL_SELECT = "select"
 TOOL_LINE = "line"
 TOOL_ARC = "arc"
 TOOL_CLOTHOID = "clothoid"
+TOOL_DELETE = "delete"
 
 _PANEL_WIDTH = 290
 
@@ -38,13 +40,25 @@ def _make_icon(tool):
     pen = QtGui.QPen(QtGui.QColor(40, 40, 40), 2.4)
     pen.setCapStyle(Qt.RoundCap)
     p.setPen(pen)
-    if tool == TOOL_LINE:
+    if tool == TOOL_SELECT:
+        arrow = QtGui.QPolygonF([QtCore.QPointF(8, 4), QtCore.QPointF(8, 26),
+                                 QtCore.QPointF(14, 20), QtCore.QPointF(19, 29),
+                                 QtCore.QPointF(23, 27), QtCore.QPointF(18, 19),
+                                 QtCore.QPointF(26, 19)])
+        p.setBrush(QtGui.QColor(40, 40, 40))
+        p.drawPolygon(arrow)
+    elif tool == TOOL_LINE:
         p.drawLine(5, 26, 27, 6)
     elif tool == TOOL_ARC:
         path = QtGui.QPainterPath()
         path.moveTo(5, 26)
         path.quadTo(5, 6, 27, 6)
         p.drawPath(path)
+    elif tool == TOOL_DELETE:
+        pen.setColor(QtGui.QColor(190, 40, 40))
+        p.setPen(pen)
+        p.drawLine(7, 7, 25, 25)
+        p.drawLine(25, 7, 7, 25)
     else:
         path = QtGui.QPainterPath()
         path.moveTo(4, 27)
@@ -180,10 +194,17 @@ class PlanToolPanel(QtWidgets.QWidget):
         self._tool_group.setExclusive(True)
         self._tool_buttons = {}
         for tool, tip in (
-            (TOOL_LINE, "Line  (Ctrl+1)"),
+            (TOOL_LINE, "Line  (Ctrl+1): click on empty space to draw. New "
+                        "figures join the end of the alignment nearest to the "
+                        "click, at its start or at its end. Click a point to "
+                        "select it, click it again to drag it"),
             (TOOL_ARC, "Arc  (Ctrl+2)"),
             (TOOL_CLOTHOID, "Clothoid  (Ctrl+3): click a line, then the "
                             "adjacent arc"),
+            (TOOL_DELETE, "Delete a figure: click a line or an arc. The "
+                          "alignment is left open; join the parts again "
+                          "(right-click the dashed gap) or it is split when "
+                          "you leave Edit mode"),
         ):
             btn = QtWidgets.QToolButton()
             btn.setIcon(_make_icon(tool))
@@ -204,11 +225,9 @@ class PlanToolPanel(QtWidgets.QWidget):
         self._ext_box = QtWidgets.QGroupBox("Alignment")
         ev = QtWidgets.QVBoxLayout(self._ext_box)
         for action, text, tip in (
-            ("extend_end", "Extend at end",
-             "Continue the alignment from its last point"),
-            ("extend_start", "Extend at start",
-             "Build backwards from the first point; stations before the "
-             "old start are negative"),
+            ("clear", "Delete all geometry",
+             "Delete every figure of the alignment and draw it again from "
+             "scratch (stations are rebuilt)"),
             ("start_dialog", "Start / direction...",
              "Start station, start point, reverse the stationing direction"),
         ):

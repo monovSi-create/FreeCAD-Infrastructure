@@ -36,6 +36,7 @@ from InfraAlignment.AlignmentElements import (
     AlignmentElement, LineElement, ArcElement, ClothoidElement,
     build_elements_with_curves,
 )
+from InfraAlignment import Gaps as GP
 
 KIND_FUNCTION = "Function"
 KIND_POLYLINE = "Polyline"
@@ -163,8 +164,10 @@ def normalize_points(points, kind):
     return pts
 
 
-def build_profile_chain(points, curves=None, kind=KIND_FUNCTION):
-    """Planar chain (list of AlignmentElement) for the PVI list."""
+def build_profile_chain(points, curves=None, kind=KIND_FUNCTION, gaps=None):
+    """Planar chain (list of AlignmentElement) for the PVI list. `gaps` are
+    segment indices whose straight was deleted (the chain then has breaks;
+    see InfraAlignment/Gaps.py)."""
     pts = normalize_points(points, kind)
     # drop exact duplicates
     clean = []
@@ -188,7 +191,7 @@ def build_profile_chain(points, curves=None, kind=KIND_FUNCTION):
             del curves[i]
 
     # Expand parabolas into VPC / VPT points, remap arc indices
-    new_pts, arc_curves, parabolas = [], {}, []
+    new_pts, arc_curves, parabolas, orig = [], {}, [], []
     for i, (s, z) in enumerate(pts):
         c = curves.get(i)
         if c and c.get("type") == "Parabola":
@@ -206,10 +209,12 @@ def build_profile_chain(points, curves=None, kind=KIND_FUNCTION):
             parabolas.append((len(new_pts), g1, g2, i))
             new_pts.append(vpc)
             new_pts.append(vpt)
+            orig.extend([i, i])
         else:
             if c:
                 arc_curves[str(len(new_pts))] = c
             new_pts.append((s, z))
+            orig.append(i)
 
     vecs = [Vector(s, z, 0.0) for s, z in new_pts]
     chain = build_elements_with_curves(vecs, arc_curves)
@@ -225,6 +230,15 @@ def build_profile_chain(points, curves=None, kind=KIND_FUNCTION):
                 par.pi_index = pi
                 chain[k] = par
                 break
+
+    # arcs / clothoids report the index in the expanded list: map it back
+    for e in chain:
+        pi = getattr(e, "pi_index", None)
+        if pi is not None and not isinstance(e, ParabolaElement) and 0 <= pi < len(orig):
+            e.pi_index = orig[pi]
+
+    if gaps:
+        chain = GP.drop_gap_lines(chain, pts, GP.valid_gaps(gaps, len(pts)))
 
     # restamp path stations
     s_acc = 0.0
@@ -249,6 +263,11 @@ def sample_path(chain, max_step=1.0):
             p = e.point_at(e.length * k / n)
             out.append((p.x, p.y))
     return out
+
+
+def sample_pieces(chain, max_step=1.0):
+    """[[(s, z), ...], ...] - one polyline per connected run of the chain."""
+    return [sample_path(piece, max_step) for piece in GP.chain_pieces(chain)]
 
 
 def s_range(chain):
