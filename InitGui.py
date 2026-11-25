@@ -64,10 +64,15 @@ class InfrastructureWorkbench(Gui.Workbench):
         reg_cs()
         reg_views()
         reg_profile()
+        from InfraSolids.SolidCommands import register_commands as reg_solids
+        reg_solids()
 
         self.appendToolbar("Alignment", [
             "Infra_CreateAlignment_Interactive",
             "Infra_CreateAlignment_FromSelection",
+            "Infra_EditAlignment",
+            "Infra_OffsetAlignment",
+            "Infra_DetachAlignment",
         ])
 
         self.appendToolbar("Cross Sections", [
@@ -78,15 +83,23 @@ class InfrastructureWorkbench(Gui.Workbench):
         self.appendToolbar("Views", SINGLE_VIEW_COMMANDS)
         
         self.appendToolbar("Profile",["Infra_CreateProfile"])
+        self.appendToolbar("Solids", ["Infra_ExtrudeAlongProfile",
+                                      "Infra_ArrayAlongPath"])
 
         self.appendMenu("Infrastructure", [
             "Infra_CreateAlignment_Interactive",
             "Infra_CreateAlignment_FromSelection",
+            "Infra_EditAlignment",
+            "Infra_OffsetAlignment",
+            "Infra_DetachAlignment",
             "Separator",
             "Infra_AddCrossSection",
             "Infra_AddCrossSectionSeries",
             "Separator",
             "Infra_CreateProfile",
+            "Separator",
+            "Infra_ExtrudeAlongProfile",
+            "Infra_ArrayAlongPath",
         ])
 
         views_menu = ["Infrastructure", "Views"]
@@ -131,7 +144,8 @@ class InfrastructureWorkbench(Gui.Workbench):
                 hasattr(obj, "Proxy") and
                 getattr(obj.Proxy, "PROXY_TYPE", "") in (
                     "InfraAlignmentFeature",
-                    "CrossSectionFeature"
+                    "CrossSectionFeature",
+                    "ProfileFeature"
                 )
                 for obj in selection
             )

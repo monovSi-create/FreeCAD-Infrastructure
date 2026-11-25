@@ -35,6 +35,8 @@ from PySide2.QtCore import Qt, QPointF
 from PySide2.QtGui import QPen, QBrush, QColor, QFont
 
 from InfraAlignment import AlignmentConstruction as C
+from InfraAlignment import SpiralGeometry as G
+from Views.PlanToolPanel import TOOL_CLOTHOID
 
 
 # Sub-state constants
@@ -46,6 +48,10 @@ INSERT_SEG   = "ins_seg"
 INSERT_END   = "ins_end"
 ARC_PREVIEW  = "arc_prev"
 RADIUS_DRAG  = "rad_drag"   # dragging the radius handle at an arc midpoint
+CLOTHOID_DRAG = "cl_drag"   # dragging an end handle of a clothoid
+COLOR_CLOTHOID_HANDLE = QColor( 60, 180,  75, 240)
+COLOR_CLOTHOID_PREVIEW = QColor( 40, 160,  60, 230)
+COLOR_PICK            = QColor(255, 140,   0, 230)
 
 # Visual constants
 COLOR_RADIUS_HANDLE   = QColor( 30, 150, 255, 235)
@@ -82,6 +88,7 @@ class AlignmentEditMode:
         self._obj     = None
         self._state   = IDLE
         self._active  = False
+        self.enabled  = True    # PlanView turns this off in Drawing mode
 
         # Selection state
         self._sel_pt_idx  = None   # selected PI point index
@@ -101,6 +108,12 @@ class AlignmentEditMode:
         self._arc_handles  = []   # dicts, see _rebuild_arc_handles
         self._rad_drag     = None # the dict being dragged
         self._rad_value    = 0.0  # radius under the cursor while dragging
+
+        # Clothoid handles (squares at both ends of every clothoid)
+        self._cl_handles   = []   # dicts, see _rebuild_arc_handles
+        self._cl_drag      = None # the dict being dragged
+        self._cl_value     = 0.0  # clothoid length under the cursor
+        self._cl_first     = None # element index picked first (clothoid tool)
 
         # Graphics items
         self._handles      = []   # QGraphicsEllipseItem per PI
@@ -122,6 +135,18 @@ class AlignmentEditMode:
 
     def set_alignment(self, obj):
         """Bind to a new alignment object and rebuild handles."""
+        # Handles exist only in Edit mode, and never on a derived alignment
+        # (its geometry follows the parent; detach it to edit by hand).
+        if not self.enabled or _is_derived(obj):
+            self._clear_handles()
+            self._clear_preview()
+            self._active = False
+            self._obj = None
+            if self.enabled and obj is not None:
+                self._pview._status.setText(
+                    "'%s' follows its parent alignment - use 'Detach from "
+                    "parent' to edit it by hand" % obj.Label)
+            return
         # Preserve selection when refreshing the same alignment (e.g. after drag commit).
         old_sel = self._sel_pt_idx if (obj is not None and obj is self._obj) else None
 
@@ -198,6 +223,10 @@ class AlignmentEditMode:
             self._update_radius_drag(world_x, world_y)
             return True
 
+        if self._state == CLOTHOID_DRAG:
+            self._update_clothoid_drag(world_x, world_y)
+            return True
+
         if self._state in (INSERT_SEG, INSERT_END):
             self._update_insert_preview(world_x, world_y)
             return True
@@ -221,6 +250,10 @@ class AlignmentEditMode:
 
         if event.button() == Qt.LeftButton and self._state == RADIUS_DRAG:
             self._commit_radius_drag()
+            return True
+
+        if event.button() == Qt.LeftButton and self._state == CLOTHOID_DRAG:
+            self._commit_clothoid_drag()
             return True
 
         return False
@@ -255,7 +288,8 @@ class AlignmentEditMode:
             if self._state != IDLE:
                 self._cancel()
                 return True
-            elif self._sel_pt_idx is not None or self._sel_seg_idx is not None:
+            elif (self._sel_pt_idx is not None or self._sel_seg_idx is not None
+                  or self._cl_first is not None):
                 self._reset_selection()
                 self._refresh_handles()
                 self._pview._status.setText("")
@@ -313,6 +347,20 @@ class AlignmentEditMode:
             self._commit_arc()
             return True
 
+        # Clothoid end handle (green square): press + drag changes its length
+        if self._state in (IDLE, SEG_SELECTED, TWO_SEG):
+            cl_h = (self._find_clothoid_handle(world_x, world_y)
+                    if self._cl_first is None else None)
+            if cl_h is not None:
+                self._begin_clothoid_drag(cl_h)
+                return True
+
+        # Clothoid tool: a click on a figure is a pick (line, then the adjacent
+        # arc). It comes BEFORE the radius / PI handles - the arc midpoint
+        # (radius diamond) and the vertices lie on the very figures to pick.
+        if self._pview.current_tool() == TOOL_CLOTHOID and self._state == IDLE:
+            return self._on_clothoid_pick(world_x, world_y)
+
         # Radius handle of an arc (diamond at the arc midpoint): press + drag
         if self._state in (IDLE, SEG_SELECTED, TWO_SEG):
             arc_h = self._find_arc_handle(world_x, world_y)
@@ -346,6 +394,10 @@ class AlignmentEditMode:
                     "PI %d  |  Del = delete  |  click + drag = move  |  ESC = deselect" % pt_idx
                 )
             return True
+
+        # Clothoid tool: a click on a figure is a pick (line, then adjacent arc)
+        if self._pview.current_tool() == TOOL_CLOTHOID and self._state == IDLE:
+            return self._on_clothoid_pick(world_x, world_y)
 
         # Check segment hit
         seg_idx = self._find_segment(world_x, world_y)
@@ -401,6 +453,12 @@ class AlignmentEditMode:
     def _on_rmb(self, world_x, world_y, event):
         if self._state in (INSERT_SEG, INSERT_END, ARC_PREVIEW):
             self._cancel()
+            return True
+
+        # RMB on a clothoid handle: remove that transition curve
+        cl_h = self._find_clothoid_handle(world_x, world_y)
+        if cl_h is not None:
+            self._clothoid_context_menu(cl_h)
             return True
 
         # Context menu when hovering axis
@@ -676,6 +734,7 @@ class AlignmentEditMode:
     def _show_context_menu(self, seg_idx):
         menu = QtWidgets.QMenu(self._pview)
         act_edit = menu.addAction("Edit Geometry...")
+        act_offset = menu.addAction("Create offset alignment...")
 
         act_remove_arc = None
         if seg_idx is not None:
@@ -688,7 +747,9 @@ class AlignmentEditMode:
 
         chosen = menu.exec_(QtGui.QCursor.pos())
 
-        if chosen == act_edit:
+        if chosen == act_offset:
+            self._pview.open_offset_dialog(self._obj)
+        elif chosen == act_edit:
             self._open_geometry_editor()
         elif act_remove_arc and chosen == act_remove_arc:
             self._remove_arc_at(pi_idx)
@@ -740,60 +801,124 @@ class AlignmentEditMode:
     #  Radius handles (arc midpoint) - drag to change the radius
     # -------------------------------------------------------------------------
 
-    def _rebuild_arc_handles(self):
-        """
-        One diamond handle per arc, at the arc midpoint. Each record keeps what
-        the drag needs: PI vertex, centre, deflection, the tangent directions
-        and the largest tangent length the neighbouring segments allow.
-        """
-        self._arc_handles = []
+    def _elements(self):
+        """Parsed Elements table of the alignment ([] on any problem)."""
         if self._obj is None:
-            return
+            return []
         try:
-            from InfraAlignment.AlignmentElements import (
-                deserialize_elements, LineElement, ArcElement
-            )
-            elements = deserialize_elements(self._obj.Elements)
+            from InfraAlignment.AlignmentElements import deserialize_elements
+            return deserialize_elements(self._obj.Elements)
         except Exception:
-            return
+            return []
+
+    def _curve_groups(self, elements):
+        """
+        One record per curved PI: [clothoid] arc [clothoid] cut out of the same
+        vertex (they share `pi_index`). A record holds what the handles need:
+        PI, tangent directions, radius, the two transition lengths (0 = none)
+        and the room in the neighbouring straights.
+        """
+        from InfraAlignment.AlignmentElements import (
+            LineElement, ArcElement, ClothoidElement, _collinear
+        )
+        groups = []
         pts = self._obj.Points
         curves = self._read_curve_params()
+
+        def hypot_pt(a, b):
+            return math.hypot(a[0] - b.x, a[1] - b.y)
 
         for k, e in enumerate(elements):
             if not isinstance(e, ArcElement):
                 continue
-            delta = e._delta_angle
+            pi_idx = e.pi_index
+            cl_in = cl_out = None
+            if pi_idx is not None:
+                prev_e = elements[k - 1] if k > 0 else None
+                next_e = elements[k + 1] if k + 1 < len(elements) else None
+                if isinstance(prev_e, ClothoidElement) and prev_e.pi_index == pi_idx:
+                    cl_in = prev_e
+                if isinstance(next_e, ClothoidElement) and next_e.pi_index == pi_idx:
+                    cl_out = next_e
+            first = cl_in or e
+            last = cl_out or e
+            t0 = first.tangent_at(0.0)
+            t1 = last.tangent_at(last.length)
+            t_in = (t0.x, t0.y)
+            t_out = (t1.x, t1.y)
+
+            if pi_idx is None:
+                # Elements saved before pi_index existed (arc only): the PI is
+                # where the start tangent meets the point list.
+                tl = e._radius * math.tan(e._delta_angle / 2.0)
+                pi_guess = (e.start_pt.x + t_in[0] * tl, e.start_pt.y + t_in[1] * tl)
+                for i, p in enumerate(pts):
+                    if math.hypot(p.x - pi_guess[0], p.y - pi_guess[1]) < 0.01:
+                        pi_idx = i
+                        break
+            if pi_idx is None or pi_idx >= len(pts) or str(pi_idx) not in curves:
+                continue
+            pi = (pts[pi_idx].x, pts[pi_idx].y)
+
+            delta, _ = G.deflection(t_in, t_out)
             if delta < 1e-6 or delta >= math.pi:
                 continue
-            radius = e._radius
-            tl = radius * math.tan(delta / 2.0)
-            b_in = math.radians(e._bearing_start)
-            b_out = math.radians(e._bearing_end)
-            t_in = (math.sin(b_in), math.cos(b_in))
-            t_out = (math.sin(b_out), math.cos(b_out))
-            pi = (e.start_pt.x + t_in[0] * tl, e.start_pt.y + t_in[1] * tl)
 
-            # PI index: the point of the list this arc is cut into
-            pi_idx = None
-            for i, p in enumerate(pts):
-                if math.hypot(p.x - pi[0], p.y - pi[1]) < 0.01:
-                    pi_idx = i
+            i_first = k - 1 if cl_in else k
+            i_last = k + 1 if cl_out else k
+
+            # The straight before / after the curve is the whole run of
+            # collinear Line elements (same rule as the element builder).
+            start_idx = i_first - 1
+            run_start = first.start_pt
+            while (start_idx >= 0 and isinstance(elements[start_idx], LineElement)):
+                run_start = elements[start_idx].start_pt
+                if (start_idx - 1 >= 0 and isinstance(elements[start_idx - 1], LineElement)
+                        and _collinear(elements[start_idx - 1].start_pt,
+                                       elements[start_idx].start_pt,
+                                       elements[start_idx].end_pt)):
+                    start_idx -= 1
+                else:
                     break
-            if pi_idx is None or str(pi_idx) not in curves:
-                continue
+            end_idx = i_last + 1
+            run_end = last.point_at(last.length)
+            while (end_idx < len(elements) and isinstance(elements[end_idx], LineElement)):
+                run_end = elements[end_idx].end_pt
+                if (end_idx + 1 < len(elements) and isinstance(elements[end_idx + 1], LineElement)
+                        and _collinear(elements[end_idx].start_pt,
+                                       elements[end_idx].end_pt,
+                                       elements[end_idx + 1].end_pt)):
+                    end_idx += 1
+                else:
+                    break
+            room_in = hypot_pt(pi, run_start)
+            room_out = hypot_pt(pi, run_end)
 
-            # Room for a larger radius: this arc plus the straight on each side
-            prev_e = elements[k - 1] if k > 0 else None
-            next_e = elements[k + 1] if k + 1 < len(elements) else None
-            room_in = tl + (prev_e.length if isinstance(prev_e, LineElement) else 0.0)
-            room_out = tl + (next_e.length if isinstance(next_e, LineElement) else 0.0)
+            groups.append({
+                "pi_idx": pi_idx, "pi": pi, "t_in": t_in, "t_out": t_out,
+                "delta": delta, "direction": e._direction,
+                "radius": e._radius, "centre": (e._cx, e._cy),
+                "l_in": cl_in.length if cl_in else 0.0,
+                "l_out": cl_out.length if cl_out else 0.0,
+                "cl_in": cl_in, "cl_out": cl_out, "arc": e,
+                "room_in": room_in, "room_out": room_out,
+            })
+        return groups
 
-            info = {
-                "start": (e.start_pt.x, e.start_pt.y), "pi": pi,
-                "radius": radius, "delta": delta,
-                "direction": e._direction, "t_in": t_in, "t_out": t_out,
-            }
-            mid = C.arc_midpoint(info)
+    def _rebuild_arc_handles(self):
+        """
+        Per curve: a diamond radius handle at the arc midpoint, and a square
+        handle at each end of every clothoid (one on the straight, one on the
+        arc side). Each record keeps what its drag needs.
+        """
+        self._arc_handles = []
+        self._cl_handles = []
+        if self._obj is None:
+            return
+        for g in self._curve_groups(self._elements()):
+            arc = g["arc"]
+            m = arc.point_at(arc.length / 2.0)
+            mid = (m.x, m.y)
 
             diamond = QtGui.QPolygonF([
                 QPointF(0, -HANDLE_RADIUS_PX - 1), QPointF(HANDLE_RADIUS_PX + 1, 0),
@@ -808,13 +933,46 @@ class AlignmentEditMode:
             item.setToolTip("Drag: radius (in = larger, out = smaller)")
             self._scene.addItem(item)
 
-            self._arc_handles.append({
-                "item": item, "pi_idx": pi_idx, "pi": pi,
-                "centre": (e._cx, e._cy), "delta": delta,
-                "t_in": t_in, "t_out": t_out, "direction": e._direction,
-                "radius": radius, "mid": mid,
-                "tl_max": min(room_in, room_out),
+            rec = dict(g)
+            rec.update({
+                "item": item, "mid": mid,
+                # plain arc: the tangent length is the limit; with
+                # transitions the drag solver uses room_in / room_out
+                "tl_max": min(g["room_in"], g["room_out"]),
             })
+            self._arc_handles.append(rec)
+
+            for side, cl in (("in", g["cl_in"]), ("out", g["cl_out"])):
+                if cl is None:
+                    continue
+                p_start = (cl.start_pt.x, cl.start_pt.y)
+                e_pt = cl.point_at(cl.length)
+                p_end = (e_pt.x, e_pt.y)
+                # entry: start on the straight, end on the arc; exit: reverse
+                ends = (("line", p_start), ("arc", p_end)) if side == "in" \
+                    else (("arc", p_start), ("line", p_end))
+                for end, pos in ends:
+                    sq = QtWidgets.QGraphicsRectItem(-5, -5, 10, 10)
+                    sq.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+                    sq.setPos(pos[0], -pos[1])
+                    sq.setPen(QPen(COLOR_CLOTHOID_HANDLE, 2))
+                    sq.setBrush(QBrush(QColor(60, 180, 75, 90)))
+                    sq.setZValue(53)
+                    sq.setToolTip("Drag: clothoid length (RMB: remove)")
+                    self._scene.addItem(sq)
+                    self._cl_handles.append({
+                        "item": sq, "group": g, "side": side, "end": end,
+                        "pos": pos,
+                    })
+
+    def _find_clothoid_handle(self, world_x, world_y):
+        threshold = self._px_to_world(HIT_RADIUS_PX)
+        best, best_d = None, float("inf")
+        for h in self._cl_handles:
+            d = math.hypot(world_x - h["pos"][0], world_y - h["pos"][1])
+            if d < threshold and d < best_d:
+                best, best_d = h, d
+        return best
 
     def _find_arc_handle(self, world_x, world_y):
         threshold = self._px_to_world(HIT_RADIUS_PX)
@@ -850,23 +1008,38 @@ class AlignmentEditMode:
         h = self._rad_drag
         if h is None:
             return
-        radius = C.radius_from_handle(
-            h["pi"], h["centre"], h["delta"], (world_x, world_y), h["tl_max"]
-        )
-        if radius is None:
-            return
+        if h["l_in"] > 0.0 or h["l_out"] > 0.0:
+            # With transitions the arc midpoint has no closed form: solve it
+            radius = G.radius_for_midpoint(
+                h["pi"], h["t_in"], h["t_out"], h["l_in"], h["l_out"],
+                (world_x, world_y), h["room_in"], h["room_out"]
+            )
+            if radius is None:
+                return
+            geom = G.spiral_arc_spiral(h["pi"], h["t_in"], h["t_out"], radius,
+                                       h["l_in"], h["l_out"])
+            if geom is None:
+                return
+            poly = G.sample_curve(geom)
+            mid = G.arc_mid(geom)
+        else:
+            radius = C.radius_from_handle(
+                h["pi"], h["centre"], h["delta"], (world_x, world_y), h["tl_max"]
+            )
+            if radius is None:
+                return
+            info = self._radius_info(h, radius)
+            poly = C.arc_polyline(info)
+            mid = C.arc_midpoint(info)
         self._rad_value = radius
-        info = self._radius_info(h, radius)
 
         self._clear_preview()
         pen = QPen(COLOR_ARC_PREVIEW, 2.5)
         pen.setCosmetic(True)
         pen.setStyle(Qt.DashLine)
-        poly = C.arc_polyline(info)
         for k in range(len(poly) - 1):
             self._add_preview_line(poly[k][0], -poly[k][1],
                                    poly[k + 1][0], -poly[k + 1][1], pen, 60)
-        mid = C.arc_midpoint(info)
         try:
             h["item"].setPos(mid[0], -mid[1])   # handle follows the new arc
         except RuntimeError:
@@ -905,6 +1078,291 @@ class AlignmentEditMode:
         self._clear_handles()
         self._rebuild_handles()
 
+    # -------------------------------------------------------------------------
+    #  Clothoid: insertion by two clicks, length by dragging the end handles
+    # -------------------------------------------------------------------------
+
+    _CLOTHOID_HINT = ("Clothoid: click a line, then the adjacent arc  |  "
+                      "drag the green squares to change a clothoid (other tools: "
+                      "Ctrl+1 / Ctrl+2 to move points and radius)  |  "
+                      "RMB on a square = remove")
+
+    def on_tool_changed(self, tool):
+        """Called by PlanView when the shape tool changes (not constructing)."""
+        self._cl_first = None
+        self._clear_preview()
+        self._pview._status.setText(
+            self._CLOTHOID_HINT if tool == TOOL_CLOTHOID else ""
+        )
+
+    def _find_element(self, elements, world_x, world_y):
+        """Index of the element nearest to the point (within a few px), or None."""
+        threshold = self._px_to_world(SEG_HIT_PX + 2)
+        v = Vector(world_x, world_y, 0.0)
+        best, best_d = None, float("inf")
+        for k, e in enumerate(elements):
+            try:
+                _s, d, _sign = e.project_point(v)
+            except Exception:
+                continue
+            if d < threshold and d < best_d:
+                best, best_d = k, d
+        return best
+
+    def _highlight_element(self, elem):
+        """Draw the picked element in a heavy pen."""
+        from InfraAlignment.AlignmentElements import LineElement
+        if isinstance(elem, LineElement):
+            pts = [(elem.start_pt.x, elem.start_pt.y), (elem.end_pt.x, elem.end_pt.y)]
+        else:
+            pts = []
+            for i in range(25):
+                p = elem.point_at(elem.length * i / 24.0)
+                pts.append((p.x, p.y))
+        pen = QPen(COLOR_PICK, 4.0)
+        pen.setCosmetic(True)
+        self._clear_preview()
+        for k in range(len(pts) - 1):
+            self._add_preview_line(pts[k][0], -pts[k][1],
+                                   pts[k + 1][0], -pts[k + 1][1], pen, 58)
+
+    def _on_clothoid_pick(self, world_x, world_y):
+        """Clothoid tool: first click picks a figure, the second the neighbour."""
+        elements = self._elements()
+        k = self._find_element(elements, world_x, world_y)
+        if k is None:
+            self._cl_first = None
+            self._clear_preview()
+            self._pview._status.setText(self._CLOTHOID_HINT)
+            return True
+        if self._cl_first is None:
+            self._cl_first = k
+            self._highlight_element(elements[k])
+            self._pview._status.setText(
+                "Clothoid: now click the adjacent line or arc  |  ESC = cancel"
+            )
+            return True
+        first = self._cl_first
+        if k == first:                      # second click on the same figure
+            self._cl_first = None
+            self._clear_preview()
+            self._pview._status.setText(self._CLOTHOID_HINT)
+            return True
+        self._cl_first = None
+        self._clear_preview()
+        self._insert_clothoid(elements, first, k)
+        return True
+
+    @staticmethod
+    def _line_run(elements, idx):
+        """Indices of the collinear Line elements that form one straight with
+        elements[idx] (just {idx} for a non-line or an isolated line)."""
+        from InfraAlignment.AlignmentElements import LineElement, _collinear
+        if idx < 0 or idx >= len(elements) or not isinstance(elements[idx], LineElement):
+            return set()
+        run = {idx}
+        k = idx
+        while (k - 1 >= 0 and isinstance(elements[k - 1], LineElement)
+               and _collinear(elements[k - 1].start_pt, elements[k].start_pt,
+                              elements[k].end_pt)):
+            k -= 1
+            run.add(k)
+        k = idx
+        while (k + 1 < len(elements) and isinstance(elements[k + 1], LineElement)
+               and _collinear(elements[k].start_pt, elements[k].end_pt,
+                              elements[k + 1].end_pt)):
+            k += 1
+            run.add(k)
+        return run
+
+    def _insert_clothoid(self, elements, i, j):
+        """Insert a default clothoid between elements i and j (line + arc)."""
+        from InfraAlignment.AlignmentElements import (
+            LineElement, ArcElement, ClothoidElement
+        )
+        status = self._pview._status
+        kinds = [type(elements[x]) for x in (i, j)]
+        if ClothoidElement in kinds:
+            status.setText("That is already a transition curve - drag its "
+                           "green squares to change it.")
+            return
+        arcs = [x for x in (i, j) if isinstance(elements[x], ArcElement)]
+        lines = [x for x in (i, j) if isinstance(elements[x], LineElement)]
+        if len(arcs) == 2:
+            status.setText("A clothoid goes between a line and an arc "
+                           "(arc-to-arc transitions are not supported).")
+            return
+        if len(arcs) != 1 or len(lines) != 1:
+            status.setText("Pick two neighbouring figures: a line and an arc.")
+            return
+        ai, li = arcs[0], lines[0]
+        arc = elements[ai]
+
+        # A straight may consist of several collinear Line elements: the
+        # picked line only has to belong to the run next to the arc.
+        side = None
+        if ai - 1 >= 0 and li in self._line_run(elements, ai - 1):
+            side = "in"                     # line, then arc: entry transition
+        elif ai + 1 < len(elements) and li in self._line_run(elements, ai + 1):
+            side = "out"                    # arc, then line: exit transition
+        if side is None:
+            shielded = ((ai - 1 >= 0 and li in self._line_run(elements, ai - 2)
+                         and isinstance(elements[ai - 1], ClothoidElement))
+                        or (li in self._line_run(elements, ai + 2)
+                            and ai + 1 < len(elements)
+                            and isinstance(elements[ai + 1], ClothoidElement)))
+            status.setText("These two already have a transition curve - drag "
+                           "its green squares to change it." if shielded else
+                           "Pick two neighbouring figures: a line and an arc.")
+            return
+
+        group = next((g for g in self._curve_groups(elements) if g["arc"] is arc), None)
+        if group is None:
+            status.setText("This arc is not a curve of the point list - cannot "
+                           "attach a clothoid.")
+            return
+        other = group["l_out"] if side == "in" else group["l_in"]
+        room = G.max_spiral_length(group["pi"], group["t_in"], group["t_out"],
+                                   group["radius"], other, side,
+                                   group["room_in"], group["room_out"])
+        if room < 1.0:
+            # The arc uses the whole neighbouring segment (tangent arcs made
+            # by the construction tools do), so the transition has nowhere to
+            # start. Shrink the radius until a reasonable clothoid fits; this
+            # frees straight length on both sides.
+            fitted = self._radius_that_fits(group, side, other)
+            if fitted is None:
+                status.setText("No room for a clothoid here (the straights "
+                               "next to the arc are too short or the arc "
+                               "turns too little).")
+                return
+            new_r, length = fitted
+            params = self._read_curve_params()
+            entry = dict(params.get(str(group["pi_idx"]), {"type": "Arc"}))
+            old_r = entry.get("radius", group["radius"])
+            entry["radius"] = float(new_r)
+            params[str(group["pi_idx"])] = entry
+            self._write_curve_params(params)
+            self._set_spiral(group["pi_idx"], side, length)
+            status.setText("Clothoid inserted, L=%.1f m; radius reduced %.1f -> "
+                           "%.1f m to make room." % (length, old_r, new_r))
+            return
+        length = min(G.default_spiral_length(group["radius"]), room)
+        self._set_spiral(group["pi_idx"], side, length)
+        status.setText("Clothoid inserted, L=%.1f m  |  drag the green squares "
+                       "to change it." % length)
+
+    @staticmethod
+    def _radius_that_fits(group, side, other):
+        """(radius, length) with a smaller radius at which a clothoid of a
+        reasonable length fits the straights, or None."""
+        r = group["radius"]
+        for _ in range(40):
+            r *= 0.93
+            if r < 0.25 * group["radius"] or r < 10.0:
+                return None
+            room = G.max_spiral_length(group["pi"], group["t_in"], group["t_out"],
+                                       r, other, side,
+                                       group["room_in"], group["room_out"])
+            want = G.default_spiral_length(r)
+            if room >= max(5.0, 0.6 * want):
+                return round(r, 1), min(want, room)
+        return None
+
+    def _set_spiral(self, pi_idx, side, length):
+        """Write one transition length into CurveParams (< 0.5 m removes it)."""
+        params = self._read_curve_params()
+        key = str(pi_idx)
+        entry = dict(params.get(key, {"type": "Arc"}))
+        name = "spiral_in" if side == "in" else "spiral_out"
+        if length >= 0.5:
+            entry[name] = float(length)
+        else:
+            entry.pop(name, None)
+        params[key] = entry
+        self._write_curve_params(params)
+        App.ActiveDocument.recompute()
+        _notify_changed(self._obj)
+
+    def _clothoid_context_menu(self, handle):
+        menu = QtWidgets.QMenu(self._pview)
+        act = menu.addAction("Remove transition curve (clothoid)")
+        if menu.exec_(QtGui.QCursor.pos()) == act:
+            self._set_spiral(handle["group"]["pi_idx"], handle["side"], 0.0)
+            self._pview._status.setText("Clothoid removed.")
+
+    def _begin_clothoid_drag(self, handle):
+        g = handle["group"]
+        self._cl_drag = handle
+        self._cl_value = g["l_in"] if handle["side"] == "in" else g["l_out"]
+        self._state = CLOTHOID_DRAG
+        self._sel_pt_idx = None
+        self._refresh_handles()
+        self._pview._status.setText(
+            "Clothoid L=%.1f m  |  drag = change the length  |  "
+            "release = apply  |  ESC = cancel" % self._cl_value
+        )
+
+    def _update_clothoid_drag(self, world_x, world_y):
+        h = self._cl_drag
+        if h is None:
+            return
+        g = h["group"]
+        side, end = h["side"], h["end"]
+        length = G.solve_spiral_length(
+            g["pi"], g["t_in"], g["t_out"], g["radius"], g["l_in"], g["l_out"],
+            side, end, (world_x, world_y), g["room_in"], g["room_out"]
+        )
+        l_in, l_out = (length, g["l_out"]) if side == "in" else (g["l_in"], length)
+        geom = G.spiral_arc_spiral(g["pi"], g["t_in"], g["t_out"], g["radius"],
+                                   l_in, l_out)
+        if geom is None:
+            return
+        self._cl_value = length
+
+        self._clear_preview()
+        pen = QPen(COLOR_CLOTHOID_PREVIEW, 2.5)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+        poly = G.sample_curve(geom)
+        for k in range(len(poly) - 1):
+            self._add_preview_line(poly[k][0], -poly[k][1],
+                                   poly[k + 1][0], -poly[k + 1][1], pen, 60)
+
+        if side == "in":
+            pos = geom["ts"] if end == "line" else geom["sc"]
+        else:
+            pos = geom["st"] if end == "line" else geom["cs"]
+        try:
+            h["item"].setPos(pos[0], -pos[1])      # handle follows the new end
+        except RuntimeError:
+            return
+        lbl = self._scene.addSimpleText("L=%.1f m" % length, QFont("Arial", 0))
+        lbl.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+        lbl.setPos(pos[0], -pos[1])
+        lbl.setBrush(QBrush(QColor(20, 120, 40)))
+        lbl.setZValue(62)
+        self._preview.append(lbl)
+        self._pview._status.setText(
+            "Clothoid L=%.1f m  |  release = apply  |  ESC = cancel" % length
+        )
+
+    def _commit_clothoid_drag(self):
+        h = self._cl_drag
+        length = self._cl_value
+        self._cl_drag = None
+        self._state = IDLE
+        self._clear_preview()
+        if h is None:
+            return
+        g = h["group"]
+        current = g["l_in"] if h["side"] == "in" else g["l_out"]
+        if abs(length - current) < 1e-6:
+            self._rebuild_arc_handles_visual()
+            return
+        self._pview._status.setText("")
+        self._set_spiral(g["pi_idx"], h["side"], length)
+
     def _refresh_handles(self):
         """Update handle colors without full rebuild."""
         for i, item in enumerate(self._handles):
@@ -938,6 +1396,14 @@ class AlignmentEditMode:
                 pass
         self._arc_handles = []
         self._rad_drag = None
+        for h in self._cl_handles:
+            try:
+                if h["item"].scene() is not None:
+                    self._scene.removeItem(h["item"])
+            except RuntimeError:
+                pass
+        self._cl_handles = []
+        self._cl_drag = None
 
     # -------------------------------------------------------------------------
     #  Preview items
@@ -1065,9 +1531,10 @@ class AlignmentEditMode:
         self._drag_orig    = None
         self._drag_start   = None
         self._arc_radius   = 0.0
+        self._cl_first     = None
 
     def _cancel(self):
-        was_radius_drag = (self._state == RADIUS_DRAG)
+        was_radius_drag = (self._state in (RADIUS_DRAG, CLOTHOID_DRAG))
         self._clear_preview()
         self._reset_selection()
         self._state = IDLE
@@ -1174,3 +1641,12 @@ def _notify_changed(obj):
         get_bus().notify_alignment_changed(obj)
     except Exception as exc:
         App.Console.PrintWarning("[AlignmentEditMode] Bus notify error: %s\n" % str(exc))
+
+
+def _is_derived(obj):
+    """True for an offset alignment that still follows a source alignment."""
+    try:
+        return ("SourceAlignment" in obj.PropertiesList
+                and obj.SourceAlignment is not None)
+    except Exception:
+        return False

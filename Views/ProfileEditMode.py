@@ -1,0 +1,960 @@
+# -*- coding: utf-8 -*-
+# Infrastructure Workbench - Views/ProfileEditMode.py
+#
+# ProfileEditMode - interactive PVI editing for Profile View.
+#
+# The vertical twin of Views/AlignmentEditMode.py. Same two-click interaction
+# model, same key bindings, but operating on Profile objects in the (s, z)
+# space of the parent alignment instead of PI points in the XY plane.
+#
+# Features:
+#   1. Select a PVI (first LMB click on a handle)
+#   2. Drag it (second LMB click on the selected handle + drag)
+#      Shift = lock station, move elevation only
+#      Ctrl  = lock elevation, move station only
+#   3. Delete the selected PVI (D / Del / Backspace)
+#   4. Insert a PVI into the selected profile (I, then LMB)
+#   5. ESC deselects / cancels
+#
+# Sub-states:
+#   IDLE        - handles visible, hover highlighting active
+#   DRAG_PVI    - dragging a PVI handle
+#   INSERT_PVI  - I pressed, next LMB inserts a PVI at the cursor
+#
+# Coordinate system:
+#   scene_x = station s
+#   scene_y = -(z * vexag)          (Qt Y flipped, vertical exaggeration)
+#   so:  s = scene_x,  z = -scene_y / vexag
+#
+# Hit testing is done in SCREEN PIXELS, not world units. Profile View scales
+# its axes independently (Ctrl/Shift + wheel) on top of the vertical
+# exaggeration factor, so a single world-units-per-pixel ratio does not exist
+# here - unlike Plan View, where AlignmentEditMode._px_to_world is valid.
+#
+# Station order: PVI are kept sorted by station. build_grade_elements() sorts
+# internally, so letting a dragged PVI cross its neighbour would silently
+# renumber the points under the user. Drag is clamped between the neighbours
+# instead, which keeps PVI indices stable for the whole gesture.
+
+import json
+import math
+
+import FreeCAD as App
+from FreeCAD import Vector
+
+from PySide2 import QtWidgets, QtCore, QtGui
+from PySide2.QtCore import Qt, QPointF
+from PySide2.QtGui import QPen, QBrush, QColor, QFont
+
+from InfraProfile import ProfileEdit as E
+from Views.Widgets import NumberSpin
+
+
+# Sub-state constants
+IDLE       = "idle"
+DRAG_PVI   = "drag"
+INSERT_PVI = "ins_pvi"
+
+# Visual constants
+COLOR_HANDLE_NORMAL   = QColor( 10, 120,  70, 230)   # dark green - matches profile
+COLOR_HANDLE_HOVER    = QColor(255, 200,   0, 255)   # amber
+COLOR_HANDLE_SELECTED = QColor(255,  40,  40, 255)   # red
+COLOR_HANDLE_OTHER    = QColor(140, 140, 140, 180)   # unselected profile
+COLOR_PREVIEW         = QColor(100, 200, 100, 220)
+
+HANDLE_RADIUS_PX = 6     # visual radius in screen pixels
+HIT_RADIUS_PX    = 12    # click detection radius in screen pixels
+CLICK_SLOP_PX    = 3     # movement below this is a click, not a drag
+
+# Minimum station gap kept between adjacent PVI. Two PVI at the same station
+# produce a zero-length grade, which build_grade_elements() drops.
+MIN_STATION_GAP = 0.01   # meters
+
+
+class ProfileEditMode:
+    """
+    Interactive PVI editing for Profile View.
+
+    Created by ProfileView when an alignment is loaded. Receives mouse and
+    keyboard events routed from ProfileGraphicsView.
+
+    Handles are drawn for every Profile object whose ParentAxis is the active
+    alignment, so clicking any PVI also picks which profile is being edited.
+
+    Call before_rebuild() BEFORE scene.full_rebuild() and refresh() after.
+    """
+
+    def __init__(self, scene, graphics_view, profile_view):
+        self._scene = scene
+        self._gview = graphics_view
+        self._pview = profile_view
+
+        self._alignment = None
+        self._state     = IDLE
+        self._active    = False
+
+        # Selection: which profile object and which PVI index within it
+        self._sel_obj    = None
+        self._sel_idx    = None
+        self._hover_obj  = None
+        self._hover_idx  = None
+        self._persistent = False   # INSERT_PVI stays on after a click (add points)
+
+        # Drag state
+        self._drag_obj    = None
+        self._drag_idx    = None
+        self._drag_orig   = None   # (s, z) original PVI position
+        self._drag_press  = None   # QPoint in view coords where the drag began
+        self._drag_bounds = None   # (s_min, s_max) clamp range
+
+        # Graphics items: parallel to _handle_keys
+        self._handles     = []     # QGraphicsEllipseItem
+        self._handle_keys = []     # (profile_obj, pvi_idx)
+        self._preview     = []     # temporary overlay items
+
+    # -------------------------------------------------------------------------
+    #  Lifecycle
+    # -------------------------------------------------------------------------
+
+    def is_active(self):
+        return self._active and self._alignment is not None
+
+    def set_alignment(self, alignment):
+        """Bind to an alignment and rebuild PVI handles for all its profiles."""
+        same = (alignment is not None and alignment is self._alignment)
+        old_obj = self._sel_obj if same else None
+        old_idx = self._sel_idx if same else None
+
+        self._alignment = alignment
+        self._state     = IDLE
+        self._reset_selection()
+        self._clear_preview()
+        self._rebuild_handles()
+        self._active = True
+
+        # Restore the selected PVI if it still exists after the rebuild.
+        if old_obj is not None and old_idx is not None:
+            try:
+                if old_idx < len(old_obj.PVIPoints):
+                    self._sel_obj = old_obj
+                    self._sel_idx = old_idx
+                    self._refresh_handles()
+            except Exception:
+                pass  # object was deleted while we held a reference
+
+    def refresh(self):
+        """Re-add handles after the scene was cleared by full_rebuild()."""
+        self._clear_preview()
+        if self._alignment is not None:
+            self._rebuild_handles()
+            self._refresh_handles()
+
+    def deactivate(self):
+        """Remove all edit graphics and stop editing."""
+        self._clear_handles()
+        self._clear_preview()
+        self._active    = False
+        self._alignment = None
+        self._reset_selection()
+
+    def before_rebuild(self):
+        """
+        Call BEFORE scene.clear() / full_rebuild() to drop handles while their
+        C++ objects are still alive. Prevents dangling-pointer RuntimeErrors.
+
+        Selection (_sel_obj / _sel_idx) is deliberately preserved here: only
+        the graphics items go away, and refresh() restores the highlight.
+        """
+        self._clear_handles()
+        self._clear_preview()
+
+    # -------------------------------------------------------------------------
+    #  Document access (PVI list + curve table go together)
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _pts(obj):
+        return [(float(p.x), float(p.y)) for p in obj.PVIPoints]
+
+    @staticmethod
+    def _curves(obj):
+        try:
+            return json.loads(obj.PVICurves) if obj.PVICurves else {}
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _write(obj, pts, curves):
+        obj.PVICurves = json.dumps(curves) if curves else ""
+        obj.PVIPoints = [Vector(s, z, 0.0) for s, z in pts]
+        App.ActiveDocument.recompute()
+
+    def selected(self):
+        """(profile object, PVI index) or (None, None)."""
+        return self._sel_obj, self._sel_idx
+
+    def begin_add(self, obj):
+        """Add-points mode for `obj`: every click adds a PVI (a Function
+        profile keeps them sorted, a Polyline appends after the last one);
+        RMB / Esc finishes."""
+        if not self.is_active():
+            return
+        self._sel_obj = obj
+        n = len(obj.PVIPoints)
+        self._sel_idx = n - 1 if n else None
+        self._persistent = True
+        self._state = INSERT_PVI
+        self._gview.setCursor(Qt.CrossCursor)
+        self._refresh_handles()
+        self._pview._status.setText(
+            "Add PVI to '%s'  |  LMB = add  |  RMB / Esc = finish" % obj.Label)
+
+    def apply_curve(self, kind, **params):
+        """Put a vertical curve on the selected PVI; missing parameters get
+        sensible defaults. Returns a status text."""
+        obj, idx = self._sel_obj, self._sel_idx
+        if obj is None or idx is None:
+            return "Select a PVI first."
+        pts = self._pts(obj)
+        sug = E.suggest_curve(pts, idx, kind)
+        if sug is None:
+            return "A curve needs a PVI with a neighbour on both sides."
+        sug.update(params)
+        curves = E.set_curve(self._curves(obj), idx, kind, **sug)
+        self._write(obj, pts, curves)
+        return "%s at PVI %d: %s" % (kind, idx, ", ".join(
+            "%s=%g" % kv for kv in sorted(sug.items())))
+
+    def remove_curve(self):
+        obj, idx = self._sel_obj, self._sel_idx
+        if obj is None or idx is None:
+            return "Select a PVI first."
+        self._write(obj, self._pts(obj), E.remove_curve(self._curves(obj), idx))
+        return "Curve removed from PVI %d." % idx
+
+    def _curve_menu(self, obj, idx):
+        menu = QtWidgets.QMenu(self._pview)
+        acts = {}
+        for kind in (E.CURVE_PARABOLA, E.CURVE_ARC, E.CURVE_TRANSITION):
+            acts[menu.addAction("%s..." % kind)] = kind
+        rm = menu.addAction("Remove curve")
+        rm.setEnabled(E.curve_kind(self._curves(obj), idx) is not None)
+        chosen = menu.exec_(QtGui.QCursor.pos())
+        if chosen is None:
+            return
+        self._sel_obj, self._sel_idx = obj, idx
+        if chosen is rm:
+            self._pview._status.setText(self.remove_curve())
+            return
+        kind = acts[chosen]
+        pts = self._pts(obj)
+        sug = E.suggest_curve(pts, idx, kind)
+        if sug is None:
+            self._pview._status.setText("A curve needs a PVI with a neighbour on both sides.")
+            return
+        values = self._ask(kind, sug, E.curve_kind(self._curves(obj), idx) and
+                           self._curves(obj).get(str(idx)))
+        if values is None:
+            return
+        self._pview._status.setText(self.apply_curve(kind, **values))
+
+    def _ask(self, kind, sug, current):
+        dlg = QtWidgets.QDialog(self._pview)
+        dlg.setWindowTitle("%s vertical curve" % kind)
+        form = QtWidgets.QFormLayout(dlg)
+        spins = {}
+        labels = {"length": "Length (horizontal), m", "radius": "Radius, m",
+                  "spiral": "Transition length, m"}
+        cur = current or {}
+        init = {"length": cur.get("length"), "radius": cur.get("radius"),
+                "spiral": cur.get("spiral_in")}
+        for key in sorted(sug):
+            sp = NumberSpin()
+            sp.setRange(0.1, 1e7)
+            sp.setDecimals(2)
+            sp.setValue(float(init.get(key) or sug[key]))
+            form.addRow(labels.get(key, key), sp)
+            spins[key] = sp
+        box = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        box.accepted.connect(dlg.accept)
+        box.rejected.connect(dlg.reject)
+        form.addRow(box)
+        if dlg.exec_() != QtWidgets.QDialog.Accepted:
+            return None
+        return {k: sp.value() for k, sp in spins.items()}
+
+    # -------------------------------------------------------------------------
+    #  Event routing (called from ProfileGraphicsView)
+    # -------------------------------------------------------------------------
+
+    def handle_press(self, event, scene_x, scene_y):
+        """Process a mouse press. Returns True if the event was consumed."""
+        if not self.is_active():
+            return False
+
+        if event.button() == Qt.LeftButton:
+            return self._on_lmb(event, scene_x, scene_y)
+        if event.button() == Qt.RightButton:
+            if self._state == INSERT_PVI:
+                self._cancel()
+                return True
+            hit = self._find_handle(event.pos())
+            if hit is not None and self._state == IDLE:
+                self._curve_menu(*hit)
+                return True
+        return False
+
+    def handle_move(self, event, scene_x, scene_y):
+        """Process a mouse move. Returns True if the view should not pan."""
+        if not self.is_active():
+            return False
+
+        if self._state == DRAG_PVI:
+            self._update_drag(event, scene_x, scene_y)
+            return True
+
+        if self._state == INSERT_PVI:
+            self._update_insert_preview(scene_x, scene_y)
+            return True
+
+        self._update_hover(event)
+        return False
+
+    def handle_release(self, event, scene_x, scene_y):
+        """Process a mouse release."""
+        if not self.is_active():
+            return False
+
+        if event.button() == Qt.LeftButton and self._state == DRAG_PVI:
+            self._commit_drag(event, scene_x, scene_y)
+            return True
+        return False
+
+    def handle_key(self, event):
+        """Process a key press. Returns True if the event was consumed."""
+        if not self.is_active():
+            return False
+
+        key  = event.key()
+        text = event.text()
+        try:
+            nvk  = event.nativeVirtualKey()
+            scan = event.nativeScanCode()
+        except Exception:
+            nvk  = 0
+            scan = 0
+
+        # Key identity by typed character, so the binding survives a Russian
+        # keyboard layout: в / В sit on the physical D key in the
+        # JCUKEN layout, ш / Ш on the physical I key. Native VK
+        # codes and scan codes are extra fallbacks. FreeCAD swallows some keys
+        # (notably X) before they reach the view, which is why delete is D.
+        # Escapes, not literals: source files must stay pure ASCII.
+        is_delete = (text in ('d', 'D', 'в', 'В') or
+                     key in (Qt.Key_Delete, Qt.Key_Backspace) or
+                     nvk == 0x44 or scan == 32)
+        is_insert = (text in ('i', 'I', 'ш', 'Ш') or
+                     nvk == 0x49 or scan == 23)
+
+        if key == Qt.Key_Escape:
+            if self._state != IDLE:
+                self._cancel()
+                return True
+            if self._sel_obj is not None:
+                self._reset_selection()
+                self._refresh_handles()
+                self._pview._status.setText("")
+                return True
+            return False
+
+        if is_delete:
+            if self._sel_obj is not None and self._state == IDLE:
+                self._delete_selected_pvi()
+                return True
+            return False
+
+        if is_insert:
+            if self._sel_obj is not None and self._state == IDLE:
+                self._state = INSERT_PVI
+                self._gview.setCursor(Qt.CrossCursor)
+                self._pview._status.setText(
+                    "Insert PVI into '%s'  |  LMB = place  |  ESC = cancel"
+                    % self._sel_obj.Label
+                )
+                return True
+            self._pview._status.setText(
+                "Select a PVI first, then press I to insert into that profile."
+            )
+            return False
+
+        return False
+
+    # -------------------------------------------------------------------------
+    #  LMB dispatch
+    # -------------------------------------------------------------------------
+
+    def _on_lmb(self, event, scene_x, scene_y):
+        if self._state == INSERT_PVI:
+            self._insert_pvi(scene_x, scene_y)
+            return True
+
+        hit = self._find_handle(event.pos())
+        if hit is not None:
+            obj, idx = hit
+            if (self._state == IDLE and
+                    obj is self._sel_obj and idx == self._sel_idx):
+                # Second click on the already-selected handle: begin drag.
+                self._begin_drag(event, obj, idx)
+            else:
+                # First click (or a different handle): select only, no drag.
+                self._sel_obj = obj
+                self._sel_idx = idx
+                self._state   = IDLE
+                self._clear_preview()
+                self._refresh_handles()
+                self._pview._status.setText(self._selection_text(obj, idx))
+            return True
+
+        # Clicked empty space: deselect and let the view handle the click
+        # (section markers are picked by ProfileGraphicsView._handle_click).
+        if self._sel_obj is not None:
+            self._reset_selection()
+            self._clear_preview()
+            self._state = IDLE
+            self._refresh_handles()
+            self._pview._status.setText("")
+        return False
+
+    # -------------------------------------------------------------------------
+    #  PVI drag
+    # -------------------------------------------------------------------------
+
+    def _begin_drag(self, event, obj, idx):
+        pvi = list(obj.PVIPoints)
+        if idx >= len(pvi):
+            return
+
+        p = pvi[idx]
+        self._drag_obj   = obj
+        self._drag_idx   = idx
+        self._drag_orig  = (float(p.x), float(p.y))
+        self._drag_press = QtCore.QPoint(event.pos())
+        self._drag_bounds = self._station_bounds(pvi, idx)
+        self._state = DRAG_PVI
+
+        self._pview._status.setText(
+            "Dragging PVI %d  |  Shift = elevation only  |  "
+            "Ctrl = station only  |  release to finish  |  ESC = cancel" % idx
+        )
+
+    def _station_bounds(self, pvi, idx):
+        """Allowed station range while dragging PVI idx: inside the parent
+        axis, and (Function profile) not past a neighbour - reaching it makes
+        a vertical jump. A Polyline is free inside the axis extent."""
+        pts = [(float(p.x), float(p.y)) for p in pvi]
+        kind = getattr(self._drag_obj, "ProfileKind", "Function")
+        return E.move_bounds(pts, idx, kind, 0.0, self._axis_length())
+
+    def _drag_target(self, event, scene_x, scene_y):
+        """Resolve the cursor into a clamped, modifier-constrained (s, z)."""
+        s = scene_x
+        z = self._scene_y_to_z(scene_y)
+
+        mods = event.modifiers()
+        if mods & Qt.ShiftModifier:
+            s = self._drag_orig[0]     # lock station, move elevation
+        elif mods & Qt.ControlModifier:
+            z = self._drag_orig[1]     # lock elevation, move station
+
+        s_lo, s_hi = self._drag_bounds
+        s = max(s_lo, min(s_hi, s))
+        return s, z
+
+    def _update_drag(self, event, scene_x, scene_y):
+        idx = self._drag_idx
+        if idx is None:
+            return
+
+        s, z = self._drag_target(event, scene_x, scene_y)
+
+        # Move the handle visually without touching the document.
+        item = self._handle_item(self._drag_obj, idx)
+        if item is not None:
+            try:
+                item.setPos(s, self._z_to_scene_y(z))
+            except RuntimeError:
+                return  # C++ item deleted under us; a rebuild is pending
+
+        self._clear_preview()
+        self._draw_drag_preview(s, z)
+        self._pview._status.setText(self._drag_text(s, z))
+
+    def _commit_drag(self, event, scene_x, scene_y):
+        obj = self._drag_obj
+        idx = self._drag_idx
+        if obj is None or idx is None:
+            return
+
+        # A gesture that barely moved is a click, not a drag: keep the
+        # selection and skip the recompute entirely.
+        press = self._drag_press
+        if press is not None:
+            dx = event.pos().x() - press.x()
+            dy = event.pos().y() - press.y()
+            if dx * dx + dy * dy < CLICK_SLOP_PX * CLICK_SLOP_PX:
+                self._end_drag()
+                self._refresh_handles()
+                self._pview._status.setText(self._selection_text(obj, idx))
+                return
+
+        s, z = self._drag_target(event, scene_x, scene_y)
+
+        pvi = list(obj.PVIPoints)
+        if idx >= len(pvi):
+            self._end_drag()
+            return
+        pvi[idx] = Vector(s, z, 0.0)
+
+        # Reset state and drop preview items BEFORE assigning: the property
+        # write fires ProfileFeature.onChanged -> profile_changed on the bus,
+        # which rebuilds this scene synchronously.
+        self._end_drag()
+        self._clear_preview()
+
+        obj.PVIPoints = pvi
+        App.ActiveDocument.recompute()
+
+        self._pview._status.setText(self._selection_text(obj, idx))
+
+    def _end_drag(self):
+        self._state       = IDLE
+        self._drag_obj    = None
+        self._drag_idx    = None
+        self._drag_orig   = None
+        self._drag_press  = None
+        self._drag_bounds = None
+
+    # -------------------------------------------------------------------------
+    #  PVI insertion
+    # -------------------------------------------------------------------------
+
+    def _update_insert_preview(self, scene_x, scene_y):
+        self._clear_preview()
+        obj = self._sel_obj
+        if obj is None:
+            return
+
+        s = max(0.0, min(self._axis_length(), scene_x))
+        z = self._scene_y_to_z(scene_y)
+
+        pvi = list(obj.PVIPoints)
+        pos = self._insert_position(pvi, s)
+
+        pen = QPen(COLOR_PREVIEW, 2.0)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+
+        y = self._z_to_scene_y(z)
+        if pos > 0:
+            prev = pvi[pos - 1]
+            self._add_preview_line(
+                float(prev.x), self._z_to_scene_y(float(prev.y)), s, y, pen
+            )
+        if pos < len(pvi):
+            nxt = pvi[pos]
+            self._add_preview_line(
+                s, y, float(nxt.x), self._z_to_scene_y(float(nxt.y)), pen
+            )
+
+        self._add_preview_handle(s, y, COLOR_PREVIEW)
+        self._pview._status.setText(
+            "Insert PVI at s=%.2f m  z=%.3f m  |  LMB = place  |  ESC = cancel"
+            % (s, z)
+        )
+
+    def _insert_position(self, pvi, s):
+        """Index a new PVI at station s gets (see ProfileEdit.insertion_index)."""
+        obj = self._sel_obj
+        kind = getattr(obj, "ProfileKind", "Function")
+        pts = [(float(p.x), float(p.y)) for p in pvi]
+        return E.insertion_index(pts, s, kind, self._sel_idx)
+
+    def _insert_pvi(self, scene_x, scene_y):
+        obj = self._sel_obj
+        if obj is None:
+            return
+
+        s = max(0.0, min(self._axis_length(), scene_x))
+        z = self._scene_y_to_z(scene_y)
+        kind = getattr(obj, "ProfileKind", "Function")
+
+        pts, curves, pos = E.insert_pvi(self._pts(obj), self._curves(obj),
+                                        kind, s, z, self._sel_idx)
+
+        if not self._persistent:
+            self._state = IDLE
+            self._gview.setCursor(Qt.ArrowCursor)
+        self._sel_idx = pos
+        self._clear_preview()
+
+        self._write(obj, pts, curves)
+
+        self._pview._status.setText(
+            ("Add PVI to '%s'  |  LMB = add  |  RMB / Esc = finish" % obj.Label)
+            if self._persistent else self._selection_text(obj, pos))
+
+    # -------------------------------------------------------------------------
+    #  PVI deletion
+    # -------------------------------------------------------------------------
+
+    def _delete_selected_pvi(self):
+        obj = self._sel_obj
+        idx = self._sel_idx
+        if obj is None or idx is None:
+            return
+
+        pts = self._pts(obj)
+        if len(pts) <= 2:
+            self._pview._status.setText(
+                "Need at least 2 PVI - delete the profile object instead."
+            )
+            return
+        if idx >= len(pts):
+            return
+
+        pts, curves = E.delete_pvi(pts, self._curves(obj), idx)
+
+        self._reset_selection()
+        self._state = IDLE
+        self._clear_preview()
+
+        self._write(obj, pts, curves)
+
+        self._pview._status.setText("PVI %d deleted." % idx)
+
+    # -------------------------------------------------------------------------
+    #  Visual handles
+    # -------------------------------------------------------------------------
+
+    def _profiles(self):
+        """Profile objects whose ParentAxis is the active alignment."""
+        doc = App.ActiveDocument
+        if doc is None or self._alignment is None:
+            return []
+        out = []
+        for obj in doc.Objects:
+            if not _is_profile_obj(obj):
+                continue
+            if getattr(obj, "ParentAxis", None) is not self._alignment:
+                continue
+            out.append(obj)
+        return out
+
+    def _rebuild_handles(self):
+        self._clear_handles()
+        if self._alignment is None:
+            return
+
+        for obj in self._profiles():
+            try:
+                pvi = list(obj.PVIPoints)
+            except Exception:
+                continue
+            for i, p in enumerate(pvi):
+                item = QtWidgets.QGraphicsEllipseItem(
+                    -HANDLE_RADIUS_PX, -HANDLE_RADIUS_PX,
+                    HANDLE_RADIUS_PX * 2, HANDLE_RADIUS_PX * 2
+                )
+                # Screen-sized handles: the scene is scaled anisotropically,
+                # so a scene-space ellipse would render as a squashed oval.
+                item.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+                item.setPos(float(p.x), self._z_to_scene_y(float(p.y)))
+                item.setZValue(40)
+                self._scene.addItem(item)
+                self._handles.append(item)
+                self._handle_keys.append((obj, i))
+
+        self._refresh_handles()
+
+    def _refresh_handles(self):
+        """Update handle colors without a full rebuild."""
+        for item, (obj, idx) in zip(self._handles, self._handle_keys):
+            color = self._handle_color(obj, idx)
+            try:
+                item.setPen(QPen(color, 2))
+                item.setBrush(
+                    QBrush(QColor(color.red(), color.green(), color.blue(), 90))
+                )
+            except RuntimeError:
+                pass  # C++ item already deleted; a rebuild will follow
+
+    def _handle_color(self, obj, idx):
+        if obj is self._sel_obj:
+            if idx == self._sel_idx:
+                return COLOR_HANDLE_SELECTED
+            return COLOR_HANDLE_NORMAL
+        if obj is self._hover_obj and idx == self._hover_idx:
+            return COLOR_HANDLE_HOVER
+        if self._sel_obj is None:
+            return COLOR_HANDLE_NORMAL
+        return COLOR_HANDLE_OTHER
+
+    def _handle_item(self, obj, idx):
+        for item, key in zip(self._handles, self._handle_keys):
+            if key[0] is obj and key[1] == idx:
+                return item
+        return None
+
+    def _clear_handles(self):
+        for item in self._handles:
+            try:
+                if item.scene() is not None:
+                    self._scene.removeItem(item)
+            except RuntimeError:
+                pass  # already destroyed by scene.clear()
+        self._handles = []
+        self._handle_keys = []
+
+    # -------------------------------------------------------------------------
+    #  Preview items
+    # -------------------------------------------------------------------------
+
+    def _clear_preview(self):
+        for item in self._preview:
+            try:
+                if item.scene() is not None:
+                    self._scene.removeItem(item)
+            except RuntimeError:
+                pass
+        self._preview = []
+
+    def _add_preview_line(self, x1, y1, x2, y2, pen, z=45):
+        line = self._scene.addLine(x1, y1, x2, y2, pen)
+        line.setZValue(z)
+        self._preview.append(line)
+
+    def _add_preview_handle(self, scene_x, scene_y, color):
+        item = QtWidgets.QGraphicsEllipseItem(-7, -7, 14, 14)
+        item.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+        item.setPos(scene_x, scene_y)
+        item.setPen(QPen(color, 2))
+        item.setBrush(QBrush(QColor(color.red(), color.green(), color.blue(), 160)))
+        item.setZValue(46)
+        self._scene.addItem(item)
+        self._preview.append(item)
+
+    def _draw_drag_preview(self, s, z):
+        """Dashed grades from the dragged PVI to its neighbours."""
+        obj = self._drag_obj
+        idx = self._drag_idx
+        if obj is None:
+            return
+        try:
+            pvi = list(obj.PVIPoints)
+        except Exception:
+            return
+
+        pen = QPen(COLOR_PREVIEW, 2.0)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+
+        y = self._z_to_scene_y(z)
+        if idx > 0:
+            p = pvi[idx - 1]
+            self._add_preview_line(
+                float(p.x), self._z_to_scene_y(float(p.y)), s, y, pen
+            )
+        if idx < len(pvi) - 1:
+            p = pvi[idx + 1]
+            self._add_preview_line(
+                s, y, float(p.x), self._z_to_scene_y(float(p.y)), pen
+            )
+
+    # -------------------------------------------------------------------------
+    #  Hover detection
+    # -------------------------------------------------------------------------
+
+    def _update_hover(self, event):
+        hit = self._find_handle(event.pos())
+        new_obj, new_idx = hit if hit is not None else (None, None)
+        if new_obj is not self._hover_obj or new_idx != self._hover_idx:
+            self._hover_obj = new_obj
+            self._hover_idx = new_idx
+            self._refresh_handles()
+
+    # -------------------------------------------------------------------------
+    #  Hit testing (in screen pixels)
+    # -------------------------------------------------------------------------
+
+    def _find_handle(self, view_pos):
+        """
+        Nearest PVI handle within HIT_RADIUS_PX of view_pos, or None.
+
+        Returns (profile_obj, pvi_idx).
+
+        Distances are measured in view (pixel) space because Profile View
+        scales X and Y independently; PVI coordinates are read from the live
+        FreeCAD objects rather than from QGraphicsItem positions, which may
+        have been invalidated by scene.clear().
+        """
+        best     = None
+        best_dist = float("inf")
+
+        for obj in self._profiles():
+            try:
+                pvi = list(obj.PVIPoints)
+            except Exception:
+                continue
+            for i, p in enumerate(pvi):
+                scene_pt = QPointF(
+                    float(p.x), self._z_to_scene_y(float(p.y))
+                )
+                vp = self._gview.mapFromScene(scene_pt)
+                dx = vp.x() - view_pos.x()
+                dy = vp.y() - view_pos.y()
+                d  = math.sqrt(dx * dx + dy * dy)
+                if d < HIT_RADIUS_PX and d < best_dist:
+                    best_dist = d
+                    best      = (obj, i)
+
+        return best
+
+    # -------------------------------------------------------------------------
+    #  Coordinate helpers
+    # -------------------------------------------------------------------------
+
+    def _vexag(self):
+        try:
+            v = float(self._pview._vexag())
+        except Exception:
+            return 10.0
+        return v if abs(v) > 1e-9 else 1.0
+
+    def _z_to_scene_y(self, z):
+        return -(float(z) * self._vexag())
+
+    def _scene_y_to_z(self, scene_y):
+        return -float(scene_y) / self._vexag()
+
+    def _axis_length(self):
+        """Parent axis length in meters (TotalLength is a Quantity)."""
+        if self._alignment is None:
+            return 0.0
+        try:
+            return float(self._alignment.TotalLength)
+        except Exception:
+            return 0.0
+
+    # -------------------------------------------------------------------------
+    #  Status text
+    # -------------------------------------------------------------------------
+
+    def _selection_text(self, obj, idx):
+        try:
+            pvi = list(obj.PVIPoints)
+            p   = pvi[idx]
+            base = "%s  PVI %d  s=%.2f m  z=%.3f m" % (
+                obj.Label, idx, float(p.x), float(p.y)
+            )
+            grades = self._grade_text(pvi, idx)
+            if grades:
+                base += "  |  " + grades
+        except Exception:
+            base = "PVI selected"
+        return base + "  |  click + drag = move  |  D = delete  |  I = insert"
+
+    def _drag_text(self, s, z):
+        idx = self._drag_idx
+        obj = self._drag_obj
+        text = "s=%.2f m  z=%.3f m" % (s, z)
+        try:
+            pvi = list(obj.PVIPoints)
+            pvi[idx] = Vector(s, z, 0.0)
+            grades = self._grade_text(pvi, idx)
+            if grades:
+                text += "  |  " + grades
+        except Exception:
+            pass
+        return text + "  |  Shift = z only  |  Ctrl = s only"
+
+    def _grade_text(self, pvi, idx):
+        """
+        Grades into and out of PVI idx, in promille.
+
+        Grades are stored dimensionless (dz/ds) and presented in per-mille -
+        see the grade-units note in InfraProfile/ProfileElements.py.
+        """
+        try:
+            from InfraProfile.ProfileElements import grade_to_promille
+        except Exception:
+            return ""
+
+        parts = []
+        if idx > 0:
+            g = _grade_between(pvi[idx - 1], pvi[idx])
+            if g is not None:
+                parts.append("in %+.2f%s" % (grade_to_promille(g), _PROMILLE_SIGN))
+        if idx < len(pvi) - 1:
+            g = _grade_between(pvi[idx], pvi[idx + 1])
+            if g is not None:
+                parts.append("out %+.2f%s" % (grade_to_promille(g), _PROMILLE_SIGN))
+        return "  ".join(parts)
+
+    # -------------------------------------------------------------------------
+    #  State helpers
+    # -------------------------------------------------------------------------
+
+    def _reset_selection(self):
+        self._sel_obj   = None
+        self._sel_idx   = None
+        self._hover_obj = None
+        self._hover_idx = None
+        self._end_drag()
+
+    def _cancel(self):
+        """Abort the current gesture, keep the alignment bound."""
+        was_adding = (self._state == INSERT_PVI and self._persistent)
+        self._persistent = False
+        was_dragging = (self._state == DRAG_PVI)
+        drag_obj = self._drag_obj
+        drag_idx = self._drag_idx
+
+        self._end_drag()
+        self._clear_preview()
+        self._state = IDLE
+        self._gview.setCursor(Qt.ArrowCursor)
+
+        # A cancelled drag only moved a QGraphicsItem, never the document,
+        # so putting the handle back is enough to undo it.
+        if was_dragging and drag_obj is not None:
+            item = self._handle_item(drag_obj, drag_idx)
+            if item is not None:
+                try:
+                    p = list(drag_obj.PVIPoints)[drag_idx]
+                    item.setPos(float(p.x), self._z_to_scene_y(float(p.y)))
+                except Exception:
+                    pass
+
+        self._refresh_handles()
+        self._pview._status.setText("Finished adding points." if was_adding else "")
+
+
+# -------------------------------------------------------------------------
+#  Private helpers
+# -------------------------------------------------------------------------
+
+def _grade_between(p1, p2):
+    """Dimensionless grade (dz/ds) between two PVI, or None if coincident."""
+    ds = float(p2.x) - float(p1.x)
+    if abs(ds) < MIN_STATION_GAP:
+        return None
+    return (float(p2.y) - float(p1.y)) / ds
+
+
+def _is_profile_obj(obj):
+    """True if obj is a Profile feature (checked via proxy PROXY_TYPE)."""
+    return (
+        hasattr(obj, "Proxy") and
+        getattr(obj.Proxy, "PROXY_TYPE", "") == "ProfileFeature"
+    )

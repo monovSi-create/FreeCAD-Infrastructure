@@ -2,7 +2,7 @@
 # Infrastructure Workbench - Views/PlanToolPanel.py
 #
 # Left-hand tool panel of the Plan view (always visible):
-#   - shape selector: Line / Arc / Clothoid (clothoid is not implemented yet)
+#   - shape selector: Line / Arc / Clothoid (clothoid: inserted into a finished alignment)
 #   - line style, major / intermediate ticks, station label format
 #
 # The style controls are bound to the ACTIVE alignment: every change is
@@ -16,12 +16,13 @@ import FreeCAD as App
 
 from PySide2 import QtWidgets, QtCore, QtGui
 from PySide2.QtCore import Qt
+from Views.Widgets import NumberSpin
 
 TOOL_LINE = "line"
 TOOL_ARC = "arc"
 TOOL_CLOTHOID = "clothoid"
 
-_PANEL_WIDTH = 230
+_PANEL_WIDTH = 290
 
 
 # -------------------------------------------------------------------------
@@ -55,7 +56,7 @@ def _make_icon(tool):
 
 
 def _spin(minimum, maximum, step, decimals, suffix=""):
-    box = QtWidgets.QDoubleSpinBox()
+    box = NumberSpin()
     box.setRange(minimum, maximum)
     box.setSingleStep(step)
     box.setDecimals(decimals)
@@ -65,11 +66,24 @@ def _spin(minimum, maximum, step, decimals, suffix=""):
     return box
 
 
+class _WheelGuard(QtCore.QObject):
+    """Ignore the wheel on unfocused spin boxes / combos so the scroll area
+    gets it."""
+
+    def eventFilter(self, obj, event):
+        if event.type() == QtCore.QEvent.Wheel and not obj.hasFocus():
+            event.ignore()
+            return True
+        return False
+
+
 class PlanToolPanel(QtWidgets.QWidget):
     """Always-visible left panel of the Plan view."""
 
     # Emitted with TOOL_LINE / TOOL_ARC / TOOL_CLOTHOID
     tool_changed = QtCore.Signal(str)
+    # "extend_end" | "extend_start" | "start_dialog"
+    action_requested = QtCore.Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -99,6 +113,7 @@ class PlanToolPanel(QtWidgets.QWidget):
         """Bind the style controls to `alignment` (None disables them)."""
         self._alignment = alignment
         self._style_box.setEnabled(alignment is not None)
+        self._ext_box.setEnabled(alignment is not None)
         if alignment is None:
             self._title.setText("No alignment selected")
             return
@@ -130,9 +145,33 @@ class PlanToolPanel(QtWidgets.QWidget):
     # ------------------------------------------------------------------
 
     def _build(self):
-        root = QtWidgets.QVBoxLayout(self)
-        root.setContentsMargins(6, 6, 6, 6)
-        root.setSpacing(8)
+        # The content scrolls (mouse wheel / scroll bar) when the window is
+        # lower than the controls.
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        content = QtWidgets.QWidget()
+        content.setStyleSheet(
+            "QGroupBox { margin-top: 16px; padding: 8px 6px 6px 6px; "
+            "border: 1px solid #c8c8c8; border-radius: 4px; }"
+            "QGroupBox::title { subcontrol-origin: margin; left: 8px; "
+            "padding: 0 3px; }"
+            "QDoubleSpinBox, QComboBox, QLineEdit { min-height: 24px; }"
+            "QPushButton { min-height: 24px; }"
+            "QCheckBox { min-height: 22px; spacing: 6px; }"
+        )
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        self._scroll = scroll
+        root = QtWidgets.QVBoxLayout(content)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(10)
+        # A wheel turn over a spin box / combo must scroll the panel, not
+        # change the value (unless the control has the keyboard focus)
+        self._wheel_guard = _WheelGuard(self)
 
         # -- Shape selector ---------------------------------------------
         shape_box = QtWidgets.QGroupBox("Shape")
@@ -141,9 +180,10 @@ class PlanToolPanel(QtWidgets.QWidget):
         self._tool_group.setExclusive(True)
         self._tool_buttons = {}
         for tool, tip in (
-            (TOOL_LINE, "Line  (Shift+1)"),
-            (TOOL_ARC, "Arc  (Shift+2)"),
-            (TOOL_CLOTHOID, "Clothoid - not implemented yet"),
+            (TOOL_LINE, "Line  (Ctrl+1)"),
+            (TOOL_ARC, "Arc  (Ctrl+2)"),
+            (TOOL_CLOTHOID, "Clothoid  (Ctrl+3): click a line, then the "
+                            "adjacent arc"),
         ):
             btn = QtWidgets.QToolButton()
             btn.setIcon(_make_icon(tool))
@@ -157,9 +197,26 @@ class PlanToolPanel(QtWidgets.QWidget):
             row.addWidget(btn)
             btn.toggled.connect(
                 lambda checked, t=tool: self._on_tool_toggled(t, checked))
-        self._tool_buttons[TOOL_CLOTHOID].setEnabled(False)
         self._tool_buttons[TOOL_LINE].setChecked(True)
         root.addWidget(shape_box)
+
+        # -- Alignment: extend / start / direction ----------------------
+        self._ext_box = QtWidgets.QGroupBox("Alignment")
+        ev = QtWidgets.QVBoxLayout(self._ext_box)
+        for action, text, tip in (
+            ("extend_end", "Extend at end",
+             "Continue the alignment from its last point"),
+            ("extend_start", "Extend at start",
+             "Build backwards from the first point; stations before the "
+             "old start are negative"),
+            ("start_dialog", "Start / direction...",
+             "Start station, start point, reverse the stationing direction"),
+        ):
+            b = QtWidgets.QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, a=action: self.action_requested.emit(a))
+            ev.addWidget(b)
+        root.addWidget(self._ext_box)
 
         # -- Style (bound to the active alignment) ----------------------
         self._style_box = QtWidgets.QGroupBox("Display style")
@@ -242,6 +299,28 @@ class PlanToolPanel(QtWidgets.QWidget):
 
         root.addWidget(self._style_box)
         root.addStretch(1)
+        for grid in content.findChildren(QtWidgets.QGridLayout):
+            grid.setHorizontalSpacing(8)
+            grid.setVerticalSpacing(6)
+            grid.setColumnStretch(1, 1)
+        for box in content.findChildren(QtWidgets.QGroupBox):
+            if box.layout() is not None:
+                box.layout().setSpacing(8)
+        # Controls take the width they are given instead of their text width,
+        # so the panel never grows wider than itself (and never scrolls
+        # sideways)
+        for w in (content.findChildren(QtWidgets.QAbstractSpinBox)
+                  + content.findChildren(QtWidgets.QComboBox)
+                  + content.findChildren(QtWidgets.QLineEdit)
+                  + content.findChildren(QtWidgets.QPushButton)
+                  + content.findChildren(QtWidgets.QCheckBox)):
+            w.setSizePolicy(QtWidgets.QSizePolicy.Ignored,
+                            QtWidgets.QSizePolicy.Fixed)
+            w.setMinimumWidth(60)
+        for w in (content.findChildren(QtWidgets.QAbstractSpinBox)
+                  + content.findChildren(QtWidgets.QComboBox)):
+            w.setFocusPolicy(Qt.StrongFocus)
+            w.installEventFilter(self._wheel_guard)
 
     # ------------------------------------------------------------------
     #  Handlers

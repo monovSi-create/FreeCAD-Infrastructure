@@ -109,6 +109,36 @@ def read_style(obj):
     return style
 
 
+class _Pk(int):
+    """PK number that prints as '-0' for stations just before zero."""
+
+    negative = False
+
+    def __str__(self):
+        return "-0" if (self.negative and int(self) == 0) else int.__repr__(self)
+
+    __repr__ = __str__
+
+    def __format__(self, spec):
+        if not spec:
+            return str(self)
+        return int.__format__(self, spec)
+
+
+def split_station(absolute_s):
+    """(pk, rest) of a station. Stations before zero are negative: the
+    magnitude is split and the sign goes on the PK ('-0' + 50.00 = -50 m),
+    so rest is always 0..100 and the label reads PK -0+50.00."""
+    mag = abs(absolute_s)
+    pk = int(mag // 100)
+    rest = mag - pk * 100
+    if absolute_s < -1e-9:
+        p = _Pk(-pk)
+        p.negative = True
+        return p, rest
+    return _Pk(pk), rest
+
+
 def format_station(fmt, absolute_s):
     """
     Format an absolute station with a user template.
@@ -116,8 +146,7 @@ def format_station(fmt, absolute_s):
     {s} (float, absolute station). A broken template falls back to the
     default format instead of raising.
     """
-    pk = int(absolute_s // 100)
-    rest = absolute_s - pk * 100
+    pk, rest = split_station(absolute_s)
     try:
         return fmt.format(pk=pk, rest=rest, s=absolute_s)
     except Exception:

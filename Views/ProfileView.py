@@ -75,6 +75,8 @@ class ProfileView(QtWidgets.QWidget):
 
         self._alignment       = alignment
         self._active_section  = None
+        self._edit_mode       = None     # ProfileEditMode (created with the view)
+        self._editing         = False    # handles + tools only while editing
 
         self._build_ui()
         self._subscribe_bus()
@@ -96,6 +98,10 @@ class ProfileView(QtWidgets.QWidget):
         self._scene = ProfileScene(self)
         self._view  = ProfileGraphicsView(self._scene, self)
         self._view.coord_changed.connect(self._on_cursor_moved)
+        from Views.ProfileEditMode import ProfileEditMode
+        self._edit_mode = ProfileEditMode(self._scene, self._view, self)
+        from Views.CoordSystems import install_tab_cycle
+        install_tab_cycle(self, self._view)   # Tab = next coordinate system
         layout.addWidget(self._view)
 
         self._status = QtWidgets.QLabel(
@@ -113,6 +119,13 @@ class ProfileView(QtWidgets.QWidget):
         tb = QtWidgets.QToolBar()
         tb.setMovable(False)
         tb.setStyleSheet("QToolBar { border-bottom: 1px solid #ddd; }")
+
+        # Current coordinate system (shared by all views; Tab = next)
+        from Views.CoordSystems import CoordSystemSelector
+        tb.addWidget(QtWidgets.QLabel(" CS: "))
+        self._cs_selector = CoordSystemSelector(self)
+        tb.addWidget(self._cs_selector)
+        tb.addSeparator()
 
         act_fit = QtWidgets.QAction("Fit All", self)
         act_fit.setShortcut("F")
@@ -163,6 +176,50 @@ class ProfileView(QtWidgets.QWidget):
         )
         tb.addAction(self._act_grid)
 
+        tb.addSeparator()
+
+        # -- profile editing ------------------------------------------------
+        self._act_edit = QtWidgets.QAction("Edit profiles", self)
+        self._act_edit.setCheckable(True)
+        self._act_edit.setToolTip("Show the PVI handles and the profile tools")
+        self._act_edit.toggled.connect(self.set_editing)
+        tb.addAction(self._act_edit)
+
+        self._edit_widgets = []
+
+        def add_action(text, tip, slot):
+            act = QtWidgets.QAction(text, self)
+            act.setToolTip(tip)
+            act.triggered.connect(slot)
+            tb.addAction(act)
+            btn = tb.widgetForAction(act)
+            self._edit_widgets.append(btn)
+            btn.setVisible(False)
+            return act
+
+        add_action("New profile", "Create a profile on this alignment and "
+                   "start adding points", self._new_profile)
+        add_action("Add points", "Click to add PVI to the selected profile "
+                   "(RMB / Esc = finish)", self._add_points)
+        self._kind_combo = QtWidgets.QComboBox()
+        self._kind_combo.addItems(["Function", "Polyline"])
+        self._kind_combo.setToolTip(
+            "Profile kind. Function: z = f(s), vertical jumps allowed.\n"
+            "Polyline: any layout in the plane.")
+        self._kind_combo.currentTextChanged.connect(self._on_kind_changed)
+        w = tb.addWidget(self._kind_combo)
+        self._edit_widgets.append(self._kind_combo)
+        self._kind_combo.setVisible(False)
+        add_action("Parabola", "Parabolic vertical curve at the selected PVI "
+                   "(right-click a PVI to set the length)",
+                   lambda: self._curve("Parabola"))
+        add_action("Arc", "Circular vertical curve at the selected PVI",
+                   lambda: self._curve("Arc"))
+        add_action("Transition", "Arc with transition curves at the selected PVI",
+                   lambda: self._curve("Transition"))
+        add_action("No curve", "Remove the curve from the selected PVI",
+                   self._remove_curve)
+
         return tb
 
     # -------------------------------------------------------------------------
@@ -192,30 +249,138 @@ class ProfileView(QtWidgets.QWidget):
     def _on_profile_changed(self, event):
         #Any profile edit rebuilds the scene (cheap: only redraws layers)
         if self._alignment:
-            self._scene.full_rebuild(self._alignment, self._vexag())
+            self._rebuild_scene()
 
     def _on_alignment_changed(self, event):
         a = event.data.get("alignment")
         if a is self._alignment:
-            self._scene.full_rebuild(a, self._vexag())
+            self._rebuild_scene(a)
 
     def _on_section_changed(self, event):
         section = event.data.get("section")
         self._active_section = section
+        em = self._edit_mode
+        if em is not None:
+            em.before_rebuild()
         self._scene.highlight_section(section)
+        if em is not None and self._editing and self._alignment is not None:
+            em.refresh()
 
     def _on_selection_changed(self, event):
         pass
 
     def _on_view_reset(self, event):
-        self._scene.full_rebuild(self._alignment, self._vexag())
+        self._rebuild_scene()
         self._fit_all()
 
     # -------------------------------------------------------------------------
 
+    def _rebuild_scene(self, alignment=None, vexag=None):
+        """Redraw the scene; edit handles are removed before and restored
+        after (they are scene items)."""
+        if alignment is not None:
+            self._alignment = alignment
+        em = self._edit_mode
+        if em is not None:
+            em.before_rebuild()
+        self._scene.full_rebuild(self._alignment,
+                                 self._vexag() if vexag is None else vexag)
+        if em is not None:
+            if self._editing and self._alignment is not None:
+                if em.is_active() and em._alignment is self._alignment:
+                    em.refresh()
+                else:
+                    em.set_alignment(self._alignment)
+            else:
+                em.deactivate()
+
+    # -------------------------------------------------------------------------
+    #  Edit mode and profile tools
+    # -------------------------------------------------------------------------
+
+    def set_editing(self, on):
+        self._editing = bool(on) and self._alignment is not None
+        if hasattr(self, "_act_edit"):
+            self._act_edit.blockSignals(True)
+            self._act_edit.setChecked(self._editing)
+            self._act_edit.blockSignals(False)
+        for w in getattr(self, "_edit_widgets", []):
+            w.setVisible(self._editing)
+        self._rebuild_scene()
+        if self._editing:
+            self._view.setFocus(Qt.OtherFocusReason)
+
+    def _current_profile(self):
+        """The profile being edited: the one with the selected PVI, else the
+        only profile of the alignment."""
+        obj, _ = self._edit_mode.selected() if self._edit_mode else (None, None)
+        if obj is not None:
+            return obj
+        found = self._profiles()
+        return found[0] if len(found) == 1 else None
+
+    def _profiles(self):
+        doc = App.ActiveDocument
+        if doc is None or self._alignment is None:
+            return []
+        return [o for o in doc.Objects if _is_profile_obj(o)
+                and getattr(o, "ParentAxis", None) is self._alignment]
+
+    def _new_profile(self):
+        if self._alignment is None:
+            return
+        kinds = ["Function", "Polyline"]
+        kind, ok = QtWidgets.QInputDialog.getItem(
+            self, "New profile",
+            "Function: z = f(s), vertical jumps allowed.\n"
+            "Polyline: any layout in the plane (may loop).",
+            kinds, 0, False)
+        if not ok:
+            return
+        from InfraProfile.ProfileFeature import make_profile
+        from InfraProfile.ProfileViewProvider import attach_view_provider
+        obj = make_profile(self._alignment, name="Profile")
+        obj.ProfileKind = kind
+        attach_view_provider(obj)
+        App.ActiveDocument.recompute()
+        if not self._editing:
+            self.set_editing(True)
+        self._edit_mode.begin_add(obj)
+
+    def _add_points(self):
+        obj = self._current_profile()
+        if obj is None:
+            self._status.setText("Select a PVI of a profile first (or create a new profile).")
+            return
+        self._edit_mode.begin_add(obj)
+
+    def _curve(self, kind):
+        if self._edit_mode is None or self._edit_mode.selected()[0] is None:
+            self._status.setText("Select a PVI first (click it), then choose a curve.")
+            return
+        self._status.setText(self._edit_mode.apply_curve(kind))
+
+    def _remove_curve(self):
+        if self._edit_mode is not None:
+            self._status.setText(self._edit_mode.remove_curve())
+
+    def _on_kind_changed(self, text):
+        obj = self._current_profile()
+        if obj is None or obj.ProfileKind == text:
+            return
+        obj.ProfileKind = text
+        App.ActiveDocument.recompute()
+
+    def _sync_kind_combo(self):
+        obj = self._current_profile()
+        if obj is not None and hasattr(self, "_kind_combo"):
+            self._kind_combo.blockSignals(True)
+            self._kind_combo.setCurrentText(obj.ProfileKind)
+            self._kind_combo.blockSignals(False)
+
     def _load_alignment(self, alignment):
         self._alignment = alignment
-        self._scene.full_rebuild(alignment, self._vexag())
+        self._rebuild_scene(alignment)
         QtCore.QTimer.singleShot(50, self._fit_all)
 
     def _fit_all(self):
@@ -232,7 +397,7 @@ class ProfileView(QtWidgets.QWidget):
 
     def _on_vexag_changed(self, val):
         if self._alignment:
-            self._scene.full_rebuild(self._alignment, val)
+            self._rebuild_scene(vexag=val)
             QtCore.QTimer.singleShot(30, self._fit_all)
 
     def _on_cursor_moved(self, scene_x, scene_y):
@@ -247,6 +412,9 @@ class ProfileView(QtWidgets.QWidget):
                 cm    = CoordinateManager(self._alignment)
                 label = cm.station_label(max(0.0, s))
                 text  = "  %s   s: %.2f m   z: %.3f m" % (label, s, z)
+                from Views.CoordSystems import describe_point
+                text += "   |   " + describe_point(
+                    cm.station_to_world(max(0.0, s), 0.0, z))
             except Exception:
                 pass
         self._status.setText(text)
@@ -469,80 +637,53 @@ class ProfileScene(QtWidgets.QGraphicsScene):
     # -------------------------------------------------------------------------
 
     def _draw_profiles(self):
-        """
-        Draw every Profile object whose ParentAxis is the active alignment.
-        The profile elevation comes from the Elements table (evaluate_z),
-        sampled densely in station so grades render as straight segments and
-        future vertical curves render smoothly.
-        """
+        """Draw every Profile object whose ParentAxis is the active alignment:
+        the planar chain (grades, curves, transition curves, vertical jumps)
+        sampled finely, plus the PVI dots."""
         import FreeCAD as App
         doc = App.ActiveDocument
         if doc is None or self._alignment is None:
             return
-
-        try:
-            from InfraProfile.ProfileElements import (
-                build_grade_elements, evaluate_z
-            )
-        except Exception as e:
-            App.Console.PrintWarning(
-                "[ProfileView] ProfileElements import failed: %s\n" % str(e)
-            )
-            return
-
         for obj in doc.Objects:
             if not _is_profile_obj(obj):
                 continue
             if getattr(obj, "ParentAxis", None) is not self._alignment:
                 continue
-            self._draw_one_profile(obj, build_grade_elements, evaluate_z)
+            self._draw_one_profile(obj)
 
-    def _draw_one_profile(self, obj, build_grade_elements, evaluate_z):
-        """Draw a single Profile object: design line + PVI handles."""
+    def _draw_one_profile(self, obj):
+        """Draw a single Profile object: design line + PVI dots."""
+        from InfraProfile.ProfileGeometry import sample_path
         pvi = list(obj.PVIPoints)
         if len(pvi) < 2:
             return
-
-        # Build vertical elements from PVI (grades for now)
-        elements = build_grade_elements(pvi)
-        if not elements:
+        try:
+            path = sample_path(obj.Proxy.chain(obj), 1.0)
+        except Exception as e:
+            App.Console.PrintWarning("[ProfileView] chain error: %s\n" % str(e))
             return
-
-        s0 = elements[0].station_start
-        s1 = elements[-1].station_end
-
-        # Sample the profile in station. Grades are linear so a coarse step is
-        # exact; a fine step keeps future vertical curves smooth.
-        step = max(1.0, (s1 - s0) / 400.0)
-        sampled = []
-        s = s0
-        while s < s1:
-            sampled.append(s)
-            s += step
-        sampled.append(s1)
 
         pen = QPen(COLOR_PROFILE, PROFILE_WIDTH)
         pen.setCosmetic(True)
-
-        prev = None
-        for s in sampled:
-            z = evaluate_z(elements, s)
+        poly = QPainterPath()
+        for i, (s, z) in enumerate(path):
             y = -(z * self._vexag)
-            if prev is not None:
-                line = self.addLine(prev[0], prev[1], s, y, pen)
-                line.setZValue(13)
-                self._layer_profiles.addToGroup(line)
-            prev = (s, y)
+            if i == 0:
+                poly.moveTo(s, y)
+            else:
+                poly.lineTo(s, y)
+        item = self.addPath(poly, pen)
+        item.setZValue(13)
+        self._layer_profiles.addToGroup(item)
 
-        # PVI handles (the editable vertices, few of them)
+        # curve markers: small ticks where a vertical curve starts / ends
         pen_pt   = QPen(COLOR_PROFILE_PVI, 1)
         pen_pt.setCosmetic(True)
         brush_pt = QBrush(COLOR_PROFILE_PVI)
         r = 2.0
         for p in pvi:
             s = float(p.x)
-            z = float(p.y)
-            y = -(z * self._vexag)
+            y = -(float(p.y) * self._vexag)
             dot = self.addEllipse(s - r, y - r, r * 2, r * 2, pen_pt, brush_pt)
             dot.setZValue(14)
             self._layer_profiles.addToGroup(dot)
@@ -664,6 +805,7 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
 
         self._panning   = False
         self._pan_start = QtCore.QPoint()
@@ -684,19 +826,47 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
         else:
             self.scale(factor, factor)
 
+    def _edit(self):
+        pv = self.parent()
+        em = getattr(pv, "_edit_mode", None)
+        if em is not None and getattr(pv, "_editing", False) and em.is_active():
+            return em
+        return None
+
+    def keyPressEvent(self, event):
+        em = self._edit()
+        if em is not None and em.handle_key(event):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def mousePressEvent(self, event):
+        self.setFocus(Qt.MouseFocusReason)
         if event.button() == Qt.MiddleButton:
             self._panning   = True
             self._pan_start = event.pos()
             self.setCursor(Qt.ClosedHandCursor)
-        elif event.button() == Qt.LeftButton:
-            self._handle_click(event)
+        else:
+            em = self._edit()
+            if em is not None:
+                pt = self.mapToScene(event.pos())
+                if em.handle_press(event, pt.x(), pt.y()):
+                    event.accept()
+                    self.parent()._sync_kind_combo()
+                    return
+            if event.button() == Qt.LeftButton:
+                self._handle_click(event)
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MiddleButton:
             self._panning = False
             self.setCursor(Qt.ArrowCursor)
+        elif event.button() == Qt.LeftButton:
+            em = self._edit()
+            if em is not None:
+                pt = self.mapToScene(event.pos())
+                em.handle_release(event, pt.x(), pt.y())
         super().mouseReleaseEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -712,6 +882,9 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
 
         pt = self.mapToScene(event.pos())
         self.coord_changed.emit(pt.x(), pt.y())
+        em = self._edit()
+        if em is not None and not self._panning:
+            em.handle_move(event, pt.x(), pt.y())
         super().mouseMoveEvent(event)
 
     def _handle_click(self, event):

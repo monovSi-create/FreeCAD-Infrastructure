@@ -33,6 +33,10 @@ from InfraAlignment.AlignmentElements import (
     deserialize_elements,
 )
 from InfraAlignment.AlignmentStyle import ensure_style_properties
+from InfraAlignment.DerivedAlignment import (
+    ensure_derived_properties, build_derived_elements, is_derived,
+    source_start,
+)
 
 
 class InfraAlignmentFeature:
@@ -150,6 +154,9 @@ class InfraAlignmentFeature:
         # -- Display style (saved with the document) --------------------------
         ensure_style_properties(obj)
 
+        # -- Derived (offset) alignment: link to the parent + zones -----------
+        ensure_derived_properties(obj)
+
     # -------------------------------------------------------------------------
     #  FreeCAD recompute
     # -------------------------------------------------------------------------
@@ -175,6 +182,18 @@ class InfraAlignmentFeature:
             App.Console.PrintWarning(
                 "[InfraAlignment] Style properties not added: %s\n" % str(e)
             )
+
+        # Documents saved before derived alignments existed
+        try:
+            ensure_derived_properties(obj)
+        except Exception as e:
+            App.Console.PrintWarning(
+                "[InfraAlignment] Derived properties not added: %s\n" % str(e)
+            )
+
+        if is_derived(obj):
+            self._execute_derived(obj)
+            return
 
         points = obj.Points
         if not points or len(points) < 2:
@@ -238,6 +257,48 @@ class InfraAlignmentFeature:
             obj.TotalLength  = 0.0
             obj.Elements    = "[]"
 
+    def _execute_derived(self, obj):
+        """Rebuild an offset alignment from its source (see DerivedAlignment)."""
+        try:
+            elements = build_derived_elements(obj)
+            if not elements:
+                obj.Shape = Part.Shape()
+                obj.TotalLength = 0.0
+                obj.Elements = "[]"
+                return
+            src_start = source_start(obj.SourceAlignment)
+            if abs(float(obj.StartStation) - src_start) > 1e-9:
+                obj.StartStation = src_start
+            obj.Elements = serialize_elements(elements)
+
+            wire_pts = _collect_wire_points(elements)
+            edges = []
+            for i in range(len(wire_pts) - 1):
+                p1, p2 = wire_pts[i], wire_pts[i + 1]
+                if (Vector(p2) - Vector(p1)).Length > 1e-6:
+                    edges.append(Part.makeLine(Vector(p1.x, p1.y, 0.0),
+                                               Vector(p2.x, p2.y, 0.0)))
+            obj.Shape = Part.Wire(edges) if edges else Part.Shape()
+            obj.TotalLength = elements[-1].station_end
+
+            # Points of a derived alignment are display-only (vertices of the
+            # element chain): the plan draws and measures from them.
+            shown = [Vector(wire_pts[0].x, wire_pts[0].y, 0.0)]
+            for e in elements:
+                q = e.point_at(e.length)
+                shown.append(Vector(q.x, q.y, 0.0))
+            old = list(obj.Points)
+            if (len(old) != len(shown) or
+                    any((a - b).Length > 1e-9 for a, b in zip(old, shown))):
+                obj.Points = shown
+        except Exception as e:
+            App.Console.PrintError(
+                "[InfraAlignment] Derived geometry error: %s\n" % str(e)
+            )
+            obj.Shape = Part.Shape()
+            obj.TotalLength = 0.0
+            obj.Elements = "[]"
+
     # -------------------------------------------------------------------------
     #  Serialization
     # -------------------------------------------------------------------------
@@ -293,8 +354,13 @@ def _collect_wire_points(elements):
             for k in range(1, steps + 1):
                 s_local = elem.length * k / steps
                 pts.append(elem.point_at(s_local))
+        elif elem.element_type == "Clothoid":
+            samples = elem.sample()
+            if not pts:
+                pts.append(samples[0])
+            pts.extend(samples[1:])
         else:
-            # For unknown/stub elements: just use start point
+            # For unknown elements: just use start point
             if not pts:
                 pts.append(elem.point_at(0.0))
     return pts

@@ -414,7 +414,9 @@ class _DocumentObserver:
 
         if proxy_type == "InfraAlignmentFeature":
             from InfraAlignment.AlignmentStyle import STYLE_PROP_NAMES
-            if (prop in ("Points", "StartStation", "AlignmentType")
+            if (prop in ("Points", "StartStation", "AlignmentType",
+                         "SourceAlignment", "BaseOffset", "OffsetZones",
+                         "DetachedParts")
                     or prop in STYLE_PROP_NAMES):
                 self._bus.notify_alignment_changed(obj, source=self)
 

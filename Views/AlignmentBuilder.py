@@ -14,7 +14,7 @@
 #           through 3 points: start (last point), a point on the arc, end.
 #
 # Keys (Plan view has focus):
-#   Shift+1 / Shift+2   Line / Arc  (the last point carries over)
+#   Ctrl+1 / Ctrl+2     Line / Arc  (the last point carries over)
 #   R                   lock / unlock arc radius (arc tool)
 #   Esc                 cancel a half-made arc; else reset the tangent binding
 #   Esc, Esc            finish construction (RMB finishes immediately)
@@ -96,7 +96,8 @@ class AlignmentBuilder:
     def _last_element_is_arc(self):
         try:
             elements = json.loads(self._obj.Elements)
-            return bool(elements) and elements[-1].get("type") == "Arc"
+            # a clothoid is a curved end too: the tangent line must follow it
+            return bool(elements) and elements[-1].get("type") in ("Arc", "Clothoid")
         except Exception:
             return False
 
@@ -162,7 +163,8 @@ class AlignmentBuilder:
         tool = self._tool()
 
         if tool == TOOL_CLOTHOID:
-            self._say("Clothoid is not implemented yet.")
+            self._say("Clothoids are inserted into a finished alignment: "
+                      "Esc Esc to finish, then click a line and the adjacent arc.")
             return True
 
         # First click of any figure on an empty alignment = start point
@@ -272,13 +274,13 @@ class AlignmentBuilder:
             return False
         key = event.key()
         text = event.text()
-        shift = bool(event.modifiers() & Qt.ShiftModifier)
+        shift = bool(event.modifiers() & Qt.ControlModifier)   # Ctrl+digit
         try:
             nvk = event.nativeVirtualKey()
         except Exception:
             nvk = 0
 
-        # Shift+1 / Shift+2 / Shift+3: layout independent (digit row VK codes)
+        # Ctrl+1 / Ctrl+2 / Ctrl+3: layout independent (digit row VK codes)
         if shift:
             if key in (Qt.Key_1, Qt.Key_Exclam) or nvk == 0x31:
                 self._pv._panel.set_tool(TOOL_LINE)
@@ -287,7 +289,9 @@ class AlignmentBuilder:
                 self._pv._panel.set_tool(TOOL_ARC)
                 return True
             if key in (Qt.Key_3, Qt.Key_NumberSign) or nvk == 0x33:
-                self._say("Clothoid is not implemented yet.")
+                self._pv._panel.set_tool(TOOL_CLOTHOID)
+                self._say("Clothoid tool: finish construction (Esc Esc), then "
+                          "click a line and the adjacent arc.")
                 return True
 
         if key == Qt.Key_Escape:
@@ -396,5 +400,5 @@ class AlignmentBuilder:
         else:
             what = "Line"
             hint = "click = add point"
-        self._say("%s: %s | Shift+1 Line, Shift+2 Arc | Esc = reset tangent, "
+        self._say("%s: %s | Ctrl+1 Line, Ctrl+2 Arc | Esc = reset tangent, "
                   "Esc Esc / RMB = finish" % (what, hint))

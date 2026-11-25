@@ -244,6 +244,7 @@ class AlignmentGeometryEditor(QDialog):
         pts = []
         curve_params = {}
         errors = []
+        old_params = self._read_curve_params()
 
         n = self._table.rowCount()
         for i in range(n):
@@ -262,7 +263,14 @@ class AlignmentGeometryEditor(QDialog):
                     try:
                         r = float(r_item.text().strip())
                         if r > 0.1:
-                            curve_params[str(i)] = {"type": "Arc", "radius": r}
+                            entry = {"type": "Arc", "radius": r}
+                            # The table has no transition columns: keep the
+                            # clothoid lengths already stored for this PI.
+                            old = old_params.get(str(i), {})
+                            for key in ("spiral_in", "spiral_out"):
+                                if old.get(key):
+                                    entry[key] = old[key]
+                            curve_params[str(i)] = entry
                         else:
                             errors.append("Row %d: arc radius must be > 0.1 m" % i)
                     except ValueError:

@@ -94,6 +94,8 @@ class SectionView(QtWidgets.QWidget):
         self._scene = SectionScene(self)
         self._view  = SectionGraphicsView(self._scene, self)
         self._view.coord_changed.connect(self._on_cursor_moved)
+        from Views.CoordSystems import install_tab_cycle
+        install_tab_cycle(self, self._view)   # Tab = next coordinate system
         layout.addWidget(self._view)
 
         self._status = QtWidgets.QLabel("  n: --  z: --")
@@ -109,6 +111,13 @@ class SectionView(QtWidgets.QWidget):
         tb = QtWidgets.QToolBar()
         tb.setMovable(False)
         tb.setStyleSheet("QToolBar { border-bottom: 1px solid #ddd; }")
+
+        # Current coordinate system (shared by all views; Tab = next)
+        from Views.CoordSystems import CoordSystemSelector
+        tb.addWidget(QtWidgets.QLabel(" CS: "))
+        self._cs_selector = CoordSystemSelector(self)
+        tb.addWidget(self._cs_selector)
+        tb.addSeparator()
 
         # Prev section
         act_prev = QtWidgets.QAction("< Prev", self)
@@ -316,7 +325,18 @@ class SectionView(QtWidgets.QWidget):
     def _on_cursor_moved(self, scene_x, scene_y):
         n = scene_x
         z = -scene_y / self._spin_vexag.value()
-        self._status.setText("  n: %.3f m   z: %.3f m" % (n, z))
+        text = "  n: %.3f m   z: %.3f m" % (n, z)
+        sec = self._active_section
+        if sec is not None and self._alignment is not None:
+            try:
+                from CoordinateManager.CoordinateManager import CoordinateManager
+                from Views.CoordSystems import describe_point
+                cm = CoordinateManager(self._alignment)
+                text += "   |   " + describe_point(
+                    cm.station_to_world(float(sec.Station), n, z))
+            except Exception:
+                pass
+        self._status.setText(text)
 
 
 # -------------------------------------------------------------------------

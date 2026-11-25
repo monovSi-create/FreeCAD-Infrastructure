@@ -87,6 +87,10 @@ class PlanView(QtWidgets.QWidget):
         self._edit_mode = None    # AlignmentEditMode, created lazily
         self._builder = None      # AlignmentBuilder, created on first use
         self._add_preview_items = []  # temp scene items for add_points preview
+        self._mode = "drawing"    # "drawing" | "edit"  (see set_mode)
+        self._last_cursor = None  # last world point under the cursor
+        self._pick = None         # station pick in progress (see pick_station)
+        self._prepend = None      # "extend at start" bookkeeping
 
         self._build_ui()
         self._subscribe_bus()
@@ -100,11 +104,63 @@ class PlanView(QtWidgets.QWidget):
         from Views.AlignmentBuilder import AlignmentBuilder
         if self._builder is None:
             self._builder = AlignmentBuilder(self)
+        if self._alignment is None:
+            self._alignment = obj
+        self.set_mode("edit")
         self._input_mode = "add_points"
         self._input_target = obj
         self._view.setCursor(Qt.CrossCursor)
-        self._view.setFocus(Qt.OtherFocusReason)   # Shift+1/2, R, Esc need focus
+        self._view.setFocus(Qt.OtherFocusReason)   # Ctrl+1/2, R, Esc need focus
         self._builder.start(obj)
+
+    # -------------------------------------------------------------------------
+    #  Extending an alignment / start and direction
+    # -------------------------------------------------------------------------
+
+    def _on_panel_action(self, action):
+        obj = self._alignment
+        if obj is None:
+            return
+        from InfraAlignment.DerivedAlignment import is_derived
+        if is_derived(obj):
+            self._status.setText("'%s' follows its parent - detach it first" % obj.Label)
+            return
+        if action == "extend_end":
+            self.start_add_points(obj)
+        elif action == "extend_start":
+            self.start_extend_at_start(obj)
+        elif action == "start_dialog":
+            from Views.AlignmentTools import StartDialog
+            self._tool_dialog = StartDialog(obj, plan_view=self, parent=self)
+            self._tool_dialog.show()
+
+    def start_extend_at_start(self, obj):
+        """Build BEFORE the first point. The alignment is reversed for the
+        time of the construction (the builder always appends at the end) and
+        turned back when it finishes; see _stop_add_points."""
+        if len(obj.Points) < 2:
+            self.start_add_points(obj)
+            return
+        from InfraAlignment import AlignmentTransform as T
+        self._prepend = {"obj": obj, "length": float(obj.TotalLength),
+                         "start": float(obj.StartStation)}
+        T.reverse_data(obj)
+        self.start_add_points(obj)
+        self._status.setText("Extending at the START: click new points "
+                             "(Esc Esc / RMB = finish)")
+
+    def _finish_prepend(self):
+        info, self._prepend = self._prepend, None
+        if info is None:
+            return
+        from InfraAlignment import AlignmentTransform as T
+        obj = info["obj"]
+        T.reverse_data(obj)
+        added = T.extend_start_finish(obj, info["length"], info["start"])
+        from Views.ViewSyncBus import get_bus
+        get_bus().notify_alignment_changed(obj)
+        self._status.setText("Extended at start by %.3f m; new start station "
+                             "%.3f" % (added, float(obj.StartStation)))
 
     def _stop_add_points(self):
         if self._builder is not None:
@@ -114,6 +170,106 @@ class PlanView(QtWidgets.QWidget):
         self._input_target = None
         self._view.setCursor(Qt.ArrowCursor)
         self._status.setText("")
+        self._finish_prepend()
+
+    # -------------------------------------------------------------------------
+    #  Picking a station on an alignment (used by the offset / detach dialogs)
+    # -------------------------------------------------------------------------
+
+    def pick_station(self, alignment, callback, prompt="Pick a station"):
+        """Next click on the plan is projected onto `alignment`; callback gets
+        the ABSOLUTE station (includes StartStation). RMB / Esc cancels
+        (callback(None))."""
+        self._cancel_pick()
+        self._pick = {"alignment": alignment, "callback": callback}
+        self._view.setCursor(Qt.CrossCursor)
+        self._view.setFocus(Qt.OtherFocusReason)
+        self._status.setText("  %s: click on the alignment  |  Esc = cancel" % prompt)
+
+    def _cancel_pick(self, notify=True):
+        pick, self._pick = self._pick, None
+        self._clear_add_preview()
+        if pick is not None:
+            self._view.setCursor(Qt.ArrowCursor)
+            if notify:
+                pick["callback"](None)
+
+    def pick_point(self, callback, prompt="Pick a point"):
+        """Next click gives callback((x, y)) in world coordinates; RMB / Esc
+        gives callback(None)."""
+        self.pick_station(None, callback, prompt)
+        self._status.setText("  %s: click on the plan  |  Esc = cancel" % prompt)
+
+    def _pick_station_at(self, wx, wy):
+        from CoordinateManager.CoordinateManager import CoordinateManager
+        cm = CoordinateManager(self._pick["alignment"])
+        s, n, z = cm.world_to_station(App.Vector(wx, wy, 0))
+        s = max(0.0, min(s, cm.total_length()))
+        return cm, s
+
+    def _pick_move(self, wx, wy):
+        """Preview: a cross mark at the station under the cursor."""
+        self._clear_add_preview()
+        if self._pick["alignment"] is None:
+            return
+        try:
+            cm, s = self._pick_station_at(wx, wy)
+            pt = cm.point_on_axis(s)
+            nrm = cm.normal_at_station(s)
+        except Exception:
+            return
+        pen = QPen(QColor(220, 0, 0), 2.0)
+        pen.setCosmetic(True)
+        half = 6.0 / max(abs(self._view.transform().m11()), 1e-9)
+        item = self._scene.addLine(pt.x - nrm.x * half, -(pt.y - nrm.y * half),
+                                   pt.x + nrm.x * half, -(pt.y + nrm.y * half), pen)
+        item.setZValue(70)
+        self._add_preview_items.append(item)
+        self._status.setText("  %s   (s = %.3f)" % (
+            cm.station_label(s), s + cm.start_station()))
+
+    def _pick_click(self, wx, wy):
+        pick = self._pick
+        if pick["alignment"] is None:
+            self._pick = None
+            self._view.setCursor(Qt.ArrowCursor)
+            pick["callback"]((wx, wy))
+            return
+        try:
+            cm, s = self._pick_station_at(wx, wy)
+            value = s + cm.start_station()
+        except Exception:
+            return
+        self._pick = None
+        self._clear_add_preview()
+        self._view.setCursor(Qt.ArrowCursor)
+        pick["callback"](value)
+
+    # -------------------------------------------------------------------------
+    #  Right-click menu on an alignment (Drawing mode)
+    # -------------------------------------------------------------------------
+
+    def show_alignment_menu(self, alignment, global_pos):
+        from InfraAlignment.DerivedAlignment import is_derived
+        menu = QtWidgets.QMenu(self)
+        menu.addAction("Edit alignment").triggered.connect(
+            lambda: self.edit_alignment(alignment))
+        menu.addAction("Create offset alignment...").triggered.connect(
+            lambda: self.open_offset_dialog(alignment))
+        if is_derived(alignment):
+            menu.addAction("Detach from parent...").triggered.connect(
+                lambda: self.open_detach_dialog(alignment))
+        menu.exec_(global_pos)
+
+    def open_offset_dialog(self, alignment):
+        from Views.AlignmentTools import OffsetDialog
+        self._tool_dialog = OffsetDialog(alignment, plan_view=self, parent=self)
+        self._tool_dialog.show()
+
+    def open_detach_dialog(self, alignment):
+        from Views.AlignmentTools import DetachDialog
+        self._tool_dialog = DetachDialog(alignment, plan_view=self, parent=self)
+        self._tool_dialog.show()
 
     def _clear_add_preview(self):
         for item in self._add_preview_items:
@@ -133,6 +289,9 @@ class PlanView(QtWidgets.QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
+        # -- Mode bar (Drawing / Edit alignment) + coordinate system ----------
+        layout.addWidget(self._build_mode_bar())
+
         # -- Toolbar ----------------------------------------------------------
         toolbar = self._build_toolbar()
         layout.addWidget(toolbar)
@@ -141,6 +300,8 @@ class PlanView(QtWidgets.QWidget):
         self._scene = PlanScene(self)
         self._view  = PlanGraphicsView(self._scene, self)
         self._view.coord_changed.connect(self._on_cursor_moved)
+        from Views.CoordSystems import install_tab_cycle
+        install_tab_cycle(self, self._view)   # Tab = next coordinate system
 
         # Left tool panel (always visible) + graphics view side by side.
         # NOTE: PlanGraphicsView finds its PlanView through self.parent(),
@@ -149,6 +310,7 @@ class PlanView(QtWidgets.QWidget):
         from Views.PlanToolPanel import PlanToolPanel
         self._panel = PlanToolPanel(self)
         self._panel.tool_changed.connect(self._on_tool_changed)
+        self._panel.action_requested.connect(self._on_panel_action)
         row = QtWidgets.QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
@@ -208,12 +370,122 @@ class PlanView(QtWidgets.QWidget):
 
         tb.addSeparator()
 
-        # Coord system label
-        self._lbl_cs = QtWidgets.QLabel("  World CS  ")
-        self._lbl_cs.setStyleSheet("color: #666; font-size: 11px;")
-        tb.addWidget(self._lbl_cs)
-
         return tb
+
+    def _build_mode_bar(self):
+        """Top strip: mode tabs, the current-mode caption, CS selector."""
+        from Views.CoordSystems import CoordSystemSelector
+        bar = QtWidgets.QWidget()
+        bar.setObjectName("planModeBar")
+        bar.setStyleSheet("QWidget#planModeBar { background: #ececec; "
+                          "border-bottom: 1px solid #ccc; }")
+        row = QtWidgets.QHBoxLayout(bar)
+        row.setContentsMargins(4, 2, 6, 0)
+        row.setSpacing(8)
+
+        self._tabs = QtWidgets.QTabBar()
+        self._tabs.setDrawBase(False)
+        self._tabs.addTab("Drawing")
+        self._tabs.addTab("Edit alignment")
+        self._tabs.setToolTip(
+            "Drawing: the alignment is one more coordinate system.\n"
+            "Edit alignment: construct and edit the active alignment.")
+        self._tabs.currentChanged.connect(self._on_tab_changed)
+        row.addWidget(self._tabs)
+
+        self._lbl_mode = QtWidgets.QLabel("")
+        self._lbl_mode.setStyleSheet("color: #333; font-size: 11px; "
+                                     "font-weight: bold;")
+        row.addWidget(self._lbl_mode, 1)
+
+        row.addWidget(QtWidgets.QLabel("CS:"))
+        self._cs_selector = CoordSystemSelector(self)
+        row.addWidget(self._cs_selector)
+        self._update_mode_ui()
+        return bar
+
+    def _on_tab_changed(self, index):
+        self.set_mode("edit" if index == 1 else "drawing")
+
+    # -------------------------------------------------------------------------
+    #  Mode: drawing / edit alignment
+    # -------------------------------------------------------------------------
+
+    def mode(self):
+        """'drawing' (alignment = extra coordinate system) or 'edit'."""
+        return self._mode
+
+    def set_mode(self, mode):
+        """Switch between Drawing and Edit-alignment mode.
+
+        Edit needs an active alignment. Leaving edit mode ends construction,
+        hides the PI / radius / clothoid handles and the tool panel."""
+        if mode == "edit" and self._alignment is None:
+            mode = "drawing"
+        if mode == "drawing" and self._input_mode == "add_points":
+            self._stop_add_points()
+        self._mode = mode
+        em = self._ensure_edit_mode()
+        em.before_rebuild()
+        self._scene.set_vertices_visible(mode == "edit")
+        self._scene.full_rebuild(self._alignment)
+        em.enabled = (mode == "edit")
+        if em.enabled and self._alignment is not None and len(self._alignment.Points) >= 1:
+            em.set_alignment(self._alignment)
+        else:
+            em.deactivate()
+        self._update_mode_ui()
+
+    def activate_alignment(self, alignment):
+        """Make `alignment` the active one (click on it in the plan). Unlike
+        a bus 'active_alignment' it does not refit the view."""
+        if alignment is None or self._alignment is alignment:
+            return
+        self._alignment = alignment
+        em = self._ensure_edit_mode()
+        em.before_rebuild()
+        self._panel.set_alignment(alignment)
+        self._scene.full_rebuild(alignment)
+        if self._mode == "edit" and len(alignment.Points) >= 1:
+            em.set_alignment(alignment)
+        else:
+            em.deactivate()
+        self._update_mode_ui()
+        from Views.ViewSyncBus import get_bus
+        get_bus().set_active_alignment(alignment, source=self)
+        try:
+            Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(alignment)
+        except Exception:
+            pass
+
+    def edit_alignment(self, alignment):
+        """Make `alignment` the active one and enter edit mode (context menu)."""
+        self._load_alignment(alignment)
+        self.set_mode("edit")
+
+    def _update_mode_ui(self):
+        edit = (self._mode == "edit")
+        self._tabs.blockSignals(True)
+        self._tabs.setCurrentIndex(1 if edit else 0)
+        self._tabs.setTabEnabled(1, self._alignment is not None)
+        self._tabs.blockSignals(False)
+        name = self._alignment.Label if self._alignment is not None else "-"
+        if edit:
+            self._lbl_mode.setText("Mode: EDIT  -  alignment '%s'" % name)
+        else:
+            self._lbl_mode.setText("Mode: DRAWING  -  alignment '%s' is a "
+                                   "coordinate system" % name)
+        panel = getattr(self, "_panel", None)   # not built yet on first call
+        if panel is not None:
+            panel.setVisible(edit)
+
+    def _ensure_edit_mode(self):
+        if self._edit_mode is None:
+            from Views.AlignmentEditMode import AlignmentEditMode
+            self._edit_mode = AlignmentEditMode(self._scene, self._view, self)
+            self._edit_mode.enabled = (self._mode == "edit")
+        return self._edit_mode
 
     # -------------------------------------------------------------------------
     #  Bus subscription
@@ -228,6 +500,7 @@ class PlanView(QtWidgets.QWidget):
         bus.subscribe("selection_changed", self._on_selection_changed, self)
         bus.subscribe("object_added",      self._on_object_added,      self)
         bus.subscribe("view_reset",        self._on_view_reset,        self)
+        bus.subscribe("cs_changed",        self._on_cs_changed,        self)
 
     def closeEvent(self, event):
         if self._edit_mode is not None:
@@ -265,6 +538,10 @@ class PlanView(QtWidgets.QWidget):
                 self._edit_mode.set_alignment(active)
             else:
                 self._edit_mode.deactivate()
+
+    def _on_cs_changed(self, event):
+        if self._last_cursor is not None:
+            self._on_cursor_moved(*self._last_cursor)
 
     def _on_section_changed(self, event):
         section = event.data.get("section")
@@ -305,6 +582,11 @@ class PlanView(QtWidgets.QWidget):
         if self._input_mode == "add_points" and self._builder is not None:
             self._builder.on_tool_changed(tool)
             self._view.setFocus(Qt.OtherFocusReason)
+        elif self._edit_mode is not None:
+            # Editing a finished alignment: the clothoid tool turns clicks on
+            # figures into picks (line, then adjacent arc).
+            self._edit_mode.on_tool_changed(tool)
+            self._view.setFocus(Qt.OtherFocusReason)
 
     def _load_alignment(self, alignment):
         self._alignment = alignment
@@ -312,9 +594,10 @@ class PlanView(QtWidgets.QWidget):
         self._scene.full_rebuild(alignment)
 
         # Create edit mode once; set_alignment rebuilds handles after full_rebuild
-        if self._edit_mode is None:
-            from Views.AlignmentEditMode import AlignmentEditMode
-            self._edit_mode = AlignmentEditMode(self._scene, self._view, self)
+        self._ensure_edit_mode()
+        if alignment is None and self._mode == "edit":
+            self._mode = "drawing"
+        self._update_mode_ui()
 
         if alignment is not None and len(alignment.Points) >= 1:
             self._edit_mode.set_alignment(alignment)
@@ -353,21 +636,14 @@ class PlanView(QtWidgets.QWidget):
 
     def _on_cursor_moved(self, world_x, world_y):
         """Update status bar with world and station coordinates."""
-        text = "  X: %.2f  Y: %.2f" % (world_x, world_y)
-
-        if self._alignment and len(self._alignment.Points) >= 2:
-            try:
-                from CoordinateManager.CoordinateManager import CoordinateManager
-                cm  = CoordinateManager(self._alignment)
-                s, n, z = cm.world_to_station(
-                    App.Vector(world_x, world_y, 0)
-                )
-                label = cm.station_label(s)
-                text += "  |  %s  n: %.2f m" % (label, n)
-            except Exception:
-                pass
-
-        self._status.setText(text)
+        from Views.CoordSystems import describe_point, current_key, KEY_WORLD
+        self._last_cursor = (world_x, world_y)
+        pt = App.Vector(world_x, world_y, 0)
+        text = "  " + describe_point(pt)
+        if current_key() != KEY_WORLD:
+            text += "   |   X: %.2f  Y: %.2f" % (world_x, world_y)
+        if self._input_mode is None:
+            self._status.setText(text)
 
 
 # -------------------------------------------------------------------------
@@ -397,6 +673,7 @@ class PlanScene(QtWidgets.QGraphicsScene):
 
         self._show_grid      = True
         self._show_stations  = True
+        self._show_vertices  = False   # PI dots: Edit mode only
         self._alignment      = None
 
     # -------------------------------------------------------------------------
@@ -462,11 +739,24 @@ class PlanScene(QtWidgets.QGraphicsScene):
         # Draw centerline from Elements JSON so arcs are rendered as curves.
         # Falls back to straight PI lines if Elements is absent / unparsable.
         wire_pts = self._axis_wire_points(alignment)
+        if self._is_active(alignment) and len(wire_pts) >= 2:
+            path = QPainterPath()
+            path.moveTo(wire_pts[0][0], -wire_pts[0][1])
+            for x, y in wire_pts[1:]:
+                path.lineTo(x, -y)
+            halo = QPen(QColor(0, 170, 255, 85), style["LineWidth"] + 8)
+            halo.setCosmetic(True)
+            halo.setCapStyle(Qt.RoundCap)
+            halo.setJoinStyle(Qt.RoundJoin)
+            item = self.addPath(path, halo)
+            item.setZValue(5)
+            self._layer_alignment.addToGroup(item)
         for i in range(len(wire_pts) - 1):
             x1, y1 = wire_pts[i]
             x2, y2 = wire_pts[i + 1]
             line = self.addLine(x1, -y1, x2, -y2, pen_axis)
             line.setZValue(10)
+            line.setData(1, alignment.Name)   # for the right-click menu
             self._layer_alignment.addToGroup(line)
 
         # Draw PI vertex points
@@ -475,7 +765,7 @@ class PlanScene(QtWidgets.QGraphicsScene):
         brush_pt = QBrush(color)
         r = 2.0
 
-        for pt in points:
+        for pt in (points if self._show_vertices else []):
             circle = self.addEllipse(
                 pt.x - r, -pt.y - r, r * 2, r * 2,
                 pen_pt, brush_pt
@@ -486,6 +776,16 @@ class PlanScene(QtWidgets.QGraphicsScene):
         # Station ticks and labels (main Alignment only)
         if is_main and self._show_stations:
             self._draw_station_marks(alignment, color, style)
+
+    def _is_active(self, alignment):
+        try:
+            return (self._alignment is not None
+                    and self._alignment.Name == alignment.Name)
+        except Exception:
+            return False
+
+    def set_vertices_visible(self, visible):
+        self._show_vertices = bool(visible)
 
     def _axis_wire_points(self, alignment):
         """
@@ -515,6 +815,12 @@ class PlanScene(QtWidgets.QGraphicsScene):
                             for k in range(1, steps + 1):
                                 s_local = elem.length * k / steps
                                 p = elem.point_at(s_local)
+                                pts.append((p.x, p.y))
+                        elif elem.element_type == "Clothoid":
+                            samples = elem.sample()
+                            if not pts:
+                                pts.append((samples[0].x, samples[0].y))
+                            for p in samples[1:]:
                                 pts.append((p.x, p.y))
                         else:
                             if not pts:
@@ -760,10 +1066,14 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
         self._panning   = False
         self._pan_start = QtCore.QPoint()
 
-        # Initial transform: flip Y axis (world Y up = scene Y down)
-        t = QTransform()
-        t.scale(1.0, -1.0)
-        self.setTransform(t)
+        # Scene Y = -world Y is already done by the drawing code, so the view
+        # keeps an identity transform (an extra flip here mirrored the plan:
+        # north pointed down and left / right of the axis were swapped).
+        self._tip_timer = QtCore.QTimer(self)
+        self._tip_timer.setSingleShot(True)
+        self._tip_timer.setInterval(1000)
+        self._tip_timer.timeout.connect(self._show_alignment_tip)
+        self._tip_pos = None
 
     def wheelEvent(self, event):
         """Zoom in/out with mouse wheel."""
@@ -784,6 +1094,16 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
         plan_view = self.parent()
         edit_mode = getattr(plan_view, "_edit_mode", None)
 
+        # Station pick (offset / detach dialogs) owns the mouse
+        if getattr(plan_view, "_pick", None) is not None:
+            if event.button() == Qt.LeftButton:
+                scene_pt = self.mapToScene(event.pos())
+                plan_view._pick_click(scene_pt.x(), -scene_pt.y())
+            elif event.button() == Qt.RightButton:
+                plan_view._cancel_pick()
+            event.accept()
+            return
+
         # Route to edit mode first (it handles both LMB and RMB),
         # but skip during add_points mode so new points can be placed freely.
         in_add_points = getattr(plan_view, "_input_mode", None) == "add_points"
@@ -802,7 +1122,35 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
                 plan_view._stop_add_points()
                 event.accept()
                 return
+            name = self._alignment_name_at(event.pos())
+            doc = App.ActiveDocument
+            obj = doc.getObject(name) if (name and doc) else None
+            if obj is not None:
+                plan_view.show_alignment_menu(obj, event.globalPos())
+                event.accept()
+                return
         super().mousePressEvent(event)
+
+    def _show_alignment_tip(self):
+        if self._tip_pos is None:
+            return
+        name = self._alignment_name_at(self._tip_pos)
+        doc = App.ActiveDocument
+        obj = doc.getObject(name) if (name and doc) else None
+        if obj is None:
+            return
+        QtWidgets.QToolTip.showText(
+            self.mapToGlobal(self._tip_pos),
+            "%s  (%s)" % (obj.Label, obj.AlignmentType), self)
+
+    def _alignment_name_at(self, pos):
+        """Name of the alignment drawn under the widget position, or None."""
+        rect = self.mapToScene(QtCore.QRect(pos.x() - 5, pos.y() - 5, 10, 10))
+        for item in self.scene().items(rect.boundingRect()):
+            name = item.data(1)
+            if name:
+                return name
+        return None
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MiddleButton:
@@ -831,14 +1179,24 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
                 self.verticalScrollBar().value() - delta.y()
             )
 
+        # Hover tip: the alignment name after 1 s without moving
+        self._tip_pos = event.pos()
+        QtWidgets.QToolTip.hideText()
+        self._tip_timer.start()
+
         # Emit world coordinates (invert Y back to world)
         scene_pt = self.mapToScene(event.pos())
         wx = scene_pt.x()
         wy = -scene_pt.y()
         self.coord_changed.emit(wx, wy)
 
-        # Route to edit mode (skip during add_points: no hover highlighting there)
         plan_view = self.parent()
+        if getattr(plan_view, "_pick", None) is not None:
+            plan_view._pick_move(wx, wy)
+            super().mouseMoveEvent(event)
+            return
+
+        # Route to edit mode (skip during add_points: no hover highlighting there)
         edit_mode = getattr(plan_view, "_edit_mode", None)
         in_add_points = getattr(plan_view, "_input_mode", None) == "add_points"
         if not in_add_points and edit_mode and edit_mode.is_active():
@@ -885,6 +1243,12 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
                         else:
                             get_bus().notify_selection([obj], source=self)
                 break
+        else:
+            name = self._alignment_name_at(event.pos())
+            doc = App.ActiveDocument
+            obj = doc.getObject(name) if (name and doc) else None
+            if obj is not None:
+                self.parent().activate_alignment(obj)
 
     # -------------------------------------------------------------------------
     # PlanView.keyPressEvent - ESC отменяет режим
@@ -893,7 +1257,13 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
     def keyPressEvent(self, event):
         plan_view = self.parent()
 
-        # Construction mode owns the keyboard (Shift+1/2, R, Esc, Esc Esc);
+        if getattr(plan_view, "_pick", None) is not None:
+            if event.key() == Qt.Key_Escape:
+                plan_view._cancel_pick()
+            event.accept()
+            return
+
+        # Construction mode owns the keyboard (Ctrl+1/2, R, Esc, Esc Esc);
         # the edit-mode keys (I, X) must not fire while building.
         if getattr(plan_view, "_input_mode", None) == "add_points":
             builder = getattr(plan_view, "_builder", None)

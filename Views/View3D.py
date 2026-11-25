@@ -74,6 +74,9 @@ class View3D(QtWidgets.QWidget):
             )
             layout.addWidget(placeholder)
 
+        from Views.CoordSystems import install_tab_cycle
+        install_tab_cycle(self)   # Tab = next coordinate system
+
         # Status bar
         self._status = QtWidgets.QLabel("  3D View")
         self._status.setFixedHeight(22)
@@ -88,6 +91,13 @@ class View3D(QtWidgets.QWidget):
         tb = QtWidgets.QToolBar()
         tb.setMovable(False)
         tb.setStyleSheet("QToolBar { border-bottom: 1px solid #ddd; }")
+
+        # Current coordinate system (shared by all views; Tab = next)
+        from Views.CoordSystems import CoordSystemSelector
+        tb.addWidget(QtWidgets.QLabel(" CS: "))
+        self._cs_selector = CoordSystemSelector(self)
+        tb.addWidget(self._cs_selector)
+        tb.addSeparator()
 
         # Camera presets
         act_top = QtWidgets.QAction("Top", self)

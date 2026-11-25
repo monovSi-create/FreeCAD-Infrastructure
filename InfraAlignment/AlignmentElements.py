@@ -9,7 +9,7 @@
 #   AlignmentElement  (abstract base)
 #   |- LineElement    (straight line)       - IMPLEMENTED
 #   |- ArcElement     (circular arc)        - IMPLEMENTED
-#   |- ClothoidElement (transition curve)   - STUB (future)
+#   |- ClothoidElement (transition curve)   - IMPLEMENTED (numeric integration)
 #
 # Coordinate conventions:
 #   World CS: X east, Y north, Z up
@@ -23,6 +23,8 @@
 import math
 import json
 from FreeCAD import Vector
+
+from InfraAlignment.SpiralGeometry import fit_spirals, heading_at
 
 
 # -------------------------------------------------------------------------
@@ -48,6 +50,9 @@ class AlignmentElement:
     def __init__(self, station_start, length):
         self.station_start = float(station_start)
         self.length        = float(length)
+        # Index of the PI vertex this element was cut out of (arcs and
+        # clothoids made by build_elements_with_curves); None otherwise.
+        self.pi_index      = None
 
     @property
     def station_end(self):
@@ -97,6 +102,9 @@ class AlignmentElement:
             return ArcElement.from_dict(d)
         if t == "Clothoid":
             return ClothoidElement.from_dict(d)
+        if t == "Parabola":      # vertical curve of a profile (planar chain)
+            from InfraProfile.ProfileGeometry import ParabolaElement
+            return ParabolaElement.from_dict(d)
         raise ValueError("[AlignmentElements] Unknown element type: %s" % t)
 
 
@@ -329,7 +337,7 @@ class ArcElement(AlignmentElement):
         return (s_local, dist, sign)
 
     def to_dict(self):
-        return {
+        d = {
             "type":           "Arc",
             "station_start":  self.station_start,
             "length":         self.length,
@@ -340,11 +348,14 @@ class ArcElement(AlignmentElement):
             "start": [self.start_pt.x, self.start_pt.y, self.start_pt.z],
             "center": [self._cx, self._cy],
         }
+        if self.pi_index is not None:
+            d["pi_index"] = self.pi_index
+        return d
 
     @staticmethod
     def from_dict(d):
         sp = d["start"]
-        return ArcElement(
+        elem = ArcElement(
             station_start    = d["station_start"],
             start_pt         = Vector(sp[0], sp[1], sp[2]),
             bearing_start_deg= d["bearing_start"],
@@ -352,6 +363,8 @@ class ArcElement(AlignmentElement):
             length           = d["length"],
             direction        = d["direction"],
         )
+        elem.pi_index = d.get("pi_index")
+        return elem
 
     def _angle_at(self, s_local):
         """Standard math angle (atan2) from center to point at s_local."""
@@ -362,13 +375,13 @@ class ArcElement(AlignmentElement):
 
 
 # -------------------------------------------------------------------------
-#  Clothoid (Euler spiral / transition curve) - stub
+#  Clothoid (Euler spiral / transition curve)
 # -------------------------------------------------------------------------
 
 class ClothoidElement(AlignmentElement):
     """
-    Euler spiral (clothoid) transition curve.
-    Curvature varies linearly from radius_start to radius_end.
+    Euler spiral (clothoid) transition curve. The curvature varies linearly
+    with the length from 1/radius_start to 1/radius_end.
 
     Used to connect:
       - straight to arc:  radius_start = inf, radius_end = R
@@ -376,13 +389,15 @@ class ClothoidElement(AlignmentElement):
       - arc to arc:       radius_start = R1,  radius_end = R2
 
     Parameter A: clothoid constant, A^2 = R * L
-    (where R is the finite radius, L is the total clothoid length)
+    (R is the finite radius, L the total clothoid length).
 
-    NOT YET IMPLEMENTED - raises NotImplementedError on geometry queries.
-    Serialization/deserialization is implemented for forward compatibility.
+    The position has no closed form, so it is integrated numerically once
+    into a table of nodes; point_at() interpolates it with cubic Hermite
+    segments (error far below a millimetre for the spirals used here).
     """
 
     element_type = "Clothoid"
+    _NODES = 48          # table segments
 
     def __init__(self, station_start, start_pt, bearing_start_deg,
                  radius_start, radius_end, length, direction):
@@ -395,43 +410,143 @@ class ClothoidElement(AlignmentElement):
 
         # Parameter A: A^2 = R_finite * L
         r_finite = radius_start if math.isfinite(radius_start) else radius_end
+        self.radius = float(r_finite) if math.isfinite(r_finite) else 0.0
         self._param_A = math.sqrt(r_finite * length) if r_finite > 0 else 0.0
 
+        self._sigma = 1.0 if direction == "left" else -1.0
+        self._k0 = 1.0 / radius_start if math.isfinite(radius_start) and radius_start > 0 else 0.0
+        self._k1 = 1.0 / radius_end if math.isfinite(radius_end) and radius_end > 0 else 0.0
+        # math heading at the start (bearing: 0 = North, clockwise)
+        self._h0 = math.pi / 2.0 - math.radians(self.bearing_start)
+        self._table = None
+
+    # -- numeric core ---------------------------------------------------
+
+    def _heading(self, s):
+        return heading_at(self._h0, self._sigma, self._k0, self._k1, self.length, s)
+
+    def _nodes(self):
+        """[(x, y)] at s = length * i / _NODES, built once."""
+        if self._table is None:
+            n = self._NODES
+            pts = [(self.start_pt.x, self.start_pt.y)]
+            x, y = pts[0]
+            for i in range(n):
+                s0 = self.length * i / n
+                s1 = self.length * (i + 1) / n
+                # Simpson over [s0, s1] (4 sub-steps) on the heading function
+                h = (s1 - s0) / 4.0
+                sx = sy = 0.0
+                for j in range(5):
+                    ang = self._heading(s0 + j * h)
+                    w = 1 if j in (0, 4) else (4 if j % 2 else 2)
+                    sx += w * math.cos(ang)
+                    sy += w * math.sin(ang)
+                x += sx * h / 3.0
+                y += sy * h / 3.0
+                pts.append((x, y))
+            self._table = pts
+        return self._table
+
     def point_at(self, s_local):
-        raise NotImplementedError(
-            "[ClothoidElement] point_at not yet implemented. "
-            "Requires Fresnel integral approximation."
+        if self.length <= 1e-12:
+            return Vector(self.start_pt)
+        s = max(0.0, min(s_local, self.length))
+        nodes = self._nodes()
+        n = self._NODES
+        seg = self.length / n
+        i = min(int(s / seg), n - 1)
+        u = (s - i * seg) / seg
+        p0, p1 = nodes[i], nodes[i + 1]
+        a0 = self._heading(i * seg)
+        a1 = self._heading((i + 1) * seg)
+        m0 = (math.cos(a0) * seg, math.sin(a0) * seg)
+        m1 = (math.cos(a1) * seg, math.sin(a1) * seg)
+        u2, u3 = u * u, u * u * u
+        h00, h10 = 2 * u3 - 3 * u2 + 1, u3 - 2 * u2 + u
+        h01, h11 = -2 * u3 + 3 * u2, u3 - u2
+        return Vector(
+            h00 * p0[0] + h10 * m0[0] + h01 * p1[0] + h11 * m1[0],
+            h00 * p0[1] + h10 * m0[1] + h01 * p1[1] + h11 * m1[1],
+            self.start_pt.z,
         )
 
     def tangent_at(self, s_local):
-        raise NotImplementedError(
-            "[ClothoidElement] tangent_at not yet implemented."
-        )
+        s = max(0.0, min(s_local, self.length))
+        ang = self._heading(s)
+        return Vector(math.cos(ang), math.sin(ang), 0.0)
+
+    def sample(self, n=None):
+        """List of Vectors along the clothoid (both ends included)."""
+        if n is None:
+            n = max(8, int(self.length / 2.0))
+        return [self.point_at(self.length * k / n) for k in range(n + 1)]
 
     def project_point(self, point):
-        raise NotImplementedError(
-            "[ClothoidElement] project_point not yet implemented."
-        )
+        """Nearest point on the clothoid: coarse node search + golden section."""
+        if self.length <= 1e-12:
+            d = math.hypot(point.x - self.start_pt.x, point.y - self.start_pt.y)
+            return (0.0, d, 1.0)
+        nodes = self._nodes()
+        n = self._NODES
+        best_i, best_d = 0, float("inf")
+        for i, (x, y) in enumerate(nodes):
+            d = (point.x - x) ** 2 + (point.y - y) ** 2
+            if d < best_d:
+                best_i, best_d = i, d
+        seg = self.length / n
+        lo = max(0.0, (best_i - 1) * seg)
+        hi = min(self.length, (best_i + 1) * seg)
+
+        def dist2(s):
+            p = self.point_at(s)
+            return (point.x - p.x) ** 2 + (point.y - p.y) ** 2
+
+        g = (math.sqrt(5.0) - 1.0) / 2.0
+        c = hi - g * (hi - lo)
+        d_ = lo + g * (hi - lo)
+        fc, fd = dist2(c), dist2(d_)
+        for _ in range(40):
+            if fc < fd:
+                hi, d_, fd = d_, c, fc
+                c = hi - g * (hi - lo)
+                fc = dist2(c)
+            else:
+                lo, c, fc = c, d_, fd
+                d_ = lo + g * (hi - lo)
+                fd = dist2(d_)
+        s_local = max(0.0, min(0.5 * (lo + hi), self.length))
+
+        proj = self.point_at(s_local)
+        t = self.tangent_at(s_local)
+        dx, dy = point.x - proj.x, point.y - proj.y
+        sign = 1.0 if (dx * t.y - dy * t.x) >= 0 else -1.0   # right of travel
+        return (s_local, math.hypot(dx, dy), sign)
 
     def to_dict(self):
-        return {
+        d = {
             "type":           "Clothoid",
             "station_start":  self.station_start,
             "length":         self.length,
             "bearing_start":  self.bearing_start,
             "radius_start":   self.radius_start if math.isfinite(self.radius_start) else None,
             "radius_end":     self.radius_end   if math.isfinite(self.radius_end)   else None,
+            # finite radius (same key as an Arc, for consumers that sample by radius)
+            "radius":         self.radius,
             "param_A":        self._param_A,
             "direction":      self.direction,
             "start": [self.start_pt.x, self.start_pt.y, self.start_pt.z],
         }
+        if self.pi_index is not None:
+            d["pi_index"] = self.pi_index
+        return d
 
     @staticmethod
     def from_dict(d):
         sp = d["start"]
         r_start = d["radius_start"] if d["radius_start"] is not None else float("inf")
         r_end   = d["radius_end"]   if d["radius_end"]   is not None else float("inf")
-        return ClothoidElement(
+        elem = ClothoidElement(
             station_start     = d["station_start"],
             start_pt          = Vector(sp[0], sp[1], sp[2]),
             bearing_start_deg = d["bearing_start"],
@@ -440,6 +555,8 @@ class ClothoidElement(AlignmentElement):
             length            = d["length"],
             direction         = d["direction"],
         )
+        elem.pi_index = d.get("pi_index")
+        return elem
 
 
 # -------------------------------------------------------------------------
@@ -564,6 +681,46 @@ def build_elements_with_curves(points, curve_params):
                 i += 1
                 continue
 
+            # Transition curves (clothoids) requested at this PI
+            l_in = float(curve.get("spiral_in", 0.0) or 0.0)
+            l_out = float(curve.get("spiral_out", 0.0) or 0.0)
+            if l_in > 0.0 or l_out > 0.0:
+                # A transition may reach back / ahead over collinear vertices:
+                # the straight is the whole run of collinear points without a
+                # curve, not just the segment next to the PI.
+                es, cum, popped = effective_start, cumulative, []
+                while (elements and isinstance(elements[-1], LineElement)
+                       and (es - elements[-1].end_pt).Length < 1e-6
+                       and _collinear(elements[-1].start_pt, es, p_pi)):
+                    ln = elements.pop()
+                    popped.append(ln)
+                    es = ln.start_pt
+                    cum -= ln.length
+                j = i + 2                       # last vertex of the outgoing run
+                while (j + 1 < n and curves.get(j) is None
+                       and _collinear(points[j - 1], points[j], points[j + 1])):
+                    j += 1
+                room_in = (p_pi - es).Length
+                room_out = (Vector(points[j]) - p_pi).Length
+
+                new_elems, end_pt, new_cum = _spiral_curve_elements(
+                    es, p_pi, (t_in_x, t_in_y), (t_out_x, t_out_y),
+                    radius, l_in, l_out, room_in, room_out, cum, i + 1
+                )
+                if new_elems:
+                    elements.extend(new_elems)
+                    cumulative = new_cum
+                    effective_start = end_pt
+                    # vertices of the outgoing run the curve end has passed
+                    reach = (end_pt - p_pi).Length + 1e-9
+                    skipped = 0
+                    while (i + 2 + skipped <= j
+                           and (Vector(points[i + 2 + skipped]) - p_pi).Length <= reach):
+                        skipped += 1
+                    i += 1 + skipped
+                    continue
+                elements.extend(reversed(popped))   # curve impossible: undo
+
             # Tangent length: TL = R * tan(delta/2)
             TL = radius * math.tan(delta / 2.0)
 
@@ -601,6 +758,7 @@ def build_elements_with_curves(points, curve_params):
 
             # 2. Arc
             arc = ArcElement(cumulative, arc_start, bearing_start, radius, arc_length, direction)
+            arc.pi_index = i + 1
             elements.append(arc)
             cumulative += arc_length
 
@@ -618,6 +776,80 @@ def build_elements_with_curves(points, curve_params):
             i += 1
 
     return elements
+
+
+def _collinear(a, b, c, tol=1e-7):
+    """True if a -> b -> c runs straight on (same direction, no corner)."""
+    ux, uy = b.x - a.x, b.y - a.y
+    vx, vy = c.x - b.x, c.y - b.y
+    lu, lv = math.hypot(ux, uy), math.hypot(vx, vy)
+    if lu < 1e-9 or lv < 1e-9:
+        return False
+    return abs(ux * vy - uy * vx) / (lu * lv) < tol and (ux * vx + uy * vy) > 0.0
+
+
+def _bearing_from_heading(h):
+    """Math heading (radians, CCW from +X) -> azimuth degrees (0 = North, CW)."""
+    return math.degrees(math.pi / 2.0 - h) % 360.0
+
+
+def _spiral_curve_elements(effective_start, p_pi, t_in, t_out, radius,
+                           l_in, l_out, len_in, len_out, cumulative, pi_index):
+    """
+    Elements of "[line] clothoid arc clothoid" at one PI vertex.
+
+    Returns (elements, end_point, cumulative). The line runs from
+    effective_start to the clothoid start (omitted when it has no length).
+    The result is fitted to the room in the neighbouring straights, so the
+    effective lengths can be shorter than requested (see fit_spirals).
+    elements is empty if the corner is degenerate (caller falls back).
+    """
+    geom = fit_spirals((p_pi.x, p_pi.y), t_in, t_out, radius, l_in, l_out,
+                       len_in, len_out)
+    if geom is None:
+        return [], effective_start, cumulative
+
+    z = p_pi.z
+    direction = "left" if geom["sigma"] > 0 else "right"
+    r_eff = geom["radius"]
+    out = []
+
+    ts = Vector(geom["ts"][0], geom["ts"][1], z)
+    if (ts - effective_start).Length > 1e-6:
+        line = LineElement(cumulative, effective_start, ts)
+        out.append(line)
+        cumulative += line.length
+
+    h0 = geom["h0"]
+    sigma = geom["sigma"]
+    h1 = h0 + sigma * geom["theta_in"]
+    h2 = h1 + sigma * geom["theta_arc"]
+
+    if geom["l_in"] > 1e-6:
+        cl = ClothoidElement(cumulative, ts, _bearing_from_heading(h0),
+                             float("inf"), r_eff, geom["l_in"], direction)
+        cl.pi_index = pi_index
+        out.append(cl)
+        cumulative += cl.length
+
+    sc = Vector(geom["sc"][0], geom["sc"][1], z)
+    arc_len = r_eff * geom["theta_arc"]
+    arc = ArcElement(cumulative, sc, _bearing_from_heading(h1), r_eff,
+                     arc_len, direction)
+    arc.pi_index = pi_index
+    out.append(arc)
+    cumulative += arc_len
+
+    if geom["l_out"] > 1e-6:
+        cs = Vector(geom["cs"][0], geom["cs"][1], z)
+        cl = ClothoidElement(cumulative, cs, _bearing_from_heading(h2),
+                             r_eff, float("inf"), geom["l_out"], direction)
+        cl.pi_index = pi_index
+        out.append(cl)
+        cumulative += cl.length
+
+    end_pt = Vector(geom["st"][0], geom["st"][1], z)
+    return out, end_pt, cumulative
 
 
 # -------------------------------------------------------------------------

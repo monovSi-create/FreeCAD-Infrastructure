@@ -29,6 +29,36 @@ import math
 _ARC_STEP_DEG = 2.0
 _MIN_STEP   = 0.5  # meters
 
+from InfraProfile.ProfileGeometry import (
+    build_profile_chain, sample_path, KINDS, KIND_FUNCTION,
+)
+from InfraAlignment.AlignmentElements import serialize_elements
+
+
+def ensure_profile_properties(obj):
+    """Idempotent; upgrades profiles saved before kinds and vertical curves."""
+    names = obj.PropertiesList
+    if "ProfileKind" not in names:
+        obj.addProperty(
+            "App::PropertyEnumeration", "ProfileKind", "Profile",
+            "Function: z = f(s), vertical jumps allowed. "
+            "Polyline: any layout in the development plane")
+        obj.ProfileKind = list(KINDS)
+        obj.ProfileKind = KIND_FUNCTION
+    if "PVICurves" not in names:
+        obj.addProperty(
+            "App::PropertyString", "PVICurves", "Profile",
+            "JSON vertical curves per PVI index: {idx: {type, length|radius, "
+            "spiral_in, spiral_out}}")
+        obj.PVICurves = ""
+    if "Elements" not in names:
+        obj.addProperty(
+            "App::PropertyString", "Elements", "Profile",
+            "JSON planar element table (x = s, y = z), computed")
+        obj.Elements = "[]"
+        obj.setEditorMode("Elements", 1)
+
+
 class ProfileFeature:
     """
     Proxy for a longitudinal profile object.
@@ -102,6 +132,8 @@ class ProfileFeature:
         obj.setEditorMode("Length3D", 1)
         obj.Length3D = 0.0
 
+        ensure_profile_properties(obj)
+
     # -------------------------------------------------------------------------
     #  Recompute
     # -------------------------------------------------------------------------
@@ -116,6 +148,7 @@ class ProfileFeature:
         Baked mode (Baked is True): build the polyline directly from the
         frozen BakedPoints, ignoring the (now missing) parent axis.
         """
+        ensure_profile_properties(obj)
         world_pts = self._world_points(obj)
 
         if len(world_pts) < 2:
@@ -138,16 +171,30 @@ class ProfileFeature:
         """Return the list of world Vectors for the polyline."""
         if obj.Baked:
             return list(obj.BakedPoints)
+        got = self.dense_path(obj)
+        if got is None:
+            return []
+        cm, dense = got
+        world_pts = []
+        for s, z in dense:
+            try:
+                # n = 0: profile rides its own axis; offset lives in the axis
+                world_pts.append(cm.station_to_world(s, 0.0, z))
+            except Exception:
+                continue
+        return world_pts
 
+    def dense_path(self, obj, step=1.0, extra_step=None):
+        """(CoordinateManager, [(s, z)]) - the profile sampled for 3D use, or
+        None. Between two path points that advance in s the list gets extra
+        stations along curved parts of the axis (so the wire bends with the
+        plan) and, with extra_step, a regular grid of that spacing."""
         parent = obj.ParentAxis
         if parent is None or not hasattr(parent, "Points"):
-            return []
-
+            return None
         pvi = list(obj.PVIPoints)
         if len(pvi) < 2:
-            return []
-        pvi.sort(key=lambda v: v.x)
-
+            return None
         try:
             from CoordinateManager.CoordinateManager import CoordinateManager
             cm = CoordinateManager(parent)
@@ -155,19 +202,45 @@ class ProfileFeature:
             App.Console.PrintWarning(
                 "[Profile] CoordinateManager error: %s\n" % str(e)
             )
-            return []
+            return None
 
-        stations = self._sample_stations(cm, parent, pvi)
+        chain = self.chain(obj)
+        obj.Elements = serialize_elements(chain)
+        path = sample_path(chain, step)
+        if len(path) < 2:
+            return None
 
-        world_pts = []
-        for s in stations:
-            z = self._profile_z_at(pvi, s)
-            try:
-                # n = 0: profile rides its own axis; offset lives in the axis
-                world_pts.append(cm.station_to_world(s, 0.0, z))
-            except Exception:
-                continue
-        return world_pts
+        lo = min(p[0] for p in path)
+        hi = max(p[0] for p in path)
+        grid = []
+        if hi > lo:
+            span = [Vector(lo, 0, 0), Vector(hi, 0, 0)]
+            grid = self._sample_stations(cm, parent, span)
+            if extra_step and extra_step > 0:
+                k = math.ceil(lo / extra_step)
+                while k * extra_step < hi:
+                    grid.append(k * extra_step)
+                    k += 1
+                grid = sorted(set(grid))
+
+        dense = [path[0]]
+        for a, b in zip(path[:-1], path[1:]):
+            if b[0] > a[0] + 1e-9:
+                for g in grid:
+                    if a[0] + 1e-9 < g < b[0] - 1e-9:
+                        t = (g - a[0]) / (b[0] - a[0])
+                        dense.append((g, a[1] + t * (b[1] - a[1])))
+            dense.append(b)
+        return cm, dense
+
+    @staticmethod
+    def chain(obj):
+        """Planar element chain (x = s, y = z) of the profile."""
+        try:
+            curves = json.loads(obj.PVICurves) if obj.PVICurves else {}
+        except Exception:
+            curves = {}
+        return build_profile_chain(list(obj.PVIPoints), curves, obj.ProfileKind)
 
     # -------------------------------------------------------------------------
     #  Sampling and interpolation
@@ -211,9 +284,12 @@ class ProfileFeature:
                     if s0 < s < s1:
                         stations.add(s)
 
-            elif el["type"] == "Arc":
-                # Fine grid for curved axis segments
-                radius = float(el["radius"])
+            elif el["type"] in ("Arc", "Clothoid"):
+                # Fine grid for curved axis segments (a clothoid carries its
+                # finite radius under the same "radius" key as an arc)
+                radius = float(el.get("radius") or 0.0)
+                if radius <= 0.0:
+                    radius = 100.0
                 step_angle = math.radians(_ARC_STEP_DEG) # angle per segment in radians
                 step = max(_MIN_STEP, radius * step_angle)
                 s = s_start
@@ -282,7 +358,8 @@ class ProfileFeature:
 
     def onChanged(self, obj, prop):
         """Notify the view bus when geometry-affecting properties change."""
-        if prop in ("PVIPoints", "ParentAxis", "Baked"):
+        if prop in ("PVIPoints", "ParentAxis", "Baked", "PVICurves",
+                    "ProfileKind"):
             self._notify_bus(obj)
 
     def _notify_bus(self, obj):
