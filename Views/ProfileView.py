@@ -266,6 +266,14 @@ class ProfileView(QtWidgets.QWidget):
         self._act_axisz.toggled.connect(self._toggle_axis_z)
         tb.addAction(self._act_axisz)
 
+        self._act_grades = QtWidgets.QAction("Grades", self)
+        self._act_grades.setCheckable(True)
+        self._act_grades.setChecked(True)
+        self._act_grades.setToolTip("Show / hide the grade values of all profiles "
+                                    "(the same as 'Show grades' in Display settings)")
+        self._act_grades.toggled.connect(self._toggle_grades)
+        tb.addAction(self._act_grades)
+
         self._act_grid = QtWidgets.QAction("Grid", self)
         self._act_grid.setCheckable(True)
         self._act_grid.setChecked(True)
@@ -345,11 +353,33 @@ class ProfileView(QtWidgets.QWidget):
         self._scene._show_axis_z = bool(on)
         self._rebuild_scene()
 
+    def _toggle_grades(self, on):
+        for obj in self._profiles():
+            try:
+                if "ShowGrades" in obj.PropertiesList and bool(obj.ShowGrades) != bool(on):
+                    obj.ShowGrades = bool(on)
+            except Exception:
+                pass
+        self._rebuild_scene()
+
+    def _sync_grades_action(self):
+        """The toolbar toggle shows the state of the profiles."""
+        try:
+            on = any(bool(o.ShowGrades) for o in self._profiles() if "ShowGrades" in o.PropertiesList)
+            if not self._profiles():
+                return
+            self._act_grades.blockSignals(True)
+            self._act_grades.setChecked(on)
+            self._act_grades.blockSignals(False)
+        except Exception:
+            pass
+
     def _toggle_intersections(self, on):
         self._scene._show_intersections = bool(on)
         self._rebuild_scene()
 
     def _rebuild_scene(self, alignment=None, vexag=None):
+        self._sync_grades_action()
         """Redraw the scene; edit handles are removed before and restored
         after (they are scene items)."""
         if alignment is not None:
@@ -970,7 +1000,9 @@ class ProfileScene(QtWidgets.QGraphicsScene):
         tr.translate(-w / 2.0, -h / 2.0)
         item.setTransform(tr)
         item.setZValue(22)
-        self._layer_labels.addToGroup(item)
+        # setParentItem, not addToGroup: addToGroup bakes the translation of the
+        # transform (pixels) into the item position (scene units)
+        item.setParentItem(self._layer_labels)
         return item
 
     def _draw_one_profile(self, obj):

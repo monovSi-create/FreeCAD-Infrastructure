@@ -9,6 +9,7 @@
 
 from PySide2 import QtWidgets, QtCore, QtGui
 
+_BASE = 8
 _KEY = 9          # item data slot: the QGraphicsScale of a converted text
 _FLAG = QtWidgets.QGraphicsItem.ItemIgnoresTransformations
 
@@ -22,16 +23,18 @@ class AnnotativeManager(QtCore.QObject):
         scene.changed.connect(self._on_changed)
         overlay.scale_changed.connect(self.refresh)
 
-    def _convert(self, item):
+    def _apply(self, item):
         sx, sy = self._overlay.annotation_scale()
-        sc = QtWidgets.QGraphicsScale()
-        sc.setXScale(sx)
-        sc.setYScale(sy)
+        base = item.data(_BASE)
+        item.setTransform(base * QtGui.QTransform.fromScale(sx, sy))
+
+    def _convert(self, item):
+        """Keep the item's own transform (pixel offsets, rotation) as `base`
+        and follow it by the scale: pixels -> base -> scale -> scene."""
         item.setFlag(_FLAG, False)
-        item.setTransformations([sc])
+        item.setData(_BASE, QtGui.QTransform(item.transform()))
         item.setData(_KEY, True)
-        self._scales = getattr(self, "_scales", [])
-        self._scales.append(sc)      # keep the python wrapper alive
+        self._apply(item)
 
     def _on_changed(self, *_):
         if self._busy:
@@ -47,14 +50,11 @@ class AnnotativeManager(QtCore.QObject):
 
     def refresh(self):
         """The declared scale (or the exaggeration) changed: new factors."""
-        sx, sy = self._overlay.annotation_scale()
         self._busy = True
         try:
             for it in self._scene.items():
                 if it.data(_KEY):
-                    for t in it.transformations():
-                        t.setXScale(sx)
-                        t.setYScale(sy)
+                    self._apply(it)
         finally:
             self._busy = False
         self._scene.update()
