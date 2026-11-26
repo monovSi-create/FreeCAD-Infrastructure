@@ -200,7 +200,10 @@ def build_profile_chain(points, curves=None, kind=KIND_FUNCTION, gaps=None):
             g1 = (z - z_prev) / (s - s_prev)
             g2 = (z_next - z) / (s_next - s)
             half = 0.5 * float(c.get("length", 0.0))
-            half = min(half, 0.5 * (s - s_prev), 0.5 * (s_next - s))
+            # a neighbour with a curve of its own keeps half of the segment
+            cap_prev = (s - s_prev) * (0.5 if (i - 1) in curves else 1.0)
+            cap_next = (s_next - s) * (0.5 if (i + 1) in curves else 1.0)
+            half = min(half, cap_prev, cap_next)
             if half < 1e-3 or abs(g2 - g1) < 1e-12:
                 new_pts.append((s, z))
                 continue

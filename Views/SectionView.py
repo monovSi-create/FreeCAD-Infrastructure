@@ -96,6 +96,12 @@ class SectionView(QtWidgets.QWidget):
         self._view.coord_changed.connect(self._on_cursor_moved)
         from Views.CoordSystems import install_tab_cycle
         install_tab_cycle(self, self._view)   # Tab = next coordinate system
+        from Views.ViewScale import ScaleOverlay
+        self._scale = ScaleOverlay(self._view, "section",
+                                   exaggeration=lambda: self._spin_vexag.value())
+        from Views.Annotative import AnnotativeManager
+        self._annot = AnnotativeManager(self._scene, self._scale, self)
+        self._scale_default_done = False
         layout.addWidget(self._view)
 
         self._status = QtWidgets.QLabel("  n: --  z: --")
@@ -150,11 +156,11 @@ class SectionView(QtWidgets.QWidget):
         tb.addSeparator()
 
         act_zi = QtWidgets.QAction("Zoom +", self)
-        act_zi.triggered.connect(lambda: self._view.scale(1.25, 1.25))
+        act_zi.triggered.connect(lambda: self._scale.wheel_zoom(self._view, 1.25))
         tb.addAction(act_zi)
 
         act_zo = QtWidgets.QAction("Zoom -", self)
-        act_zo.triggered.connect(lambda: self._view.scale(0.8, 0.8))
+        act_zo.triggered.connect(lambda: self._scale.wheel_zoom(self._view, 0.8))
         tb.addAction(act_zo)
 
         tb.addSeparator()
@@ -238,6 +244,7 @@ class SectionView(QtWidgets.QWidget):
             self._set_active_section(self._sections[0])
         else:
             self._refresh_scene()
+            QtCore.QTimer.singleShot(50, self._initial_view)
 
     def _reload_sections(self):
         """Reload and sort all CrossSection objects for this alignment."""
@@ -263,7 +270,7 @@ class SectionView(QtWidgets.QWidget):
             section_obj.StationLabel if section_obj else "--"
         )
         self._refresh_scene()
-        QtCore.QTimer.singleShot(50, self._fit_all)
+        QtCore.QTimer.singleShot(50, self._initial_view)
 
     def _refresh_scene(self):
         """Rebuild scene for current active section."""
@@ -309,6 +316,31 @@ class SectionView(QtWidgets.QWidget):
     #  Toolbar callbacks
     # -------------------------------------------------------------------------
 
+    def _initial_view(self):
+        """First time: the default scales (1:100, 1:100) centred on the
+        section; later the scale stays and the section is brought into view."""
+        if not self._scale_default_done:
+            self._scale_default_done = True
+            self._scale.apply_defaults()
+            return
+        rect = self._scene.itemsBoundingRect()
+        if rect.isNull():
+            return
+        visible = self._view.mapToScene(self._view.viewport().rect()).boundingRect()
+        if not visible.intersects(rect):
+            self._view.centerOn(rect.center())
+
+    def _activated(self):
+        """The section view became the active one: the parent alignment's
+        coordinate system."""
+        from Views import CoordSystems as CS
+        key = ("align:" + self._alignment.Name) if self._alignment is not None else CS.KEY_WORLD
+        CS.activate_view(self, key)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._activated()
+
     def _fit_all(self):
         rect = self._scene.itemsBoundingRect()
         if not rect.isNull():
@@ -316,16 +348,19 @@ class SectionView(QtWidgets.QWidget):
             rect = rect.adjusted(-m, -m, m, m)
         else:
             rect = QRectF(-20, -10, 40, 20)
-        self._view.fitInView(rect, Qt.KeepAspectRatio)
+        self._scale.fit_rect(rect)
 
     def _on_vexag_changed(self, val):
         self._refresh_scene()
+        self._annot.convert_now()
+        self._annot.refresh()
         QtCore.QTimer.singleShot(30, self._fit_all)
 
     def _on_cursor_moved(self, scene_x, scene_y):
         n = scene_x
         z = -scene_y / self._spin_vexag.value()
-        text = "  n: %.3f m   z: %.3f m" % (n, z)
+        import InfraUnits as U
+        text = "  n: %s %s   z: %s %s" % (U.fmt_length(n), U.length_unit(), U.fmt_length(z), U.length_unit())
         sec = self._active_section
         if sec is not None and self._alignment is not None:
             try:
@@ -353,6 +388,7 @@ class SectionScene(QtWidgets.QGraphicsScene):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setBackgroundBrush(QBrush(COLOR_BG))
+        self.setSceneRect(-1e6, -1e6, 2e6, 2e6)      # pan freely
 
         self._layer_grid   = self.createItemGroup([])
         self._layer_axes   = self.createItemGroup([])
@@ -371,6 +407,7 @@ class SectionScene(QtWidgets.QGraphicsScene):
         self._section   = section
         self._vexag     = vexag
         self.clear()
+        self.setSceneRect(-1e6, -1e6, 2e6, 2e6)
 
         self._layer_grid   = self.createItemGroup([])
         self._layer_axes   = self.createItemGroup([])
@@ -677,13 +714,20 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
 
     def wheelEvent(self, event):
         factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15
-        mods   = event.modifiers()
-        if mods & Qt.ControlModifier:
-            self.scale(factor, 1.0)
-        elif mods & Qt.ShiftModifier:
-            self.scale(1.0, factor)
+        self._wheel_zoom(factor)
+
+    def _wheel_zoom(self, factor):
+        ov = getattr(self.parent(), "_scale", None)
+        if ov is not None:
+            ov.wheel_zoom(self, factor)
         else:
             self.scale(factor, factor)
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        owner = self.parent()
+        if hasattr(owner, "_activated"):
+            owner._activated()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MiddleButton:

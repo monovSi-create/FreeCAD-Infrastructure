@@ -49,13 +49,14 @@ from PySide2.QtGui import QPen, QBrush, QColor, QFont
 from InfraProfile import ProfileEdit as E
 from InfraProfile import ProfileGeometry as G
 from InfraAlignment import Gaps as GP
-from Views.Widgets import NumberSpin
+from Views.Widgets import NumberSpin, LengthSpin
 
 
 # Sub-state constants
 IDLE       = "idle"
 DRAG_PVI   = "drag"
 INSERT_PVI = "ins_pvi"
+DRAG_CURVE = "drag_curve"
 
 # Visual constants
 COLOR_HANDLE_NORMAL   = QColor( 10, 120,  70, 230)   # dark green - matches profile
@@ -63,6 +64,7 @@ COLOR_HANDLE_HOVER    = QColor(255, 200,   0, 255)   # amber
 COLOR_HANDLE_SELECTED = QColor(255,  40,  40, 255)   # red
 COLOR_HANDLE_OTHER    = QColor(140, 140, 140, 180)   # unselected profile
 COLOR_PREVIEW         = QColor(100, 200, 100, 220)
+COLOR_CURVE_HANDLE    = QColor( 30, 150, 255, 255)   # curve (radius / length) handle
 
 HANDLE_RADIUS_PX = 6     # visual radius in screen pixels
 HIT_RADIUS_PX    = 12    # click detection radius in screen pixels
@@ -102,6 +104,8 @@ class ProfileEditMode:
         self._hover_idx  = None
         self._persistent = False   # INSERT_PVI stays on after a click (add points)
         self._add_front = False    # polyline drawing continues BEFORE the first PVI
+        self._curve_handles = []   # [{item, pos, obj, idx, kind}] diamonds at curve middles
+        self._cdrag = None         # curve being dragged: {obj, idx, kind, params}
 
         # Drag state
         self._drag_obj    = None
@@ -311,6 +315,78 @@ class ProfileEditMode:
                 self._reset_selection()
         return self._sel_obj, self._sel_idx
 
+    def _construct(self, obj, scene_x, scene_y, tool):
+        s = max(0.0, min(self._axis_length(), scene_x))
+        z = self._scene_y_to_z(scene_y)
+        pts = G.normalize_points(list(obj.PVIPoints), obj.ProfileKind)
+        return E.construct_curve(pts, self._curves(obj), obj.ProfileKind, tool, s, z)
+
+    def _auto_curve(self, scene_x, scene_y, tool):
+        """Curve tool, click on empty space: draw a curve from the last PVI,
+        tangent to the last grade, ending at the click."""
+        pv = self._pview
+        obj = pv._current_profile()
+        if obj is None:
+            pv._status.setText("Select a profile first (click one of its points).")
+            return True
+        try:
+            pts, curves = self._construct(obj, scene_x, scene_y, tool)
+        except ValueError as e:
+            pv._status.setText(str(e))
+            return True
+        self._reset_selection()
+        self._write(obj, pts, curves)
+        pv._status.setText("%s drawn from the last point - click again to go on." % tool.capitalize())
+        return True
+
+    def _update_curve_preview(self, scene_x, scene_y, tool):
+        self._clear_preview()
+        pv = self._pview
+        obj = pv._current_profile()
+        if obj is None:
+            return
+        try:
+            pts, curves = self._construct(obj, scene_x, scene_y, tool)
+        except ValueError as e:
+            pv._status.setText(str(e))
+            return
+        old = obj.Proxy.chain(obj)
+        try:
+            chain = G.build_profile_chain(pts, curves, obj.ProfileKind, self._gaps(obj))
+        except Exception:
+            return
+        pen = QPen(COLOR_PREVIEW, 2.0)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+        for piece in G.sample_pieces(chain[len(old):], 1.0):
+            for a, b in zip(piece[:-1], piece[1:]):
+                self._add_preview_line(a[0], self._z_to_scene_y(a[1]),
+                                       b[0], self._z_to_scene_y(b[1]), pen)
+        pv._status.setText("Click: draw a %s from the last point of '%s'" % (tool, obj.Label))
+
+    def _ortho(self, ref, s, z):
+        """Shift held: the new point lies on the horizontal or the vertical
+        line (on the screen) through `ref` = (s, z), whichever is nearer."""
+        if ref is None:
+            return s, z
+        if not (QtWidgets.QApplication.keyboardModifiers() & Qt.ShiftModifier):
+            return s, z
+        tr = self._gview.transform()
+        dx = abs((s - float(ref[0])) * tr.m11())
+        dy = abs((self._z_to_scene_y(z) - self._z_to_scene_y(float(ref[1]))) * tr.m22())
+        if dx >= dy:
+            return s, float(ref[1])
+        return float(ref[0]), z
+
+    def _ref_of(self, obj, idx):
+        """The point the next PVI is drawn from (the selected one)."""
+        pts = self._pts(obj)
+        if not pts or idx is None:
+            return None
+        if idx == -1:
+            return pts[0]
+        return pts[idx] if 0 <= idx < len(pts) else None
+
     def _update_auto_preview(self, scene_x, scene_y):
         """Line tool, nothing under way: show where the next click puts a PVI
         and how it joins the profile (dashed lines + a marker)."""
@@ -319,6 +395,13 @@ class ProfileEditMode:
         obj = pv._current_profile()
         s = max(0.0, min(self._axis_length(), scene_x))
         z = self._scene_y_to_z(scene_y)
+        if obj is not None:
+            _p = self._pts(obj)
+            if _p:
+                s, z = self._ortho(_p[-1] if obj.ProfileKind != "Polyline" or len(_p) < 2
+                                   else (_p[0] if (_p[0][0] - s) ** 2 + ((_p[0][1] - z) * self._vexag()) ** 2
+                                         < (_p[-1][0] - s) ** 2 + ((_p[-1][1] - z) * self._vexag()) ** 2 else _p[-1]),
+                                   s, z)
         y = self._z_to_scene_y(z)
         pen = QPen(COLOR_PREVIEW, 2.0)
         pen.setCosmetic(True)
@@ -458,7 +541,7 @@ class ProfileEditMode:
         init = {"length": cur.get("length"), "radius": cur.get("radius"),
                 "spiral": cur.get("spiral_in")}
         for key in sorted(sug):
-            sp = NumberSpin()
+            sp = LengthSpin()
             sp.setRange(0.1, 1e7)
             sp.setDecimals(2)
             sp.setValue(float(init.get(key) or sug[key]))
@@ -506,13 +589,21 @@ class ProfileEditMode:
             self._update_drag(event, scene_x, scene_y)
             return True
 
+        if self._state == DRAG_CURVE:
+            self._update_curve_drag(scene_x, scene_y)
+            return True
+
         if self._state == INSERT_PVI:
             self._update_insert_preview(scene_x, scene_y)
             return True
 
-        if (self._state == IDLE and self._tool() == "line"
-                and self._find_handle(event.pos()) is None):
+        over = (self._find_handle(event.pos()) is not None
+                or self._find_curve_handle(event.pos()) is not None)
+        tool = self._tool()
+        if self._state == IDLE and not over and tool == "line":
             self._update_auto_preview(scene_x, scene_y)
+        elif self._state == IDLE and not over and tool in ("parabola", "arc", "transition"):
+            self._update_curve_preview(scene_x, scene_y, tool)
         else:
             self._clear_preview()
         self._update_hover(event)
@@ -525,6 +616,9 @@ class ProfileEditMode:
 
         if event.button() == Qt.LeftButton and self._state == DRAG_PVI:
             self._commit_drag(event, scene_x, scene_y)
+            return True
+        if event.button() == Qt.LeftButton and self._state == DRAG_CURVE:
+            self._commit_curve_drag()
             return True
         return False
 
@@ -614,6 +708,13 @@ class ProfileEditMode:
         tool = self._tool()
         if self._state == IDLE and tool == "delete":
             return self._on_delete_pick(event)
+        if self._state == IDLE and tool != "delete":
+            ch = self._find_curve_handle(event.pos())
+            if ch is not None:
+                pvi = self._find_handle(event.pos())
+                if pvi is None or ch[1] < self._pvi_distance(pvi, event.pos()):
+                    self._begin_curve_drag(ch[0])
+                    return True
         if self._state == IDLE and tool in ("parabola", "arc", "transition"):
             if self._on_curve_pick(event, tool):
                 return True
@@ -646,11 +747,98 @@ class ProfileEditMode:
             self._pview._status.setText("")
         if self._state == IDLE and tool == "line":
             return self._auto_add(scene_x, scene_y)
+        if self._state == IDLE and tool in ("parabola", "arc", "transition"):
+            return self._auto_curve(scene_x, scene_y, tool)
         return False
 
     # -------------------------------------------------------------------------
     #  PVI drag
     # -------------------------------------------------------------------------
+
+    def _find_curve_handle(self, view_pos):
+        """(record, distance in pixels) of the nearest curve handle, or None."""
+        best = None
+        for rec in self._curve_handles:
+            vp = self._gview.mapFromScene(QPointF(*rec["pos"]))
+            d = math.hypot(vp.x() - view_pos.x(), vp.y() - view_pos.y())
+            if d < HIT_RADIUS_PX and (best is None or d < best[1]):
+                best = (rec, d)
+        return best
+
+    def _pvi_distance(self, hit, view_pos):
+        obj, idx = hit
+        try:
+            p = list(obj.PVIPoints)[idx]
+        except Exception:
+            return 1e9
+        vp = self._gview.mapFromScene(QPointF(float(p.x), self._z_to_scene_y(float(p.y))))
+        return math.hypot(vp.x() - view_pos.x(), vp.y() - view_pos.y())
+
+    def _begin_curve_drag(self, rec):
+        self._cdrag = {"obj": rec["obj"], "idx": rec["idx"], "kind": rec["kind"],
+                       "params": None}
+        self._state = DRAG_CURVE
+        self._sel_obj, self._sel_idx = rec["obj"], rec["idx"]
+        self._refresh_handles()
+        self._pview._status.setText(
+            "Drag: %s of the curve at PVI %d  |  release = apply  |  Esc = cancel"
+            % ("length" if rec["kind"] == E.CURVE_PARABOLA else "radius", rec["idx"]))
+
+    def _curve_with(self, obj, idx, kind, params):
+        """The curve table with the dragged value in (transitions keep theirs)."""
+        curves = self._curves(obj)
+        if kind == E.CURVE_PARABOLA:
+            return E.set_curve(curves, idx, E.CURVE_PARABOLA, length=params["length"])
+        old = curves.get(str(idx), {})
+        sp = old.get("spiral_in") or old.get("spiral_out")
+        if kind == E.CURVE_TRANSITION and sp:
+            return E.set_curve(curves, idx, E.CURVE_TRANSITION, radius=params["radius"], spiral=sp)
+        return E.set_curve(curves, idx, E.CURVE_ARC, radius=params["radius"])
+
+    def _update_curve_drag(self, scene_x, scene_y):
+        d = self._cdrag
+        if d is None:
+            return
+        obj, idx, kind = d["obj"], d["idx"], d["kind"]
+        z = self._scene_y_to_z(scene_y)
+        params = E.curve_param_from_cursor(self._pts(obj), idx, kind, z)
+        d["params"] = params
+        self._clear_preview()
+        if params is None:
+            return
+        try:
+            chain = G.build_profile_chain(
+                G.normalize_points(list(obj.PVIPoints), obj.ProfileKind),
+                self._curve_with(obj, idx, kind, params), obj.ProfileKind, self._gaps(obj))
+        except Exception:
+            return
+        pen = QPen(COLOR_PREVIEW, 2.0)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+        for piece in G.sample_pieces(chain, 1.0):
+            for a, b in zip(piece[:-1], piece[1:]):
+                self._add_preview_line(a[0], self._z_to_scene_y(a[1]),
+                                       b[0], self._z_to_scene_y(b[1]), pen)
+        if kind == E.CURVE_PARABOLA:
+            pts = self._pts(obj)
+            g = E._grades(pts, idx)
+            k = (params["length"] / (abs(g[1] - g[0]) * 100.0)) if g and abs(g[1] - g[0]) > 1e-9 else 0.0
+            text = "Parabola L = %.2f m   K = %.1f" % (params["length"], k)
+        else:
+            text = "%s R = %.2f m" % (kind, params["radius"])
+        self._pview._status.setText("%s  |  release = apply  |  Esc = cancel" % text)
+
+    def _commit_curve_drag(self):
+        d, self._cdrag = self._cdrag, None
+        self._state = IDLE
+        self._clear_preview()
+        if d is None or d["params"] is None:
+            self._refresh_handles()
+            return
+        obj, idx, kind = d["obj"], d["idx"], d["kind"]
+        self._write(obj, self._pts(obj), self._curve_with(obj, idx, kind, d["params"]))
+        self._pview._status.setText("%s at PVI %d: %s" % (kind, idx, ", ".join(
+            "%s=%g" % kv for kv in sorted(d["params"].items()))))
 
     def _begin_drag(self, event, obj, idx):
         pvi = list(obj.PVIPoints)
@@ -769,6 +957,7 @@ class ProfileEditMode:
 
         s = max(0.0, min(self._axis_length(), scene_x))
         z = self._scene_y_to_z(scene_y)
+        s, z = self._ortho(self._ref_of(obj, self._sel_idx), s, z)
 
         pvi = list(obj.PVIPoints)
         pos = self._insert_position(pvi, s)
@@ -812,6 +1001,7 @@ class ProfileEditMode:
         kind = getattr(obj, "ProfileKind", "Function")
         if self._persistent and self._add_front and kind == "Polyline":
             self._sel_idx = -1          # keep drawing in front of the profile
+        s, z = self._ortho(self._ref_of(obj, self._sel_idx), s, z)
 
         pts, curves, pos = E.insert_pvi(self._pts(obj), self._curves(obj),
                                         kind, s, z, self._sel_idx)
@@ -902,7 +1092,51 @@ class ProfileEditMode:
                 self._handles.append(item)
                 self._handle_keys.append((obj, i))
 
+        self._rebuild_curve_handles()
         self._refresh_handles()
+
+    def _rebuild_curve_handles(self):
+        """A blue diamond at the middle of every vertical curve: drag it to
+        change the length (parabola) or the radius (arc / transition)."""
+        self._curve_handles = []
+        for obj in self._profiles():
+            try:
+                chain = obj.Proxy.chain(obj)
+                curves = self._curves(obj)
+            except Exception:
+                continue
+            groups = {}
+            for e in chain:
+                pi = getattr(e, "pi_index", None)
+                if pi is not None and e.element_type != "Line":
+                    groups.setdefault(pi, []).append(e)
+            for idx, group in groups.items():
+                kind = E.curve_kind(curves, idx)
+                if kind is None:
+                    continue
+                total = sum(e.length for e in group)
+                acc = 0.0
+                mid = None
+                for e in group:
+                    if acc + e.length >= total / 2.0:
+                        mid = e.point_at(total / 2.0 - acc)
+                        break
+                    acc += e.length
+                if mid is None:
+                    continue
+                r = HANDLE_RADIUS_PX + 1
+                poly = QtGui.QPolygonF([QPointF(0, -r), QPointF(r, 0), QPointF(0, r), QPointF(-r, 0)])
+                item = QtWidgets.QGraphicsPolygonItem(poly)
+                item.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+                pos = (float(mid.x), self._z_to_scene_y(float(mid.y)))
+                item.setPos(*pos)
+                item.setPen(QPen(COLOR_CURVE_HANDLE, 2))
+                item.setBrush(QBrush(QColor(30, 150, 255, 90)))
+                item.setZValue(41)
+                item.setToolTip("Drag: %s" % ("length" if kind == E.CURVE_PARABOLA else "radius"))
+                self._scene.addItem(item)
+                self._curve_handles.append({"item": item, "pos": pos, "obj": obj,
+                                            "idx": idx, "kind": kind})
 
     def _refresh_handles(self):
         """Update handle colors without a full rebuild."""
@@ -942,6 +1176,13 @@ class ProfileEditMode:
                 pass  # already destroyed by scene.clear()
         self._handles = []
         self._handle_keys = []
+        for rec in self._curve_handles:
+            try:
+                if rec["item"].scene() is not None:
+                    self._scene.removeItem(rec["item"])
+            except RuntimeError:
+                pass
+        self._curve_handles = []
 
     # -------------------------------------------------------------------------
     #  Preview items
@@ -1143,6 +1384,7 @@ class ProfileEditMode:
         """Abort the current gesture, keep the alignment bound."""
         was_adding = (self._state == INSERT_PVI and self._persistent)
         self._persistent = False
+        self._cdrag = None
         was_dragging = (self._state == DRAG_PVI)
         drag_obj = self._drag_obj
         drag_idx = self._drag_idx

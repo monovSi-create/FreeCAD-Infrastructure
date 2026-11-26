@@ -22,7 +22,7 @@ from FreeCAD import Vector
 
 from PySide2 import QtWidgets, QtCore, QtGui
 from PySide2.QtCore import Qt
-from Views.Widgets import NumberSpin
+from Views.Widgets import NumberSpin, LengthSpin
 
 KEY_WORLD = "world"
 META_KEY = "InfraUCS"
@@ -151,8 +151,11 @@ def describe_point(world_pt, key=None, doc=None):
         if key.startswith("ucs:"):
             for u in load_ucs(doc):
                 if "ucs:" + u["name"] == key:
+                    import InfraUnits as U
                     x, y, z = world_to_ucs(u, world_pt)
-                    return "%s  x: %.3f  y: %.3f  z: %.3f" % (u["name"], x, y, z)
+                    return "%s  x: %s  y: %s  z: %s %s" % (
+                        u["name"], U.fmt_length(x), U.fmt_length(y), U.fmt_length(z),
+                        U.length_unit())
         elif key.startswith("align:"):
             d = _doc(doc)
             obj = d.getObject(key[6:]) if d else None
@@ -160,12 +163,16 @@ def describe_point(world_pt, key=None, doc=None):
                 from CoordinateManager.CoordinateManager import CoordinateManager
                 cm = CoordinateManager(obj)
                 s, n, z = cm.world_to_station(world_pt)
-                return "%s  %s  n: %.2f  z: %.3f" % (
-                    obj.Label, cm.station_label(s), n, z)
+                import InfraUnits as U
+                return "%s  %s  n: %s  z: %s %s" % (
+                    obj.Label, cm.station_label(s), U.fmt_length(n, 2),
+                    U.fmt_length(z), U.length_unit())
     except Exception:
         pass
-    return "World  X: %.3f  Y: %.3f  Z: %.3f" % (world_pt.x, world_pt.y,
-                                                  world_pt.z)
+    import InfraUnits as U
+    return "World  X: %s  Y: %s  Z: %s %s" % (
+        U.fmt_length(world_pt.x), U.fmt_length(world_pt.y),
+        U.fmt_length(world_pt.z), U.length_unit())
 
 
 # -------------------------------------------------------------------------
@@ -183,7 +190,7 @@ class UcsDialog(QtWidgets.QDialog):
         form.addRow("Name", self.name)
         self.spins = []
         for label, v in zip(("Origin X", "Origin Y", "Origin Z"), origin):
-            sp = NumberSpin()
+            sp = LengthSpin()
             sp.setRange(-1e9, 1e9)
             sp.setDecimals(3)
             sp.setValue(v)
@@ -257,12 +264,42 @@ class CoordSystemSelector(QtWidgets.QToolButton):
             set_current(add_ucs(name, origin, angle))
 
 
+def _on_tab(owner):
+    """Tab in a view: if the view has an object of its own selected (an
+    alignment in the plan, a profile in the profile view) it switches between
+    Drawing and Edit; otherwise it steps to the next coordinate system."""
+    handler = getattr(owner, "on_tab", None)
+    try:
+        if handler is not None and handler():
+            return
+    except RuntimeError:
+        return
+    cycle(source=None)
+
+
 def install_tab_cycle(owner, target=None):
-    """Tab steps through the coordinate systems while `target` (default: the
-    owner) has the keyboard focus. Uses a QShortcut so it works even in
-    widgets that would use Tab for focus changes."""
+    """Tab while `target` (default: the owner) has the keyboard focus: see
+    `_on_tab` (the owner's `on_tab()` returns True when it used the key).
+    Uses a QShortcut so it works even in widgets that would use Tab for focus
+    changes."""
     target = target or owner
     sc = QtWidgets.QShortcut(QtGui.QKeySequence(Qt.Key_Tab), target)
     sc.setContext(Qt.WidgetWithChildrenShortcut)
-    sc.activated.connect(lambda: cycle(source=None))
+    sc.activated.connect(lambda: _on_tab(owner))
     return sc
+
+
+_active_owner = None
+
+
+def activate_view(owner, default_key):
+    """A view became the active one (opened, shown, got the focus): switch to
+    its DEFAULT coordinate system - World for the plan, the parent alignment's
+    system for the profile and the section. Does nothing while the same view
+    stays active, so Tab inside a view is not undone."""
+    global _active_owner
+    if _active_owner is owner:
+        return
+    _active_owner = owner
+    keys = [s["key"] for s in list_systems()]
+    set_current(default_key if default_key in keys else KEY_WORLD)

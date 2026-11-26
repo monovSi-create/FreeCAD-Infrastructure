@@ -26,3 +26,39 @@ class NumberSpin(QtWidgets.QDoubleSpinBox):
 
     def fixup(self, text):
         return super().fixup(text.replace(",", "."))
+
+
+class LengthSpin(NumberSpin):
+    """A length input that follows the document's unit system.
+
+    The program side always talks METRES (value() / setValue() / setRange()),
+    the box shows and takes the document's unit (m or ft, see InfraUnits).
+    NOTE: the valueChanged signal carries the DISPLAYED number; read value()
+    (metres) in the slot instead of using the signal argument."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        import InfraUnits as U
+        self._k = U.length_factor()
+        self._unit = U.length_unit()
+        super().setSuffix(" " + self._unit)
+
+    # program side: metres
+    def setRange(self, lo, hi):
+        super().setRange(lo * self._k, hi * self._k)
+
+    def setValue(self, v):
+        super().setValue(v * self._k)
+
+    def value(self):
+        return super().value() / self._k
+
+    def setSingleStep(self, v):
+        super().setSingleStep(v * self._k)
+
+    def setSuffix(self, text):
+        # callers pass " m": the unit of the document replaces it
+        if text.strip() in ("m", "ft"):
+            super().setSuffix(" " + self._unit)
+        else:
+            super().setSuffix(text)

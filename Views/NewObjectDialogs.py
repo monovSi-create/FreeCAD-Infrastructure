@@ -10,7 +10,7 @@ import FreeCAD as App
 
 from PySide2 import QtWidgets
 
-from Views.Widgets import NumberSpin
+from Views.Widgets import NumberSpin, LengthSpin
 
 
 def default_label(doc, base, is_kind):
@@ -80,7 +80,7 @@ class NewProfileDialog(QtWidgets.QDialog):
         form.addRow("Kind", self.kind)
         self.elev = None
         if with_elevation:
-            self.elev = NumberSpin()
+            self.elev = LengthSpin()
             self.elev.setRange(-10000.0, 10000.0)
             self.elev.setDecimals(3)
             self.elev.setSuffix(" m")

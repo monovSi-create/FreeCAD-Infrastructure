@@ -75,6 +75,7 @@ class ProfileView(QtWidgets.QWidget):
 
         self._alignment       = alignment
         self._active_section  = None
+        self._sel_profile     = None     # the profile the user selected (Tab -> Edit)
         self._edit_mode       = None     # ProfileEditMode (created with the view)
         self._editing         = False    # handles + tools only while editing
 
@@ -103,6 +104,12 @@ class ProfileView(QtWidgets.QWidget):
         self._edit_mode = ProfileEditMode(self._scene, self._view, self)
         from Views.CoordSystems import install_tab_cycle
         install_tab_cycle(self, self._view)   # Tab = next coordinate system
+        from Views.ViewScale import ScaleOverlay
+        self._scale = ScaleOverlay(self._view, "profile",
+                                   exaggeration=lambda: self._vexag())
+        from Views.Annotative import AnnotativeManager
+        self._annot = AnnotativeManager(self._scene, self._scale, self)
+        self._scale_default_done = False
 
         # Left tool panel (Edit mode) + graphics view side by side, like the plan
         from Views.ProfileToolPanel import ProfileToolPanel
@@ -167,7 +174,11 @@ class ProfileView(QtWidgets.QWidget):
         self._view.setFocus(Qt.OtherFocusReason)
 
     def _on_panel_action(self, action):
-        if action == "new_profile":
+        if action == "table":
+            self.open_table_dialog()
+        elif action == "style":
+            self.open_style_dialog()
+        elif action == "new_profile":
             self._new_profile()
         elif action == "remove_curve":
             self._remove_curve()
@@ -204,11 +215,11 @@ class ProfileView(QtWidgets.QWidget):
         tb.addSeparator()
 
         act_zi = QtWidgets.QAction("Zoom +", self)
-        act_zi.triggered.connect(lambda: self._view.scale(1.25, 1.25))
+        act_zi.triggered.connect(lambda: self._scale.wheel_zoom(self._view, 1.25))
         tb.addAction(act_zi)
 
         act_zo = QtWidgets.QAction("Zoom -", self)
-        act_zo.triggered.connect(lambda: self._view.scale(0.8, 0.8))
+        act_zo.triggered.connect(lambda: self._scale.wheel_zoom(self._view, 0.8))
         tb.addAction(act_zo)
 
         tb.addSeparator()
@@ -217,7 +228,7 @@ class ProfileView(QtWidgets.QWidget):
         tb.addWidget(QtWidgets.QLabel("  V.Exag: "))
         self._spin_vexag = QtWidgets.QDoubleSpinBox()
         self._spin_vexag.setRange(1.0, 100.0)
-        self._spin_vexag.setValue(10.0)
+        self._spin_vexag.setValue(1.0)
         self._spin_vexag.setSingleStep(1.0)
         self._spin_vexag.setFixedWidth(60)
         self._spin_vexag.setToolTip(
@@ -258,10 +269,22 @@ class ProfileView(QtWidgets.QWidget):
         self._act_grid = QtWidgets.QAction("Grid", self)
         self._act_grid.setCheckable(True)
         self._act_grid.setChecked(True)
-        self._act_grid.toggled.connect(
-            lambda v: self._scene.set_grid_visible(v)
-        )
+        self._act_grid.toggled.connect(lambda v: self._view.set_grid(v))
         tb.addAction(self._act_grid)
+
+        self._act_elev = QtWidgets.QAction("Elevations", self)
+        self._act_elev.setCheckable(True)
+        self._act_elev.setChecked(True)
+        self._act_elev.setToolTip("Elevation values along the left and right edges")
+        self._act_elev.toggled.connect(lambda v: self._view.set_elevation_labels(v))
+        tb.addAction(self._act_elev)
+
+        self._act_dist = QtWidgets.QAction("Distances", self)
+        self._act_dist.setCheckable(True)
+        self._act_dist.setChecked(True)
+        self._act_dist.setToolTip("Station / distance values along the top and bottom edges")
+        self._act_dist.toggled.connect(lambda v: self._view.set_distance_labels(v))
+        tb.addAction(self._act_dist)
 
         return tb
 
@@ -355,8 +378,74 @@ class ProfileView(QtWidgets.QWidget):
     #  Edit mode and profile tools
     # -------------------------------------------------------------------------
 
+    # -------------------------------------------------------------------------
+    #  Selection, Tab and the default coordinate system
+    # -------------------------------------------------------------------------
+
+    def _profile_selected(self):
+        """A profile the user selected: clicked on its line, picked in the
+        model tree or by one of its PVI."""
+        em = self._edit_mode
+        if em is not None and em.selected()[0] is not None:
+            return True
+        o = self._sel_profile
+        if o is None:
+            return False
+        try:
+            o.Name
+        except Exception:
+            self._sel_profile = None
+            return False
+        return getattr(o, "ParentAxis", None) is self._alignment
+
+    def select_profile(self, profile):
+        self._sel_profile = profile
+        try:
+            Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(profile)
+        except Exception:
+            pass
+        from Views.ViewSyncBus import get_bus
+        get_bus().notify_selection([profile], source=self)
+        self._sync_kind_combo()
+
+    def clear_selection(self):
+        if self._sel_profile is None:
+            return
+        self._sel_profile = None
+        try:
+            Gui.Selection.clearSelection()
+        except Exception:
+            pass
+        from Views.ViewSyncBus import get_bus
+        get_bus().notify_selection([], source=self)
+
+    def on_tab(self):
+        """Tab: with a profile selected it switches Drawing <-> Edit; with
+        nothing selected it is left to the coordinate-system cycle."""
+        if self._editing:
+            self.set_editing(False)
+            return True
+        if self._profile_selected():
+            self.set_editing(True)
+            return True
+        return False
+
+    def _activated(self):
+        """The profile view became the active one: the parent alignment's
+        coordinate system."""
+        from Views import CoordSystems as CS
+        key = ("align:" + self._alignment.Name) if self._alignment is not None else CS.KEY_WORLD
+        CS.activate_view(self, key)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._activated()
+
     def set_editing(self, on):
         self._editing = bool(on) and self._alignment is not None
+        if self._editing and self._sel_profile is None:
+            self._sel_profile = self._current_profile()
         self._tabs.blockSignals(True)
         self._tabs.setCurrentIndex(1 if self._editing else 0)
         self._tabs.setTabEnabled(1, self._alignment is not None)
@@ -385,6 +474,45 @@ class ProfileView(QtWidgets.QWidget):
             return []
         return [o for o in doc.Objects if _is_profile_obj(o)
                 and getattr(o, "ParentAxis", None) is self._alignment]
+
+    def open_table_dialog(self, profile=None):
+        """The table view of a profile (one window per profile)."""
+        profile = profile or self._current_profile()
+        if profile is None:
+            found = self._profiles()
+            profile = found[0] if found else None
+        if profile is None:
+            self._status.setText("There is no profile yet - create one first.")
+            return None
+        from Views.ProfileTable import ProfileTableDialog
+        if not hasattr(self, "_table_dialogs"):
+            self._table_dialogs = {}
+        dlg = self._table_dialogs.get(profile.Name)
+        try:
+            if dlg is not None and dlg.isVisible():
+                dlg.raise_()
+                dlg.activateWindow()
+                return dlg
+        except RuntimeError:
+            pass
+        dlg = ProfileTableDialog(profile, profile_view=self, parent=self)
+        dlg.setAttribute(Qt.WA_DeleteOnClose)
+        self._table_dialogs[profile.Name] = dlg
+        dlg.show()
+        return dlg
+
+    def open_style_dialog(self, profile=None):
+        profile = profile or self._current_profile()
+        if profile is None:
+            found = self._profiles()
+            profile = found[0] if found else None
+        if profile is None:
+            self._status.setText("There is no profile yet - create one first.")
+            return None
+        from Views.ProfileStyleDialog import ProfileStyleDialog
+        self._style_dialog = ProfileStyleDialog(profile, parent=self)
+        self._style_dialog.show()
+        return self._style_dialog
 
     def _panel_kind(self):
         return self._panel._kind.currentText() if hasattr(self, "_panel") else "Function"
@@ -456,16 +584,49 @@ class ProfileView(QtWidgets.QWidget):
     def _load_alignment(self, alignment):
         self._alignment = alignment
         self._rebuild_scene(alignment)
-        QtCore.QTimer.singleShot(50, self._fit_all)
+        QtCore.QTimer.singleShot(50, self._initial_view)
+
+    def _content_rect(self):
+        """Scene rectangle of what the view is about: the alignment length in
+        x, the elevations of its profiles in y. Computed from the PVI, not
+        from the scene items (texts that keep their pixel size would inflate
+        the bounding rectangle and shift the centre)."""
+        total = float(getattr(self._scene, "_total", 0.0))
+        zs = []
+        for obj in self._profiles():
+            try:
+                zs.extend(float(p.y) for p in obj.PVIPoints)
+            except Exception:
+                pass
+        if self._alignment is not None and not zs:
+            zs = [float(p.z) for p in self._alignment.Points] or [0.0]
+        if not zs:
+            zs = [0.0]
+        vex = self._vexag()
+        y0, y1 = -(max(zs) * vex), -(min(zs) * vex)
+        if y1 - y0 < 1e-6:
+            y0, y1 = y0 - 5.0 * vex, y1 + 5.0 * vex
+        return QRectF(0.0, y0, max(total, 1.0), y1 - y0)
+
+    def _initial_view(self):
+        """First time: the default scales (1:100 / 1:100) centred on the
+        alignment and its profiles; later loads keep the scale and only bring
+        the content into view when it is off screen."""
+        rect = self._content_rect()
+        centre = rect.center()
+        if not self._scale_default_done:
+            self._scale_default_done = True
+            self._scale.apply_defaults(centre=centre)
+            return
+        visible = self._view.mapToScene(self._view.viewport().rect()).boundingRect()
+        if not visible.intersects(rect):
+            self._view.centerOn(centre)
 
     def _fit_all(self):
-        rect = self._scene.itemsBoundingRect()
-        if not rect.isNull():
-            m = max(rect.width() * 0.05, rect.height() * 0.15, 5.0)
-            rect = rect.adjusted(-m, -m * 3, m, m * 3)
-        else:
-            rect = QRectF(0, -10, 500, 20)
-        self._view.fitInView(rect, Qt.IgnoreAspectRatio)
+        rect = self._content_rect()
+        m = max(rect.width() * 0.05, rect.height() * 0.15, 5.0)
+        rect = rect.adjusted(-m, -m * 3, m, m * 3)
+        self._scale.fit_rect(rect)
 
     def _vexag(self):
         return self._spin_vexag.value()
@@ -473,6 +634,8 @@ class ProfileView(QtWidgets.QWidget):
     def _on_vexag_changed(self, val):
         if self._alignment:
             self._rebuild_scene(vexag=val)
+            self._annot.convert_now()
+            self._annot.refresh()
             QtCore.QTimer.singleShot(30, self._fit_all)
 
     def _on_cursor_moved(self, scene_x, scene_y):
@@ -480,13 +643,15 @@ class ProfileView(QtWidgets.QWidget):
         s   = scene_x
         z   = -scene_y / self._vexag()   # invert display scale and flip Y
 
-        text = "  s: %.2f m" % s
+        import InfraUnits as U
+        u = U.length_unit()
+        text = "  s: %s %s" % (U.fmt_length(s, 2), u)
         if self._alignment and len(self._alignment.Points) >= 2:
             try:
                 from CoordinateManager.CoordinateManager import CoordinateManager
                 cm    = CoordinateManager(self._alignment)
                 label = cm.station_label(max(0.0, s))
-                text  = "  %s   s: %.2f m   z: %.3f m" % (label, s, z)
+                text  = "  %s   s: %s %s   z: %s %s" % (label, U.fmt_length(s, 2), u, U.fmt_length(z), u)
                 from Views.CoordSystems import describe_point
                 text += "   |   " + describe_point(
                     cm.station_to_world(max(0.0, s), 0.0, z))
@@ -509,6 +674,8 @@ class ProfileScene(QtWidgets.QGraphicsScene):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setBackgroundBrush(QBrush(COLOR_BG))
+        # Fixed huge scene rect: the view pans freely (middle button)
+        self.setSceneRect(-1e6, -1e6, 2e6, 2e6)
 
         self._layer_grid     = self.createItemGroup([])
         self._layer_grade    = self.createItemGroup([])
@@ -516,6 +683,8 @@ class ProfileScene(QtWidgets.QGraphicsScene):
         self._layer_labels   = self.createItemGroup([])
 
         self._show_grid     = True
+        self._total         = 0.0      # alignment length (m), for the view's grid
+        self._start         = 0.0      # StartStation (m)
         self._show_axis_z   = False
         self._show_sections = True
         self._alignment     = None
@@ -527,6 +696,7 @@ class ProfileScene(QtWidgets.QGraphicsScene):
         self._alignment = alignment
         self._vexag     = vexag
         self.clear()
+        self.setSceneRect(-1e6, -1e6, 2e6, 2e6)
 
         self._layer_grid     = self.createItemGroup([])
         self._layer_grade    = self.createItemGroup([])
@@ -540,6 +710,8 @@ class ProfileScene(QtWidgets.QGraphicsScene):
 
         from CoordinateManager.CoordinateManager import CoordinateManager
         self._cm = CoordinateManager(alignment)
+        self._total = float(self._cm.total_length())
+        self._start = float(self._cm.start_station())
 
         self._draw_grid()
         self._draw_grade_line()
@@ -552,8 +724,11 @@ class ProfileScene(QtWidgets.QGraphicsScene):
     # -------------------------------------------------------------------------
 
     def _draw_grid(self):
-        if not self._show_grid:
-            return
+        # The grid and the rulers are painted by ProfileGraphicsView now:
+        # infinite vertically, limited to the alignment length horizontally,
+        # with the elevations along the side edges and the distances along
+        # the top and bottom edges (see drawBackground / paintEvent there).
+        return
 
         total = self._cm.total_length()
 
@@ -763,20 +938,65 @@ class ProfileScene(QtWidgets.QGraphicsScene):
                 continue
             self._draw_one_profile(obj)
 
+    def _label(self, text, x, y, d, default_color, line_angle=0.0):
+        """A text next to the point (x, y) (scene units): font, colour, angle
+        (against the sheet or the profile line), offset in pixels and side
+        come from the detail record `d`. The text keeps its size at any zoom."""
+        from InfraProfile.ProfileStyle import text_rotation
+        font = QFont(d["font"])
+        font.setPointSizeF(d["font_size"])
+        font.setBold(d["bold"])
+        font.setItalic(d["italic"])
+        font.setUnderline(d["underline"])
+        item = self.addSimpleText(text, font)
+        col = d["text_color"]
+        color = QColor(int(col[0] * 255), int(col[1] * 255), int(col[2] * 255)) \
+            if col is not None else default_color
+        item.setBrush(QBrush(color))
+        item.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations, True)
+        item.setPos(x, y)
+        rot = text_rotation(line_angle, d["angle"], d["angle_ref"])
+        rect = item.boundingRect()
+        w, h = rect.width(), rect.height()
+        sign = 1.0 if d["text_side"] == "Above" else -1.0
+        dist = d["text_offset"] + h / 2.0
+        th = math.radians(rot)
+        vx, vy = 0.0, -sign * dist
+        ox = vx * math.cos(th) - vy * math.sin(th)
+        oy = vx * math.sin(th) + vy * math.cos(th)
+        tr = QTransform()
+        tr.translate(ox, oy)
+        tr.rotate(rot)
+        tr.translate(-w / 2.0, -h / 2.0)
+        item.setTransform(tr)
+        item.setZValue(22)
+        self._layer_labels.addToGroup(item)
+        return item
+
     def _draw_one_profile(self, obj):
-        """Draw a single Profile object: design line + PVI dots."""
-        from InfraProfile.ProfileGeometry import sample_pieces
+        """Draw a single Profile object: design line, PVI marks and the texts
+        (elevations, grades, stations, curve data) of its style."""
+        import json
+        from InfraProfile import ProfileStyle as PS
+        from InfraProfile import ProfileTable as PT
+        from InfraProfile import ProfileGeometry as G
         pvi = list(obj.PVIPoints)
         if len(pvi) < 2:
             return
         try:
-            pieces = sample_pieces(obj.Proxy.chain(obj), 1.0)
+            chain = obj.Proxy.chain(obj)
+            pieces = G.sample_pieces(chain, 1.0)
         except Exception as e:
             App.Console.PrintWarning("[ProfileView] chain error: %s" % str(e) + chr(10))
             return
 
-        pen = QPen(COLOR_PROFILE, PROFILE_WIDTH)
+        style = PS.read_style(obj)
+        r, g, b = style["LineColor"]
+        color = QColor(int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
+        pen = QPen(color, style["LineWidth"])
         pen.setCosmetic(True)
+        pen.setStyle({"Solid": Qt.SolidLine, "Dash": Qt.DashLine, "Dot": Qt.DotLine,
+                      "DashDot": Qt.DashDotLine}.get(style["LineStyle"], Qt.SolidLine))
         for path in pieces:             # a deleted figure leaves a break
             poly = QPainterPath()
             for i, (s, z) in enumerate(path):
@@ -787,19 +1007,91 @@ class ProfileScene(QtWidgets.QGraphicsScene):
                     poly.lineTo(s, y)
             item = self.addPath(poly, pen)
             item.setZValue(13)
+            item.setData(1, obj.Name)          # click = select this profile
             self._layer_profiles.addToGroup(item)
 
-        # curve markers: small ticks where a vertical curve starts / ends
-        pen_pt   = QPen(COLOR_PROFILE_PVI, 1)
-        pen_pt.setCosmetic(True)
-        brush_pt = QBrush(COLOR_PROFILE_PVI)
-        r = 2.0
-        for p in pvi:
-            s = float(p.x)
-            y = -(float(p.y) * self._vexag)
-            dot = self.addEllipse(s - r, y - r, r * 2, r * 2, pen_pt, brush_pt)
-            dot.setZValue(14)
-            self._layer_profiles.addToGroup(dot)
+        dark = color.darker(150)
+        if style["ShowPVI"]:
+            pen_pt = QPen(dark, 1)
+            pen_pt.setCosmetic(True)
+            brush_pt = QBrush(dark)
+            r_px = max(style["PVISize"], 1.0) / 2.0
+            for p in pvi:
+                dot = QtWidgets.QGraphicsEllipseItem(-r_px, -r_px, 2 * r_px, 2 * r_px)
+                dot.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations, True)
+                dot.setPen(pen_pt)
+                dot.setBrush(brush_pt)
+                dot.setPos(float(p.x), -(float(p.y) * self._vexag))
+                dot.setZValue(14)
+                self.addItem(dot)
+                self._layer_profiles.addToGroup(dot)
+
+        det = style["detail"]
+        try:
+            start = float(obj.ParentAxis.StartStation)
+        except Exception:
+            start = 0.0
+        try:
+            curves = json.loads(obj.PVICurves) if obj.PVICurves else {}
+        except Exception:
+            curves = {}
+        pts = G.normalize_points(pvi, obj.ProfileKind)
+        rows = PT.rows_from_model(pts, curves)
+        comp = PT.computed_columns(rows)
+
+        # elevations and stations at the PVI
+        for i, (s, z) in enumerate(pts):
+            x, y = s, -(z * self._vexag)
+            if style["ShowElevations"]:
+                self._label(PS.elevation_text(style, z, s, s + start), x, y,
+                            det["elevation"], dark)
+            if style["ShowStations"]:
+                self._label(PS.station_text(style, s + start), x, y,
+                            det["station"], dark)
+
+        # grades on the tangents
+        if style["ShowGrades"]:
+            for e in chain:
+                if e.element_type != "Line":
+                    continue
+                p0, p1 = e.point_at(0.0), e.point_at(e.length)
+                ds = p1.x - p0.x
+                if abs(ds) < 1e-6:
+                    continue
+                grade = (p1.y - p0.y) / ds
+                mx, mz = (p0.x + p1.x) / 2.0, (p0.y + p1.y) / 2.0
+                ang = math.degrees(math.atan2((p1.y - p0.y) * self._vexag, ds))
+                self._label(PS.grade_text(style, grade), mx, -(mz * self._vexag),
+                            det["grade"], dark, line_angle=ang)
+
+        # curve data at the middle of every vertical curve
+        if style["ShowCurveData"]:
+            groups = {}
+            for e in chain:
+                pi = getattr(e, "pi_index", None)
+                if pi is not None and e.element_type != "Line":
+                    groups.setdefault(pi, []).append(e)
+            for idx, group in groups.items():
+                if idx >= len(rows):
+                    continue
+                kind = rows[idx]["curve"]
+                if kind == PT.CURVE_NONE:
+                    continue
+                total = sum(e.length for e in group)
+                acc, mid = 0.0, None
+                for e in group:
+                    if acc + e.length >= total / 2.0:
+                        mid = e.point_at(total / 2.0 - acc)
+                        break
+                    acc += e.length
+                if mid is None:
+                    continue
+                c = comp[idx]
+                text = PS.curve_text(
+                    style, "Parabola" if kind == "Parabola" else ("Curve" if kind == "Arc" else "Transition"),
+                    length=c["curve_length"] or 0.0, radius=rows[idx]["radius"],
+                    k=c["k"], tangent=c["tangent"], a=c["a"])
+                self._label(text, mid.x, -(mid.y * self._vexag), det["curve"], dark)
 
     # -------------------------------------------------------------------------
     #  Section markers
@@ -909,6 +1201,185 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
 
     coord_changed = QtCore.Signal(float, float)
 
+    # grid and rulers (painted here, not in the scene)
+    show_grid = True
+    show_elevation_labels = True
+    show_distance_labels = True
+
+    def set_grid(self, on):
+        self.show_grid = bool(on)
+        self.viewport().update()
+
+    def set_elevation_labels(self, on):
+        self.show_elevation_labels = bool(on)
+        self.viewport().update()
+
+    def set_distance_labels(self, on):
+        self.show_distance_labels = bool(on)
+        self.viewport().update()
+
+    def _geom(self):
+        """(length m, exaggeration, start station m, px per metre horizontally,
+        px per metre of elevation) of the current view."""
+        sc = self.scene()
+        length = float(getattr(sc, "_total", 0.0))
+        vex = float(getattr(sc, "_vexag", 1.0))
+        start = float(getattr(sc, "_start", 0.0))
+        t = self.transform()
+        return length, vex, start, abs(t.m11()), abs(t.m22()) * vex
+
+    @staticmethod
+    def _step_for(px_per_unit, min_px):
+        """Smallest nice step (display units) that is at least min_px wide."""
+        import InfraUnits as U
+        for st in U.nice_steps():
+            if st * px_per_unit >= min_px:
+                return st
+        return U.nice_steps()[-1]
+
+    @staticmethod
+    def _multiples(lo, hi, step, limit=3000):
+        """Multiples of `step` in [lo, hi]."""
+        import math
+        out = []
+        k = math.ceil(lo / step - 1e-9)
+        while k * step <= hi + 1e-9 and len(out) < limit:
+            out.append(k * step)
+            k += 1
+        return out
+
+    def _grid_steps(self):
+        """(major_station, minor_station or None, major_z, minor_z or None)
+        in DISPLAY units."""
+        import InfraUnits as U
+        length, vex, start, sx, sy = self._geom()
+        k = U.length_factor()
+        ms = self._step_for(sx / k, 90.0) if sx > 0 else 100.0
+        mz = self._step_for(sy / k, 50.0) if sy > 0 else 1.0
+        mins = ms / 5.0 if sx > 0 and ms / 5.0 * sx / k >= 14.0 else None
+        minz = mz / 5.0 if sy > 0 and mz / 5.0 * sy / k >= 12.0 else None
+        return ms, mins, mz, minz
+
+    def drawBackground(self, painter, rect):
+        super().drawBackground(painter, rect)
+        if not self.show_grid:
+            return
+        import InfraUnits as U
+        length, vex, start, sx, sy = self._geom()
+        if length <= 0 or sx <= 0 or sy <= 0 or vex <= 0:
+            return
+        k = U.length_factor()
+        x0, x1 = max(rect.left(), 0.0), min(rect.right(), length)
+        ms, mins, mz, minz = self._grid_steps()
+        painter.save()
+        minor = QPen(COLOR_GRID, 0)
+        major = QPen(COLOR_GRID_MAJOR, 0)
+        edge = QPen(QColor(120, 120, 120), 0)
+        top, bottom = rect.top(), rect.bottom()
+        if x1 >= x0:
+            # vertical lines: stations, infinite vertically, only within the alignment
+            for step, pen in ((mins, minor), (ms, major)):
+                if not step:
+                    continue
+                painter.setPen(pen)
+                for v in self._multiples((start + x0) * k, (start + x1) * k, step):
+                    x = v / k - start
+                    painter.drawLine(QPointF(x, top), QPointF(x, bottom))
+            # horizontal lines: elevations, only between the alignment's ends
+            z_lo = -bottom / vex * k
+            z_hi = -top / vex * k
+            for step, pen in ((minz, minor), (mz, major)):
+                if not step:
+                    continue
+                painter.setPen(pen)
+                for v in self._multiples(z_lo, z_hi, step):
+                    y = -(v / k) * vex
+                    painter.drawLine(QPointF(x0, y), QPointF(x1, y))
+        # the ends of the alignment
+        painter.setPen(edge)
+        if rect.left() <= 0 <= rect.right():
+            painter.drawLine(QPointF(0, top), QPointF(0, bottom))
+        if rect.left() <= length <= rect.right():
+            painter.drawLine(QPointF(length, top), QPointF(length, bottom))
+        painter.restore()
+
+    def ruler_values(self):
+        """What the rulers show: {"stations": [(value, screen_x)], "elevations":
+        [(value, screen_y)], "station_step", "elevation_step"} - values in the
+        document's unit. Stations only inside the alignment."""
+        import InfraUnits as U
+        length, vex, start, sx, sy = self._geom()
+        out = {"stations": [], "elevations": [], "station_step": None, "elevation_step": None}
+        if length <= 0 or sx <= 0 or sy <= 0 or vex <= 0:
+            return out
+        k = U.length_factor()
+        vp = self.viewport()
+        w, h = vp.width(), vp.height()
+        ms, _mins, mz, _minz = self._grid_steps()
+        out["station_step"], out["elevation_step"] = ms, mz
+        lo = max(0.0, self.mapToScene(0, 0).x())
+        hi = min(length, self.mapToScene(w, 0).x())
+        if hi >= lo:
+            for v in self._multiples((start + lo) * k, (start + hi) * k, ms):
+                out["stations"].append((v, self.mapFromScene(QPointF(v / k - start, 0)).x()))
+        z_lo = -self.mapToScene(0, h).y() / vex * k
+        z_hi = -self.mapToScene(0, 0).y() / vex * k
+        for v in self._multiples(z_lo, z_hi, mz):
+            out["elevations"].append((v, self.mapFromScene(QPointF(0, -(v / k) * vex)).y()))
+        return out
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not (self.show_elevation_labels or self.show_distance_labels):
+            return
+        import math
+        import InfraUnits as U
+        rv = self.ruler_values()
+        if rv["station_step"] is None:
+            return
+        vp = self.viewport()
+        w, h = vp.width(), vp.height()
+        p = QtGui.QPainter(vp)
+        font = QFont("Arial")
+        font.setPointSizeF(8.0)
+        p.setFont(font)
+        fm = p.fontMetrics()
+        band = QColor(255, 255, 255, 190)
+        ink = QColor(70, 70, 70)
+
+        def decimals(step):
+            return 0 if step >= 1.0 else int(min(4, math.ceil(-math.log10(step) - 1e-9)))
+
+        th = fm.height() + 4
+        if self.show_distance_labels:
+            p.fillRect(0, 0, w, th, band)
+            p.fillRect(0, h - th, w, th, band)
+            nd = decimals(rv["station_step"])
+            p.setPen(ink)
+            for v, x in rv["stations"]:
+                text = "%.*f" % (nd, v)
+                tw = fm.horizontalAdvance(text)
+                p.drawText(int(x - tw / 2), fm.ascent() + 2, text)
+                p.drawText(int(x - tw / 2), h - th + fm.ascent() + 2, text)
+            unit = U.length_unit()
+            p.drawText(w - fm.horizontalAdvance(unit) - 4, fm.ascent() + 2, unit)
+        if self.show_elevation_labels:
+            nd0 = decimals(rv["elevation_step"])
+            widest = max([fm.horizontalAdvance("%.*f" % (nd0, v)) for v, y in rv["elevations"]] or [0])
+            lw = widest + 10
+            p.fillRect(0, th, lw, h - 2 * th, band)
+            p.fillRect(w - lw, th, lw, h - 2 * th, band)
+            nd = decimals(rv["elevation_step"])
+            p.setPen(ink)
+            for v, y in rv["elevations"]:
+                if y < th + 2 or y > h - th - 2:
+                    continue
+                text = "%.*f" % (nd, v)
+                tw = fm.horizontalAdvance(text)
+                p.drawText(3, int(y + fm.ascent() / 2 - 1), text)
+                p.drawText(w - tw - 3, int(y + fm.ascent() / 2 - 1), text)
+        p.end()
+
     def __init__(self, scene, parent=None):
         super().__init__(scene, parent)
         self.setRenderHint(QtGui.QPainter.Antialiasing)
@@ -919,23 +1390,26 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
+        # The rulers are painted over the viewport; scrolling blits the old
+        # pixels, which would drag stale ruler bands and leave half of the
+        # field unpainted - repaint everything on every change.
+        self.setViewportUpdateMode(QtWidgets.QGraphicsView.FullViewportUpdate)
 
         self._panning   = False
         self._pan_start = QtCore.QPoint()
 
     def wheelEvent(self, event):
         """
-        Normal wheel = zoom both axes.
-        Ctrl + wheel = zoom horizontal only (stretch station axis).
-        Shift + wheel = zoom vertical only (stretch elevation axis).
+        Wheel = zoom about the cursor. The declared scales (and so the ratio
+        between the horizontal and the vertical one) do not change.
         """
         factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15
-        mods   = event.modifiers()
+        self._wheel_zoom(factor)
 
-        if mods & Qt.ControlModifier:
-            self.scale(factor, 1.0)   # horizontal only
-        elif mods & Qt.ShiftModifier:
-            self.scale(1.0, factor)   # vertical only
+    def _wheel_zoom(self, factor):
+        ov = getattr(self.parent(), "_scale", None)
+        if ov is not None:
+            ov.wheel_zoom(self, factor)
         else:
             self.scale(factor, factor)
 
@@ -1000,8 +1474,31 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
             em.handle_move(event, pt.x(), pt.y())
         super().mouseMoveEvent(event)
 
+    def _profile_name_at(self, pos):
+        """Name of the profile whose line is under the widget position."""
+        rect = self.mapToScene(QtCore.QRect(pos.x() - 5, pos.y() - 5, 10, 10))
+        for item in self.scene().items(rect.boundingRect()):
+            name = item.data(1)
+            if name:
+                return name
+        return None
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        owner = self.parent()
+        if hasattr(owner, "_activated"):
+            owner._activated()
+
     def _handle_click(self, event):
-        """Click on section marker -> activate it in bus."""
+        """Click on a profile line -> select it; on a section marker ->
+        activate it in bus; on empty space (Drawing mode) -> deselect."""
+        owner = self.parent()
+        name = self._profile_name_at(event.pos())
+        doc = App.ActiveDocument
+        prof = doc.getObject(name) if (name and doc) else None
+        if prof is not None and hasattr(owner, "select_profile"):
+            owner.select_profile(prof)
+            return
         pt    = self.mapToScene(event.pos())
         items = self.scene().items(QRectF(pt.x() - 3, pt.y() - 50, 6, 100))
 
@@ -1017,6 +1514,9 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
                         from Views.ViewSyncBus import get_bus
                         get_bus().set_active_section(obj, source=self)
                 break
+        else:
+            if hasattr(owner, "clear_selection") and not getattr(owner, "_editing", False):
+                owner.clear_selection()
 
 
 # -------------------------------------------------------------------------

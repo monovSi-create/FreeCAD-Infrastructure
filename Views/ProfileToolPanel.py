@@ -186,6 +186,12 @@ class ProfileToolPanel(QtWidgets.QWidget):
         self._kind.currentTextChanged.connect(self.kind_changed.emit)
         pv.addWidget(self._kind)
         for action, text, tip in (
+            ("table", "Table view...",
+             "Open the selected profile as a table: PVI, curves, grades, K; "
+             "build a profile row by row"),
+            ("style", "Display settings...",
+             "Colour, width and line type of the profile, PVI marks, and the "
+             "look of the elevations, grades, stations and curve data"),
             ("new_profile", "New profile",
              "Create a profile on this alignment and start adding points"),
             ("clear", "Delete all geometry",

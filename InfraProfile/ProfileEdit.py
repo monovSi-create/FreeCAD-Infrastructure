@@ -127,3 +127,99 @@ def suggest_curve(points, idx, kind):
     if kind == CURVE_ARC:
         return {"radius": radius}
     return {"radius": radius, "spiral": round(max(5.0, min(room / 6.0, radius / 4.0)), 1)}
+
+
+# -------------------------------------------------------------------------
+#  Curve handles: the value a cursor position means
+# -------------------------------------------------------------------------
+
+import math
+
+from InfraAlignment import AlignmentConstruction as _C
+
+
+def _grades(points, idx):
+    a, b, c = points[idx - 1], points[idx], points[idx + 1]
+    da, dc = b[0] - a[0], c[0] - b[0]
+    if da <= 1e-9 or dc <= 1e-9:
+        return None
+    return (b[1] - a[1]) / da, (c[1] - b[1]) / dc, min(da, dc)
+
+
+def curve_param_from_cursor(points, idx, kind, z_cursor):
+    """Dragging the handle at the middle of a curve: the vertical distance of
+    the handle from the PVI fixes the curve. Returns {"length": L} for a
+    parabola or {"radius": R} for an arc / transition (clamped so the curve
+    fits between the neighbouring PVI), or None when the grades do not turn."""
+    g = _grades(points, idx)
+    if g is None:
+        return None
+    g1, g2, room = g
+    e = abs(z_cursor - points[idx][1])
+    if kind == CURVE_PARABOLA:
+        dg = abs(g2 - g1)
+        if dg < 1e-9:
+            return None
+        return {"length": round(min(max(8.0 * e / dg, 1.0), room), 3)}
+    delta = abs(math.atan(g2) - math.atan(g1))
+    if delta < 1e-9:
+        return None
+    sec = 1.0 / math.cos(delta / 2.0) - 1.0
+    r = e / sec if sec > 1e-12 else 1e9
+    r = min(max(r, 1.0), room / math.tan(delta / 2.0))
+    return {"radius": round(r, 3)}
+
+
+# -------------------------------------------------------------------------
+#  Drawing a curve by a click (tangent to the last grade, like in the plan)
+# -------------------------------------------------------------------------
+
+def construct_curve(points, curves, kind, tool, s, z):
+    """Add a curve figure that starts at the last PVI tangent to the last
+    grade and ends at the clicked point. tool: "arc" | "transition" |
+    "parabola". Returns (points, curves) with (s, z) pairs. ValueError with a
+    readable message when it cannot be drawn."""
+    pts = [(float(p[0]), float(p[1])) for p in points]
+    cur = copy.deepcopy(curves)
+    if len(pts) < 2:
+        raise ValueError("Draw a straight first - a curve starts tangent to the last grade.")
+    p0, prev = pts[-1], pts[-2]
+    dx, dz = p0[0] - prev[0], p0[1] - prev[1]
+    if tool == "parabola":
+        if kind != KIND_FUNCTION:
+            raise ValueError("A parabola needs a Function profile.")
+        if abs(dx) < 1e-9:
+            raise ValueError("The last figure is a vertical jump; draw a grade first.")
+        x = s - p0[0]
+        if x <= 1e-6:
+            raise ValueError("Curves are drawn forward from the last point.")
+        g1 = dz / dx
+        pvi = (p0[0] + x / 2.0, p0[1] + g1 * x / 2.0)
+        pts.append(pvi)
+        cur[str(len(pts) - 1)] = {"type": "Parabola", "length": round(x, 6)}
+        pts.append((float(s), float(z)))
+        return pts, cur
+    if kind == KIND_FUNCTION and s <= p0[0] + 1e-6:
+        raise ValueError("Curves are drawn forward from the last point.")
+    n = math.hypot(dx, dz)
+    if n < 1e-9:
+        raise ValueError("The last segment has no direction.")
+    t = (dx / n, dz / n)
+    info = _C.tangent_arc(p0, t, (float(s), float(z)))
+    if info is None:
+        raise ValueError("That point cannot be reached by a curve tangent to the last grade.")
+    if info == "straight":
+        pts.append((float(s), float(z)))
+        return pts, cur
+    pi_index = len(pts)
+    pts.append((info["pi"][0], info["pi"][1]))
+    pts.append((info["end"][0], info["end"][1]))
+    entry = {"type": "Arc", "radius": float(info["radius"])}
+    if tool == "transition":
+        sp = round(max(5.0, min(info["radius"] / 4.0, info["tl"] * 0.8)), 1)
+        entry["spiral_in"] = sp
+        entry["spiral_out"] = sp
+        t_out = info["t_out"]
+        pts.append((pts[-1][0] + t_out[0] * sp, pts[-1][1] + t_out[1] * sp))
+    cur[str(pi_index)] = entry
+    return pts, cur

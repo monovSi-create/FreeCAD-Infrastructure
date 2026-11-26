@@ -88,6 +88,7 @@ class PlanView(QtWidgets.QWidget):
         self._builder = None      # AlignmentBuilder, created on first use
         self._add_preview_items = []  # temp scene items for add_points preview
         self._mode = "drawing"    # "drawing" | "edit"  (see set_mode)
+        self._sel_alignment = None   # the alignment the user selected (Tab -> Edit)
         self._last_cursor = None  # last world point under the cursor
         self._pick = None         # station pick in progress (see pick_station)
         self._prepend = None      # "extend at start" bookkeeping
@@ -463,6 +464,11 @@ class PlanView(QtWidgets.QWidget):
         self._view.coord_changed.connect(self._on_cursor_moved)
         from Views.CoordSystems import install_tab_cycle
         install_tab_cycle(self, self._view)   # Tab = next coordinate system
+        from Views.ViewScale import ScaleOverlay
+        self._scale = ScaleOverlay(self._view, "plan")     # "Scale 1:N", lower left
+        from Views.Annotative import AnnotativeManager
+        self._annot = AnnotativeManager(self._scene, self._scale, self)
+        self._scale_default_done = False
 
         # Left tool panel (always visible) + graphics view side by side.
         # NOTE: PlanGraphicsView finds its PlanView through self.parent(),
@@ -506,11 +512,11 @@ class PlanView(QtWidgets.QWidget):
 
         # Zoom in / out
         act_zi = QtWidgets.QAction("Zoom +", self)
-        act_zi.triggered.connect(lambda: self._view.scale(1.25, 1.25))
+        act_zi.triggered.connect(lambda: self._scale.wheel_zoom(self._view, 1.25))
         tb.addAction(act_zi)
 
         act_zo = QtWidgets.QAction("Zoom -", self)
-        act_zo.triggered.connect(lambda: self._view.scale(0.8, 0.8))
+        act_zo.triggered.connect(lambda: self._scale.wheel_zoom(self._view, 0.8))
         tb.addAction(act_zo)
 
         tb.addSeparator()
@@ -651,6 +657,8 @@ class PlanView(QtWidgets.QWidget):
         if mode == "drawing" and self._input_mode == "add_points":
             self._stop_add_points()
         self._mode = mode
+        if mode == "edit":
+            self._sel_alignment = self._alignment      # editing implies a selection
         em = self._ensure_edit_mode()
         em.before_rebuild()
         self._scene.set_vertices_visible(mode == "edit")
@@ -786,6 +794,78 @@ class PlanView(QtWidgets.QWidget):
     def _on_selection_changed(self, event):
         objects = event.data.get("objects", [])
         self._scene.highlight_objects(objects)
+        # a selection made elsewhere (model tree, another view)
+        found = None
+        for o in objects:
+            if hasattr(o, "AlignmentType") and hasattr(o, "Elements"):
+                found = o
+                break
+        self._sel_alignment = found
+        if found is not None and found is not self._alignment and self._mode == "drawing":
+            self.activate_alignment(found)
+
+    # -------------------------------------------------------------------------
+    #  Selection and Tab
+    # -------------------------------------------------------------------------
+
+    def _alignment_selected(self):
+        """True when the user has an alignment selected: clicked in the plan,
+        picked in the model tree, or being edited."""
+        a = self._alignment
+        if a is None:
+            return False
+        try:
+            if self._sel_alignment is not None and self._sel_alignment.Name == a.Name:
+                return True
+            return any(o.Name == a.Name for o in Gui.Selection.getSelection())
+        except Exception:
+            return False
+
+    def select_alignment(self, alignment):
+        """The user clicked an alignment: select and activate it."""
+        self._sel_alignment = alignment
+        if alignment is not self._alignment:
+            self.activate_alignment(alignment)
+        else:
+            try:
+                Gui.Selection.clearSelection()
+                Gui.Selection.addSelection(alignment)
+            except Exception:
+                pass
+        from Views.ViewSyncBus import get_bus
+        get_bus().notify_selection([alignment], source=self)
+
+    def clear_selection(self):
+        """A click on empty space in Drawing mode."""
+        if self._sel_alignment is None:
+            return
+        self._sel_alignment = None
+        try:
+            Gui.Selection.clearSelection()
+        except Exception:
+            pass
+        from Views.ViewSyncBus import get_bus
+        get_bus().notify_selection([], source=self)
+
+    def on_tab(self):
+        """Tab: with an alignment selected it switches Drawing <-> Edit; with
+        nothing selected it is left to the coordinate-system cycle."""
+        if self._mode == "edit":
+            self.set_mode("drawing")
+            return True
+        if self._alignment_selected():
+            self.set_mode("edit")
+            return True
+        return False
+
+    def _activated(self):
+        """The plan became the active view: World coordinate system."""
+        from Views import CoordSystems as CS
+        CS.activate_view(self, CS.KEY_WORLD)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._activated()
 
     def _on_object_added(self, event):
         obj = event.data.get("object")
@@ -861,7 +941,22 @@ class PlanView(QtWidgets.QWidget):
         else:
             self._edit_mode.deactivate()
 
-        QtCore.QTimer.singleShot(50, self._fit_all)
+        QtCore.QTimer.singleShot(50, self._initial_view)
+
+    def _initial_view(self):
+        """First time: the default scale (1:1000) centred on the drawing.
+        Later loads keep the user's scale and only bring the drawing into
+        view when it is off screen."""
+        if not self._scale_default_done:
+            self._scale_default_done = True
+            self._scale.apply_defaults()
+            return
+        rect = self._scene.itemsBoundingRect()
+        if rect.isNull():
+            return
+        visible = self._view.mapToScene(self._view.viewport().rect()).boundingRect()
+        if not visible.intersects(rect):
+            self._view.centerOn(rect.center())
 
     # -------------------------------------------------------------------------
     #  Toolbar actions
@@ -875,7 +970,7 @@ class PlanView(QtWidgets.QWidget):
             rect = rect.adjusted(-margin, -margin, margin, margin)
         else:
             rect = QRectF(-100, -100, 200, 200)
-        self._view.fitInView(rect, Qt.KeepAspectRatio)
+        self._scale.fit_rect(rect)
 
     def _toggle_grid(self, checked):
         self._scene.set_grid_visible(checked)
@@ -1467,7 +1562,14 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
     def wheelEvent(self, event):
         """Zoom in/out with mouse wheel."""
         factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15
-        self.scale(factor, factor)
+        self._wheel_zoom(factor)
+
+    def _wheel_zoom(self, factor):
+        ov = getattr(self.parent(), "_scale", None)
+        if ov is not None:
+            ov.wheel_zoom(self, factor)
+        else:
+            self.scale(factor, factor)
 
     def mousePressEvent(self, event):
         # Steal keyboard focus so keyPressEvent (X, I, ESC) works after clicking.
@@ -1664,12 +1766,20 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
             doc = App.ActiveDocument
             obj = doc.getObject(name) if (name and doc) else None
             if obj is not None:
-                self.parent().activate_alignment(obj)
+                self.parent().select_alignment(obj)
+            elif self.parent().mode() == "drawing":
+                self.parent().clear_selection()
 
     # -------------------------------------------------------------------------
     # PlanView.keyPressEvent - ESC отменяет режим
     # -------------------------------------------------------------------------
     
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        owner = self.parent()
+        if hasattr(owner, "_activated"):
+            owner._activated()
+
     def keyPressEvent(self, event):
         plan_view = self.parent()
 

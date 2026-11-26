@@ -17,7 +17,7 @@ import FreeCAD as App
 
 from PySide2 import QtWidgets, QtCore
 from PySide2.QtCore import Qt
-from Views.Widgets import NumberSpin
+from Views.Widgets import NumberSpin, LengthSpin
 
 MODE_WHOLE = "whole"
 MODE_AFTER = "after"
@@ -100,7 +100,7 @@ class StationScopeWidget(QtWidgets.QGroupBox):
     # -- helpers -----------------------------------------------------------
 
     def _make_spin(self, value):
-        sp = NumberSpin()
+        sp = LengthSpin()
         sp.setDecimals(3)
         sp.setRange(self._lo, self._hi)
         sp.setValue(min(max(value, self._lo), self._hi))
@@ -224,7 +224,7 @@ class OffsetDialog(QtWidgets.QDialog):
         self._side.addItems(["Right of the direction of travel",
                              "Left of the direction of travel"])
         form.addRow("Side", self._side)
-        self._dist = NumberSpin()
+        self._dist = LengthSpin()
         self._dist.setRange(0.0, 100000.0)
         self._dist.setDecimals(3)
         self._dist.setValue(5.0)
@@ -353,7 +353,7 @@ class StartDialog(QtWidgets.QDialog):
         lay.addWidget(QtWidgets.QLabel("Alignment: <b>%s</b>" % alignment.Label))
         form = QtWidgets.QFormLayout()
 
-        self._station = NumberSpin()
+        self._station = LengthSpin()
         self._station.setRange(-1e9, 1e9)
         self._station.setDecimals(3)
         self._station.setValue(float(alignment.StartStation))
@@ -363,8 +363,8 @@ class StartDialog(QtWidgets.QDialog):
         form.addRow("", self._station_lbl)
 
         p0 = alignment.Points[0] if len(alignment.Points) else None
-        self._x = NumberSpin()
-        self._y = NumberSpin()
+        self._x = LengthSpin()
+        self._y = LengthSpin()
         for sp, v in ((self._x, p0.x if p0 else 0.0), (self._y, p0.y if p0 else 0.0)):
             sp.setRange(-1e9, 1e9)
             sp.setDecimals(3)

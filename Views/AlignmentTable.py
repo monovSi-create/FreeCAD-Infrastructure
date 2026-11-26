@@ -32,7 +32,7 @@ from PySide2.QtCore import Qt
 from InfraAlignment import LayoutTable as T
 from InfraAlignment.AlignmentElements import deserialize_elements
 from InfraAlignment.AlignmentStyle import format_station
-from Views.Widgets import NumberSpin
+from Views.Widgets import NumberSpin, LengthSpin
 
 PI_COLUMNS = ["#", "X", "Y", "Radius", "Spiral in", "Spiral out",
               "PK of PI", "Deflection", "Tangent", "Built R"]
@@ -45,6 +45,19 @@ ELEMENT_COLUMNS = ["#", "Type", "Start PK", "End PK", "Length", "Radius",
 _GREY = QtGui.QColor(238, 238, 238)
 _WARN = QtGui.QColor(255, 224, 170)
 _BAD = QtGui.QColor(255, 190, 190)
+
+
+def _len(v, nd=3):
+    """A model length (metres) as text in the document's unit."""
+    import InfraUnits as U
+    return U.fmt_length(v, nd)
+
+
+def _headers(columns, length_columns):
+    import InfraUnits as U
+    unit = U.length_unit()
+    return [(c + " [" + unit + "]") if i in length_columns else c
+            for i, c in enumerate(columns)]
 
 
 def _fmt(v, nd=3):
@@ -71,8 +84,8 @@ class _StraightDialog(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout(self)
         self.x = self.y = None
         if need_start:
-            self.x = NumberSpin()
-            self.y = NumberSpin()
+            self.x = LengthSpin()
+            self.y = LengthSpin()
             for sp in (self.x, self.y):
                 sp.setRange(-1e9, 1e9)
                 sp.setDecimals(3)
@@ -85,7 +98,7 @@ class _StraightDialog(QtWidgets.QDialog):
         self.bearing.setValue(bearing if bearing is not None else 0.0)
         self.bearing.setToolTip("Azimuth: 0 = North, clockwise")
         form.addRow("Bearing", self.bearing)
-        self.length = NumberSpin()
+        self.length = LengthSpin()
         self.length.setRange(0.001, 1e7)
         self.length.setDecimals(3)
         self.length.setValue(100.0)
@@ -113,7 +126,7 @@ class _CurveDialog(QtWidgets.QDialog):
             self.bearing.setSuffix(" deg")
             self.bearing.setValue(bearing or 0.0)
             form.addRow("Start bearing", self.bearing)
-        self.radius = NumberSpin()
+        self.radius = LengthSpin()
         self.radius.setRange(0.1, 1e7)
         self.radius.setDecimals(3)
         self.radius.setValue(200.0)
@@ -131,8 +144,8 @@ class _CurveDialog(QtWidgets.QDialog):
         self.side = QtWidgets.QComboBox()
         self.side.addItems(["left", "right"])
         form.addRow("Turns to the", self.side)
-        self.s_in = NumberSpin()
-        self.s_out = NumberSpin()
+        self.s_in = LengthSpin()
+        self.s_out = LengthSpin()
         for sp in (self.s_in, self.s_out):
             sp.setRange(0.0, 1e6)
             sp.setDecimals(3)
@@ -186,7 +199,7 @@ class AlignmentTableDialog(QtWidgets.QDialog):
         head.addWidget(self._title)
         head.addSpacing(16)
         head.addWidget(QtWidgets.QLabel("Start station:"))
-        self._start = NumberSpin()
+        self._start = LengthSpin()
         self._start.setRange(-1e9, 1e9)
         self._start.setDecimals(3)
         self._start.setSuffix(" m")
@@ -198,14 +211,14 @@ class AlignmentTableDialog(QtWidgets.QDialog):
 
         self._tabs = QtWidgets.QTabWidget()
         self._pi = QtWidgets.QTableWidget(0, len(PI_COLUMNS))
-        self._pi.setHorizontalHeaderLabels(PI_COLUMNS)
+        self._pi.setHorizontalHeaderLabels(_headers(PI_COLUMNS, (1, 2, 3, 4, 5, 8, 9)))
         self._pi.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self._pi.itemChanged.connect(self._on_item_changed)
         self._pi.itemSelectionChanged.connect(self._on_selected)
         self._pi.horizontalHeader().setStretchLastSection(True)
         self._tabs.addTab(self._pi, "Vertices (PI)")
         self._el = QtWidgets.QTableWidget(0, len(ELEMENT_COLUMNS))
-        self._el.setHorizontalHeaderLabels(ELEMENT_COLUMNS)
+        self._el.setHorizontalHeaderLabels(_headers(ELEMENT_COLUMNS, (4, 5, 6, 7, 8, 9, 13, 14)))
         self._el.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self._el.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self._el.horizontalHeader().setStretchLastSection(True)
@@ -330,14 +343,14 @@ class AlignmentTableDialog(QtWidgets.QDialog):
                 pass
         for i, r in enumerate(self._rows):
             c = self._computed[i] if i < len(self._computed) else {}
-            vals = [str(i), _fmt(r["x"]), _fmt(r["y"]),
-                    _fmt(r["radius"]) if r["radius"] else "",
-                    _fmt(r["spiral_in"]) if r["spiral_in"] else "",
-                    _fmt(r["spiral_out"]) if r["spiral_out"] else "",
+            vals = [str(i), _len(r["x"]), _len(r["y"]),
+                    _len(r["radius"]) if r["radius"] else "",
+                    _len(r["spiral_in"]) if r["spiral_in"] else "",
+                    _len(r["spiral_out"]) if r["spiral_out"] else "",
                     _pk(c.get("station")),
                     "" if c.get("deflection") is None else
                     "%s %s" % (_dms(abs(c["deflection"])), "L" if c["deflection"] > 0 else "R"),
-                    _fmt(c.get("tangent")), _fmt(c.get("built_radius"))]
+                    _len(c.get("tangent")), _len(c.get("built_radius"))]
             for col, text in enumerate(vals):
                 item = t.item(i, col)
                 if item is None:
@@ -369,11 +382,11 @@ class AlignmentTableDialog(QtWidgets.QDialog):
         t.setRowCount(len(rows))
         for i, r in enumerate(rows):
             vals = [str(r["no"]), r["type"], _pk(r["start_station"]), _pk(r["end_station"]),
-                    _fmt(r["length"]), _fmt(r["radius"]),
-                    _fmt(r["start"][0]), _fmt(r["start"][1]), _fmt(r["end"][0]), _fmt(r["end"][1]),
+                    _len(r["length"]), _len(r["radius"]),
+                    _len(r["start"][0]), _len(r["start"][1]), _len(r["end"][0]), _len(r["end"][1]),
                     _fmt(r["bearing_in"], 4), _fmt(r["bearing_out"], 4),
                     "" if r["delta"] is None else _dms(r["delta"]),
-                    _fmt(r["tangent"]), _fmt(r["param_a"]), r["turn"]]
+                    _len(r["tangent"]), _len(r["param_a"]), r["turn"]]
             for col, text in enumerate(vals):
                 item = QtWidgets.QTableWidgetItem(text)
                 if col >= 2 and col != 15:
@@ -418,9 +431,11 @@ class AlignmentTableDialog(QtWidgets.QDialog):
             self._status.setText("Row %d: '%s' is not a number." % (i, item.text()))
             self._status.setStyleSheet("color: #a00;")
             return
+        import InfraUnits as U
+        value = value / U.length_factor()          # typed in the document's unit
         self._rows[i][key] = value
         self._loading = True
-        item.setText(_fmt(value) if (value or key in ("x", "y")) else "")
+        item.setText(_len(value) if (value or key in ("x", "y")) else "")
         item.setBackground(QtGui.QBrush(QtGui.QColor(255, 255, 255)))
         self._loading = False
         self._mark_dirty()

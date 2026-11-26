@@ -16,7 +16,7 @@ import FreeCADGui as Gui
 
 from PySide2 import QtWidgets
 
-from Views.Widgets import NumberSpin
+from Views.Widgets import NumberSpin, LengthSpin
 
 
 def _icons_dir():
@@ -29,7 +29,7 @@ def _type(obj):
 
 
 def _spin(value, lo=-1e9, hi=1e9, decimals=3, suffix=" m"):
-    sp = NumberSpin()
+    sp = LengthSpin() if suffix.strip() == "m" else NumberSpin()
     sp.setRange(lo, hi)
     sp.setDecimals(decimals)
     sp.setValue(value)

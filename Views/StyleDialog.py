@@ -21,7 +21,7 @@ from PySide2 import QtWidgets, QtGui
 from PySide2.QtCore import Qt
 
 from InfraAlignment import AlignmentStyle as AS
-from Views.Widgets import NumberSpin
+from Views.Widgets import NumberSpin, LengthSpin
 
 
 class _ColorField(QtWidgets.QWidget):
@@ -64,7 +64,7 @@ class _ColorField(QtWidgets.QWidget):
 
 
 def _spin(lo, hi, value, decimals=2, suffix=""):
-    sp = NumberSpin()
+    sp = LengthSpin() if suffix.strip() == "m" else NumberSpin()
     sp.setRange(lo, hi)
     sp.setDecimals(decimals)
     sp.setValue(value)

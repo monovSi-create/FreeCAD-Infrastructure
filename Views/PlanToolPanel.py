@@ -16,7 +16,7 @@ import FreeCAD as App
 
 from PySide2 import QtWidgets, QtCore, QtGui
 from PySide2.QtCore import Qt
-from Views.Widgets import NumberSpin
+from Views.Widgets import NumberSpin, LengthSpin
 
 TOOL_SELECT = "select"
 TOOL_NONE = "none"          # no tool: plain editing (all buttons off)
@@ -71,7 +71,7 @@ def _make_icon(tool):
 
 
 def _spin(minimum, maximum, step, decimals, suffix=""):
-    box = NumberSpin()
+    box = LengthSpin() if suffix.strip() == "m" else NumberSpin()
     box.setRange(minimum, maximum)
     box.setSingleStep(step)
     box.setDecimals(decimals)
@@ -294,12 +294,12 @@ class PlanToolPanel(QtWidgets.QWidget):
         g2.addWidget(QtWidgets.QLabel("Step"), 0, 0)
         self._major_step = _spin(1.0, 100000.0, 10.0, 1, " m")
         self._major_step.valueChanged.connect(
-            lambda v: self._write("MajorStep", float(v)))
+            lambda _v: self._write("MajorStep", float(self._major_step.value())))
         g2.addWidget(self._major_step, 0, 1)
         g2.addWidget(QtWidgets.QLabel("Length"), 1, 0)
         self._major_len = _spin(0.5, 1000.0, 1.0, 1, " m")
         self._major_len.valueChanged.connect(
-            lambda v: self._write("MajorTickLength", float(v)))
+            lambda _v: self._write("MajorTickLength", float(self._major_len.value())))
         g2.addWidget(self._major_len, 1, 1)
         form.addLayout(g2)
 
@@ -312,12 +312,12 @@ class PlanToolPanel(QtWidgets.QWidget):
         g3.addWidget(QtWidgets.QLabel("Step"), 0, 0)
         self._minor_step = _spin(1.0, 100000.0, 5.0, 1, " m")
         self._minor_step.valueChanged.connect(
-            lambda v: self._write("MinorStep", float(v)))
+            lambda _v: self._write("MinorStep", float(self._minor_step.value())))
         g3.addWidget(self._minor_step, 0, 1)
         g3.addWidget(QtWidgets.QLabel("Length"), 1, 0)
         self._minor_len = _spin(0.5, 1000.0, 1.0, 1, " m")
         self._minor_len.valueChanged.connect(
-            lambda v: self._write("MinorTickLength", float(v)))
+            lambda _v: self._write("MinorTickLength", float(self._minor_len.value())))
         g3.addWidget(self._minor_len, 1, 1)
         form.addLayout(g3)
 

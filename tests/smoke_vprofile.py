@@ -124,6 +124,61 @@ chain = G.build_profile_chain(pts, E.set_curve({}, 2, E.CURVE_TRANSITION, **E.su
 check(any(isinstance(e, ClothoidElement) for e in chain), "suggested transition builds")
 check(E.suggest_curve(pts, 0, E.CURVE_ARC) is None, "no curve at the ends")
 
+print("[8] curve handles and curves drawn by a click")
+pvh = [(0, 100.0), (200, 104.0), (400, 100.0)]
+r = E.curve_param_from_cursor(pvh, 1, E.CURVE_PARABOLA, 103.0)
+check(r and abs(r["length"] - 200.0) < 1e-6, "parabola length from the cursor: %s" % r)
+r = E.curve_param_from_cursor(pvh, 1, E.CURVE_PARABOLA, 90.0)
+check(r["length"] == 200.0, "length is clamped to the room")
+r = E.curve_param_from_cursor(pvh, 1, E.CURVE_PARABOLA, 103.75)
+check(abs(r["length"] - 8 * 0.25 / 0.04) < 1e-6, "e = 0.25 -> L = 50 (%s)" % r)
+ch = G.build_profile_chain(pvh, E.set_curve({}, 1, E.CURVE_PARABOLA, **r))
+check(abs(G.z_at(ch, 200.0) - (104.0 - 0.25)) < 1e-6, "the handle really sits e below the PVI")
+r = E.curve_param_from_cursor(pvh, 1, E.CURVE_ARC, 103.9)
+delta = 2 * math.atan(0.02)
+exp_r = 0.1 / (1 / math.cos(delta / 2) - 1)
+check(r and abs(r["radius"] - min(exp_r, 200.0 / math.tan(delta / 2))) < 0.01, "arc radius from the cursor: %s (expected %.2f)" % (r, exp_r))
+check(E.curve_param_from_cursor([(0, 0.0), (100, 1.0), (200, 2.0)], 1, E.CURVE_ARC, 5.0) is None, "no curve on a straight")
+
+base = [(0, 100.0), (100, 102.0)]
+p, c = E.construct_curve(base, {}, G.KIND_FUNCTION, "arc", 250.0, 103.0)
+check(len(p) == 4 and "2" in c and c["2"]["type"] == "Arc", "tangent arc: PVI + end appended: %s %s" % (p, c))
+ch = G.build_profile_chain(p, c)
+arc = [e for e in ch if isinstance(e, ArcElement)][0]
+end = arc.point_at(arc.length)
+check(abs(end.x - 250.0) < 1e-6 and abs(end.y - 103.0) < 1e-6, "the arc ends on the clicked point")
+check(abs(G.grade_at(ch, 50.0) - 0.02) < 1e-6, "and starts tangent to the last grade")
+p, c = E.construct_curve(base, {}, G.KIND_FUNCTION, "parabola", 300.0, 101.0)
+check(len(p) == 4 and c["2"]["type"] == "Parabola" and abs(c["2"]["length"] - 200.0) < 1e-6, "parabola: %s" % c)
+ch = G.build_profile_chain(p, c)
+check(any(isinstance(e, G.ParabolaElement) for e in ch), "built as a parabola")
+check(abs(G.z_at(ch, 300.0) - 101.0) < 1e-6, "the parabola passes through the clicked point (%.4f)" % G.z_at(ch, 300.0))
+check(abs(G.grade_at(ch, 101.0) - 0.02) < 1e-3, "tangent to the last grade at its start")
+check(not G.check_function(ch), "still a function of s")
+p, c = E.construct_curve(base, {}, G.KIND_FUNCTION, "transition", 300.0, 104.0)
+check(c["2"].get("spiral_in") and len(p) == 5, "transition: arc with spirals and an exit straight")
+check(any(isinstance(e, ClothoidElement) for e in G.build_profile_chain(p, c)), "spirals built")
+for bad in ((50.0, 101.0, "arc"), (50.0, 101.0, "parabola"), (100.0, 150.0, "arc")):
+    try:
+        E.construct_curve(base, {}, G.KIND_FUNCTION, bad[2], bad[0], bad[1])
+        check(False, "must refuse %s" % (bad,))
+    except ValueError:
+        pass
+try:
+    E.construct_curve(base[:1], {}, G.KIND_FUNCTION, "arc", 50.0, 1.0)
+    check(False, "needs a first grade")
+except ValueError:
+    pass
+try:
+    E.construct_curve(base, {}, G.KIND_POLYLINE, "parabola", 200.0, 100.0)
+    check(False, "parabola needs a function profile")
+except ValueError:
+    pass
+pp, pc = E.construct_curve(base, {}, G.KIND_POLYLINE, "arc", 250.0, 103.0)
+check(len(pp) == 4, "a polyline profile takes arcs too")
+p, c = E.construct_curve(base, {}, G.KIND_FUNCTION, "arc", 200.0, 102.0 + 0.02 * 100)
+check(len(p) == 3 and not c, "a click on the tangent line is just a grade")
+
 print("")
 if failures:
     print("%d FAILURE(S)" % len(failures))

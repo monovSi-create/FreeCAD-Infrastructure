@@ -45,6 +45,11 @@ def ensure_profile_properties(obj):
             "Polyline: any layout in the development plane")
         obj.ProfileKind = list(KINDS)
         obj.ProfileKind = KIND_FUNCTION
+    try:
+        from InfraProfile.ProfileStyle import ensure_style_properties
+        ensure_style_properties(obj)
+    except Exception as e:
+        App.Console.PrintWarning("[Profile] style properties not added: %s" % str(e) + chr(10))
     if "Space" not in names:
         obj.addProperty("App::PropertyLink", "Space", "Profile",
                         "Development space (s, z) of the parent alignment")
@@ -395,8 +400,9 @@ class ProfileFeature:
 
     def onChanged(self, obj, prop):
         """Notify the view bus when geometry-affecting properties change."""
+        from InfraProfile.ProfileStyle import STYLE_PROP_NAMES
         if prop in ("PVIPoints", "ParentAxis", "Baked", "PVICurves",
-                    "ProfileKind", "PVIGaps"):
+                    "ProfileKind", "PVIGaps") or prop in STYLE_PROP_NAMES:
             self._notify_bus(obj)
 
     def _notify_bus(self, obj):

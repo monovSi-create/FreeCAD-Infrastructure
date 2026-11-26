@@ -211,6 +211,12 @@ def ensure_style_properties(obj):
             obj.LineColor = STRUCTURE_COLOR if is_struct else default
         else:
             setattr(obj, name, default)
+            try:       # an imperial document: steps of 100 ft / 20 ft, not metres
+                import InfraUnits as U
+                if U.is_imperial() and name in ("MajorStep", "MinorStep"):
+                    setattr(obj, name, default * U.FT_TO_M)
+            except Exception:
+                pass
         added = True
     return added
 
@@ -289,6 +295,12 @@ def format_station(fmt, absolute_s, name=""):
     {s} (float, absolute station). A broken template falls back to the
     default format instead of raising.
     """
+    # in an imperial document stations are feet and a PK is 100 ft
+    try:
+        import InfraUnits as U
+        absolute_s = absolute_s * U.length_factor()
+    except Exception:
+        pass
     pk, rest = split_station(absolute_s)
     try:
         return str(fmt).format(pk=pk, rest=rest, s=absolute_s, name=name)
