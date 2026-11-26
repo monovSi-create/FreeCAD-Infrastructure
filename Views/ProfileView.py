@@ -160,9 +160,9 @@ class ProfileView(QtWidgets.QWidget):
         em = self._edit_mode
         if em is None:
             return
-        if tool == "delete" and getattr(em, "_persistent", False):
-            self._panel.set_tool("line")        # not while adding points
-            return
+        if getattr(em, "_persistent", False) and tool != "line":
+            em._cancel()                        # not a drawing tool: drawing ends
+        em._clear_preview()
         em.on_tool_changed(tool)
         self._view.setFocus(Qt.OtherFocusReason)
 
@@ -245,6 +245,16 @@ class ProfileView(QtWidgets.QWidget):
         self._act_inter.toggled.connect(self._toggle_intersections)
         tb.addAction(self._act_inter)
 
+        self._act_axisz = QtWidgets.QAction("Axis Z", self)
+        self._act_axisz.setCheckable(True)
+        self._act_axisz.setChecked(False)
+        self._act_axisz.setToolTip(
+            "Show the Z coordinate of the alignment's own vertices (the axis "
+            "in space). It is not a profile; for a plan-only alignment it is "
+            "a flat line at 0.")
+        self._act_axisz.toggled.connect(self._toggle_axis_z)
+        tb.addAction(self._act_axisz)
+
         self._act_grid = QtWidgets.QAction("Grid", self)
         self._act_grid.setCheckable(True)
         self._act_grid.setChecked(True)
@@ -307,6 +317,10 @@ class ProfileView(QtWidgets.QWidget):
         self._fit_all()
 
     # -------------------------------------------------------------------------
+
+    def _toggle_axis_z(self, on):
+        self._scene._show_axis_z = bool(on)
+        self._rebuild_scene()
 
     def _toggle_intersections(self, on):
         self._scene._show_intersections = bool(on)
@@ -380,6 +394,9 @@ class ProfileView(QtWidgets.QWidget):
         from InfraProfile.ProfileFeature import make_profile
         from InfraProfile.ProfileViewProvider import attach_view_provider
         obj = make_profile(self._alignment, name="Profile")
+        from Views.NewObjectDialogs import default_label, _is_profile
+        obj.Label = default_label(self._alignment.Document, "Profile",
+                                  lambda o: _is_profile(o) and o is not obj)
         obj.ProfileKind = kind
         attach_view_provider(obj)
         App.ActiveDocument.recompute()
@@ -389,17 +406,15 @@ class ProfileView(QtWidgets.QWidget):
     def _new_profile(self):
         if self._alignment is None:
             return
-        kinds = ["Function", "Polyline"]
-        kind, ok = QtWidgets.QInputDialog.getItem(
-            self, "New profile",
-            "Function: z = f(s), vertical jumps allowed.\n"
-            "Polyline: any layout in the plane (may loop).",
-            kinds, 0, False)
-        if not ok:
+        from Views.NewObjectDialogs import ask_profile
+        asked = ask_profile(self._alignment, parent=self)
+        if asked is None:
             return
+        label, kind, _elev = asked
         from InfraProfile.ProfileFeature import make_profile
         from InfraProfile.ProfileViewProvider import attach_view_provider
         obj = make_profile(self._alignment, name="Profile")
+        obj.Label = label
         obj.ProfileKind = kind
         attach_view_provider(obj)
         App.ActiveDocument.recompute()
@@ -501,6 +516,7 @@ class ProfileScene(QtWidgets.QGraphicsScene):
         self._layer_labels   = self.createItemGroup([])
 
         self._show_grid     = True
+        self._show_axis_z   = False
         self._show_sections = True
         self._alignment     = None
         self._vexag         = 10.0
@@ -615,6 +631,12 @@ class ProfileScene(QtWidgets.QGraphicsScene):
         its world Z value.
         """
         pts   = self._alignment.Points
+        # This line is the Z coordinate of the alignment's own vertices (the
+        # axis in space), NOT a profile. For a plan-only alignment every Z is
+        # 0 and it would show as a flat "profile" at elevation 0, so it is
+        # drawn only when it carries information or when asked for.
+        if not self._show_axis_z and not any(abs(p.z) > 1e-9 for p in pts):
+            return
         is_route = (self._alignment.AlignmentType == "Route")
         color = COLOR_GRADE_ROUTE if is_route else COLOR_GRADE_STRUCT
 

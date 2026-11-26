@@ -316,9 +316,10 @@ class AlignmentBuilder:
             self._free_start = True
             self._pv._clear_add_preview()
             self._say("Tangent binding reset (arcs use 3 points, lines are free). "
-                      "Esc again = finish.")
+                      "Esc again = finish and switch the tool off.")
             return
         self._pv._stop_add_points()
+        self._pv._panel.set_tool("none")          # Esc also switches the tool off
 
     def _ask_radius(self):
         value, ok = QtWidgets.QInputDialog.getDouble(

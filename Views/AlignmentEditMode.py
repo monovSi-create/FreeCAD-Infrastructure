@@ -295,6 +295,9 @@ class AlignmentEditMode:
                 self._refresh_handles()
                 self._pview._status.setText("")
                 return True
+            elif self._pview.current_tool() != "none":
+                self._pview._panel.set_tool("none")   # nothing to cancel: tool off
+                return True
 
         elif _IS_X:
             if self._sel_pt_idx is not None and self._state == IDLE:

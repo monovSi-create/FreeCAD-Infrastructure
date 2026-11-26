@@ -18,6 +18,7 @@ from PySide2.QtCore import Qt
 from Views.PlanToolPanel import _WheelGuard
 
 PT_SELECT = "select"
+PT_NONE = "none"          # no tool: plain editing (all buttons off)
 PT_LINE = "line"
 PT_PARABOLA = "parabola"
 PT_ARC = "arc"
@@ -87,9 +88,19 @@ class ProfileToolPanel(QtWidgets.QWidget):
         return self._tool
 
     def set_tool(self, tool):
+        """Select a tool (PT_NONE switches every tool off)."""
+        if tool == PT_NONE:
+            btn = self._buttons.get(self._tool)
+            if btn is not None and btn.isChecked():
+                btn.setChecked(False)
+            return
         btn = self._buttons.get(tool)
         if btn is not None:
             btn.setChecked(True)
+
+    def toggle_tool(self, tool):
+        """Hotkey behaviour: the active tool goes off, any other goes on."""
+        self.set_tool(PT_NONE if self._tool == tool else tool)
 
     def set_kind(self, kind):
         if kind and self._kind.currentText() != kind:
@@ -130,7 +141,8 @@ class ProfileToolPanel(QtWidgets.QWidget):
         grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(6)
         self._group = QtWidgets.QButtonGroup(self)
-        self._group.setExclusive(True)
+        self._group.setExclusive(False)    # a click on the active tool switches it off
+        self._busy = False
         self._buttons = {}
         tools = (
             (PT_LINE, "Line: click on empty space to add a PVI (a Function "
@@ -197,6 +209,16 @@ class ProfileToolPanel(QtWidgets.QWidget):
             w.installEventFilter(self._wheel_guard)
 
     def _on_toggled(self, tool, on):
+        if self._busy:
+            return
         if on:
+            self._busy = True
+            for t, b in self._buttons.items():
+                if t != tool and b.isChecked():
+                    b.setChecked(False)
+            self._busy = False
             self._tool = tool
             self.tool_changed.emit(tool)
+        elif self._tool == tool:
+            self._tool = PT_NONE
+            self.tool_changed.emit(PT_NONE)

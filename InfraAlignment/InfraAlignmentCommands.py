@@ -141,9 +141,10 @@ class Cmd_CreateAlignment_Interactive:
         return App.ActiveDocument is not None
 
     def Activated(self):
-        atype = _ask_alignment_type()
-        if atype is None:
+        asked = _ask_alignment_type()
+        if asked is None:
             return
+        atype, label = asked
 
         from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
         from InfraAlignment.InfraAlignmentViewProvider import attach_view_provider
@@ -151,6 +152,7 @@ class Cmd_CreateAlignment_Interactive:
         from Views.ViewSyncBus import get_bus
 
         obj = make_infra_alignment(name="InfraAlignment", alignment_type=atype)
+        apply_label(obj, label)
         attach_view_provider(obj)
         App.ActiveDocument.recompute()
 
@@ -218,14 +220,16 @@ class Cmd_CreateAlignment_FromSelection:
             )
             return
 
-        atype = _ask_alignment_type()
-        if atype is None:
+        asked = _ask_alignment_type()
+        if asked is None:
             return
+        atype, label = asked
 
         from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
         from InfraAlignment.InfraAlignmentViewProvider import attach_view_provider
 
         obj = make_infra_alignment(name="InfraAlignment", alignment_type=atype)
+        apply_label(obj, label)
         obj.Points = points
         attach_view_provider(obj)
         App.ActiveDocument.recompute()
@@ -381,34 +385,24 @@ def _icons_dir():
 
 
 def _ask_alignment_type():
-    """Show dialog to choose axis subtype. Returns 'Alignment', 'Structure' or None."""
-    from PySide2 import QtWidgets
+    """Dialog for a new alignment: name and axis type. Returns
+    (type, name) - type is 'Alignment' or 'Structure' - or None."""
+    from Views.NewObjectDialogs import ask_alignment
+    return ask_alignment(Gui.getMainWindow())
 
-    dialog = QtWidgets.QDialog(Gui.getMainWindow())
-    dialog.setWindowTitle("New Alignment")
-    dialog.setMinimumWidth(280)
 
-    layout = QtWidgets.QVBoxLayout(dialog)
-    layout.addWidget(QtWidgets.QLabel("Select axis type:"))
-
-    combo = QtWidgets.QComboBox()
-    combo.addItems(["Alignment", "Structure"])
-    combo.setToolTip(
-        "Alignment - main road axis with independent stationing\n"
-        "Structure - secondary axis referenced to a parent Alignment"
-    )
-    layout.addWidget(combo)
-
-    buttons = QtWidgets.QDialogButtonBox(
-        QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
-    )
-    buttons.accepted.connect(dialog.accept)
-    buttons.rejected.connect(dialog.reject)
-    layout.addWidget(buttons)
-
-    if dialog.exec_() == QtWidgets.QDialog.Accepted:
-        return combo.currentText()
-    return None
+def apply_label(obj, label):
+    """Name an alignment (and its development space) after the dialog."""
+    if not label:
+        return
+    obj.Label = label
+    try:
+        from InfraProfile.ProfileSpace import find_space
+        sp = find_space(obj)
+        if sp is not None:
+            sp.Label = "%s space" % label
+    except Exception:
+        pass
 
 
 def _collect_edges(selection):

@@ -8,6 +8,7 @@
 # Run:  freecadcmd.exe C:\FreeCAD_Mod\infrastructure\tests\smoke_style.py
 # (script path must be pure ASCII)
 
+import json
 import os
 import sys
 import tempfile
@@ -105,6 +106,53 @@ try:
     os.remove(path)
 except Exception:
     pass
+
+
+print("[extra] start / end marks")
+check(DEFAULTS["ShowEndMarks"] is True and "{pk}" in DEFAULTS["StartText"] and DEFAULTS["EndText"].startswith("End"), "end-mark defaults")
+check(format_station("{name}: {pk}+{rest:05.2f}", 150.0, "Main") == "Main: 1+50.00", "{name} field")
+check(format_station("{nope}", 150.0, "Main") == "PK 1+50.00", "broken template falls back")
+doc3 = App.newDocument("EndMarks")
+ax = make_infra_alignment("Ax3", "Alignment")
+ax.Points = [Vector(0, 0, 0), Vector(250, 0, 0)]
+doc3.recompute()
+st = read_style(ax)
+check(st["ShowEndMarks"] is True and isinstance(st["StartText"], str), "properties present on the alignment")
+ax.StartText = "NK"
+check(read_style(ax)["StartText"] == "NK", "text is editable")
+
+
+print("[extra] detailed look of ticks and texts")
+from InfraAlignment import AlignmentStyle as AS
+det = AS.parse_detail("")
+check(set(det) == {"major", "minor", "start", "end"} and det["major"]["font"] == "Arial", "defaults for every kind")
+check(det["minor"]["show_text"] is False and det["start"]["tick_width"] == 2.0, "kind-specific defaults")
+det = AS.parse_detail('{"major": {"tick_color": [1, 0, 0], "tick_width": 3, "angle": 45, "bogus": 1}, "minor": 5}')
+check(det["major"]["tick_color"] == (1.0, 0.0, 0.0) and det["major"]["tick_width"] == 3.0 and det["major"]["angle"] == 45.0, "values read")
+check("bogus" not in det["major"] and det["minor"] == AS.DETAIL_DEFAULTS["minor"], "unknown keys and bad records are ignored")
+det = AS.parse_detail('{"major": {"tick_width": -4, "tick_type": "Zigzag", "angle_ref": "x", "text_every": 0, "font_size": 9999, "tick_color": "red"}}')
+m = det["major"]
+check(m["tick_width"] >= 0.1 and m["tick_type"] == "Solid" and m["angle_ref"] == "Sheet" and m["text_every"] == 1 and m["font_size"] <= 200 and m["tick_color"] is None, "broken values are repaired")
+check(AS.parse_detail("not json")["major"] == AS.DETAIL_DEFAULTS["major"], "broken JSON gives defaults")
+check(AS.detail_to_json(AS.parse_detail("")) == "", "defaults store nothing")
+j = AS.detail_to_json({"major": dict(AS.DETAIL_DEFAULTS["major"], angle=30.0)})
+check(json.loads(j) == {"major": {"angle": 30.0}}, "only the differences are stored: %s" % j)
+check(abs(AS.text_rotation(90.0, 0.0, "Sheet")) < 1e-9 and AS.text_rotation(0.0, 30.0, "Sheet") == -30.0, "sheet angle is counter-clockwise on the screen")
+check(abs(AS.text_rotation(90.0, 0.0, "Alignment")) < 1e-9, "along an axis running east: horizontal")
+check(abs(abs(AS.text_rotation(90.0, 90.0, "Alignment")) - 90.0) < 1e-9, "across an axis running east: vertical")
+r = AS.text_rotation(270.0, 0.0, "Alignment")
+check(-90.0 < r <= 90.0 and abs(r) < 1e-9, "axis running west: text is not upside down (%s)" % r)
+check(-90.0 < AS.text_rotation(200.0, 0.0, "Alignment") <= 90.0, "always readable")
+ax.StyleDetail = j
+doc3.recompute()
+check(AS.read_style(ax)["detail"]["major"]["angle"] == 30.0, "StyleDetail read through read_style")
+path2 = os.path.join(tempfile.gettempdir(), "style_detail.FCStd")
+doc3.saveAs(path2)
+name3 = ax.Name
+App.closeDocument(doc3.Name)
+d4 = App.openDocument(path2)
+check(AS.read_style(d4.getObject(name3))["detail"]["major"]["angle"] == 30.0, "StyleDetail survives save / reopen")
+App.closeDocument(d4.Name)
 
 if failures:
     print("FAILURES: %d" % len(failures))

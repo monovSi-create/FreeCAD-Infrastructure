@@ -19,6 +19,7 @@ from PySide2.QtCore import Qt
 from Views.Widgets import NumberSpin
 
 TOOL_SELECT = "select"
+TOOL_NONE = "none"          # no tool: plain editing (all buttons off)
 TOOL_LINE = "line"
 TOOL_ARC = "arc"
 TOOL_CLOTHOID = "clothoid"
@@ -117,11 +118,21 @@ class PlanToolPanel(QtWidgets.QWidget):
         return self._tool
 
     def set_tool(self, tool):
-        """Select a shape tool (used by keyboard shortcuts as well)."""
+        """Select a shape tool (TOOL_NONE switches every tool off)."""
+        if tool == TOOL_NONE:
+            btn = self._tool_buttons.get(self._tool)
+            if btn is not None and btn.isChecked():
+                btn.setChecked(False)          # -> _on_tool_toggled -> none
+            return
         button = self._tool_buttons.get(tool)
         if button is None or not button.isEnabled():
             return
-        button.setChecked(True)   # triggers _on_tool_clicked
+        button.setChecked(True)   # triggers _on_tool_toggled
+
+    def toggle_tool(self, tool):
+        """Hotkey behaviour: the active tool is switched off, any other is
+        switched on."""
+        self.set_tool(TOOL_NONE if self._tool == tool else tool)
 
     def set_alignment(self, alignment):
         """Bind the style controls to `alignment` (None disables them)."""
@@ -151,6 +162,9 @@ class PlanToolPanel(QtWidgets.QWidget):
             self._minor_len.setValue(style["MinorTickLength"])
             self._labels_on.setChecked(bool(style["ShowLabels"]))
             self._label_fmt.setText(style["LabelFormat"])
+            self._ends_on.setChecked(bool(style["ShowEndMarks"]))
+            self._start_text.setText(style["StartText"])
+            self._end_text.setText(style["EndText"])
         finally:
             self._loading = False
 
@@ -191,7 +205,8 @@ class PlanToolPanel(QtWidgets.QWidget):
         shape_box = QtWidgets.QGroupBox("Shape")
         row = QtWidgets.QHBoxLayout(shape_box)
         self._tool_group = QtWidgets.QButtonGroup(self)
-        self._tool_group.setExclusive(True)
+        self._tool_group.setExclusive(False)   # a click on the active tool switches it off
+        self._busy = False
         self._tool_buttons = {}
         for tool, tip in (
             (TOOL_LINE, "Line  (Ctrl+1): click on empty space to draw. New "
@@ -225,6 +240,9 @@ class PlanToolPanel(QtWidgets.QWidget):
         self._ext_box = QtWidgets.QGroupBox("Alignment")
         ev = QtWidgets.QVBoxLayout(self._ext_box)
         for action, text, tip in (
+            ("table", "Table view...",
+             "Open the alignment as a table: vertices, radii, transitions, "
+             "elements; build an alignment row by row"),
             ("clear", "Delete all geometry",
              "Delete every figure of the alignment and draw it again from "
              "scratch (stations are rebuilt)"),
@@ -316,6 +334,30 @@ class PlanToolPanel(QtWidgets.QWidget):
             lambda: self._write("LabelFormat", self._label_fmt.text()))
         form.addWidget(self._label_fmt)
 
+        self._style_btn = QtWidgets.QPushButton("Display settings...")
+        self._style_btn.setToolTip("Detailed look of ticks and texts: colour, "
+                                   "width, line type, font, angle, offset ...")
+        self._style_btn.clicked.connect(lambda: self.action_requested.emit("style_dialog"))
+        form.addWidget(self._style_btn)
+
+        # start / end of the alignment
+        self._ends_on = QtWidgets.QCheckBox("Start / end marks")
+        self._ends_on.toggled.connect(
+            lambda v: self._write("ShowEndMarks", bool(v)))
+        form.addWidget(self._ends_on)
+        tip = ("Text template. Fields: {name} {pk} {rest} {s}" + chr(10) +
+               "Example: Start  PK {pk}+{rest:05.2f}")
+        self._start_text = QtWidgets.QLineEdit()
+        self._start_text.setToolTip("Text at the start. " + tip)
+        self._start_text.editingFinished.connect(
+            lambda: self._write("StartText", self._start_text.text()))
+        form.addWidget(self._start_text)
+        self._end_text = QtWidgets.QLineEdit()
+        self._end_text.setToolTip("Text at the end. " + tip)
+        self._end_text.editingFinished.connect(
+            lambda: self._write("EndText", self._end_text.text()))
+        form.addWidget(self._end_text)
+
         root.addWidget(self._style_box)
         root.addStretch(1)
         for grid in content.findChildren(QtWidgets.QGridLayout):
@@ -346,10 +388,19 @@ class PlanToolPanel(QtWidgets.QWidget):
     # ------------------------------------------------------------------
 
     def _on_tool_toggled(self, tool, checked):
-        if not checked:
+        if self._busy:
             return
-        self._tool = tool
-        self.tool_changed.emit(tool)
+        if checked:
+            self._busy = True
+            for t, b in self._tool_buttons.items():
+                if t != tool and b.isChecked():
+                    b.setChecked(False)
+            self._busy = False
+            self._tool = tool
+            self.tool_changed.emit(tool)
+        elif self._tool == tool:               # the user switched it off
+            self._tool = TOOL_NONE
+            self.tool_changed.emit(TOOL_NONE)
 
     def _paint_color_button(self):
         r, g, b = self._color

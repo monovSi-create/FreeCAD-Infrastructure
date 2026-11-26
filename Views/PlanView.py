@@ -119,9 +119,45 @@ class PlanView(QtWidgets.QWidget):
     #  Extending an alignment / start and direction
     # -------------------------------------------------------------------------
 
+    def open_table_dialog(self, alignment=None):
+        """The table view of an alignment (one window per alignment)."""
+        alignment = alignment or self._alignment
+        if alignment is None:
+            return None
+        from Views.AlignmentTable import AlignmentTableDialog
+        if not hasattr(self, "_table_dialogs"):
+            self._table_dialogs = {}
+        dlg = self._table_dialogs.get(alignment.Name)
+        try:
+            if dlg is not None and dlg.isVisible():
+                dlg.raise_()
+                dlg.activateWindow()
+                return dlg
+        except RuntimeError:
+            pass
+        dlg = AlignmentTableDialog(alignment, plan_view=self, parent=self)
+        dlg.setAttribute(Qt.WA_DeleteOnClose)
+        self._table_dialogs[alignment.Name] = dlg
+        dlg.show()
+        return dlg
+
+    def open_style_dialog(self, alignment=None):
+        alignment = alignment or self._alignment
+        if alignment is None:
+            return
+        from Views.StyleDialog import StyleDialog
+        self._style_dialog = StyleDialog(alignment, parent=self)
+        self._style_dialog.show()
+
     def _on_panel_action(self, action):
         obj = self._alignment
         if obj is None:
+            return
+        if action == "style_dialog":
+            self.open_style_dialog(obj)
+            return
+        if action == "table":
+            self.open_table_dialog(obj)
             return
         from InfraAlignment.DerivedAlignment import is_derived
         if is_derived(obj):
@@ -139,6 +175,77 @@ class PlanView(QtWidgets.QWidget):
             from Views.AlignmentTools import StartDialog
             self._tool_dialog = StartDialog(obj, plan_view=self, parent=self)
             self._tool_dialog.show()
+
+    def update_extend_preview(self, wx, wy):
+        """Edit mode with a drawing tool and nothing under way: show what the
+        next click will do - the end it joins (ring), the figure (dashed) and
+        a hint in the status line."""
+        self._clear_add_preview()
+        tool = self.current_tool()
+        obj = self._alignment
+        em = self._edit_mode
+        if (self._mode != "edit" or tool not in ("line", "arc") or obj is None
+                or self._input_mode is not None or self._pick is not None):
+            return
+        from InfraAlignment.DerivedAlignment import is_derived
+        if is_derived(obj):
+            return
+        if em is not None and em.is_active():
+            if em._state != "idle":
+                return
+            if (em._find_handle(wx, wy) is not None
+                    or em._find_segment(wx, wy) is not None
+                    or em._find_arc_handle(wx, wy) is not None):
+                self._status.setText("Click: select (click again to drag)")
+                return
+        from InfraAlignment import AlignmentConstruction as C
+        green = QColor(30, 160, 60, 230)
+        pen = QPen(green, 2.0)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+        pts = [(p.x, p.y, p.z) for p in obj.Points]
+
+        def add_line(a, b):
+            item = self._scene.addLine(a[0], -a[1], b[0], -b[1], pen)
+            item.setZValue(60)
+            self._add_preview_items.append(item)
+
+        def ring(p, radius_px=7.0):
+            r = radius_px / max(abs(self._view.transform().m11()), 1e-9)
+            ringp = QPen(green, 2.0)
+            ringp.setCosmetic(True)
+            item = self._scene.addEllipse(p[0] - r, -p[1] - r, 2 * r, 2 * r, ringp)
+            item.setZValue(61)
+            self._add_preview_items.append(item)
+
+        if len(pts) == 0:
+            ring((wx, wy))
+            self._status.setText("Click: the first point of the alignment")
+            return
+        if len(pts) == 1:
+            p0, t, where = pts[0][:2], None, "the point"
+        else:
+            d0 = (pts[0][0] - wx) ** 2 + (pts[0][1] - wy) ** 2
+            d1 = (pts[-1][0] - wx) ** 2 + (pts[-1][1] - wy) ** 2
+            if d0 < d1:
+                p0, where = pts[0][:2], "START"
+                t = C.last_segment_direction(list(reversed(pts)))
+            else:
+                p0, where = pts[-1][:2], "END"
+                t = C.last_segment_direction(pts)
+        ring(p0)
+        shown = False
+        if tool == "arc" and t is not None:
+            info = C.tangent_arc(p0, t, (wx, wy))
+            if isinstance(info, dict):
+                poly = C.arc_polyline(info)
+                for k in range(len(poly) - 1):
+                    add_line(poly[k], poly[k + 1])
+                shown = True
+        if not shown:
+            add_line(p0, (wx, wy))
+        self._status.setText("Click: build from the %s of the alignment "
+                             "(%s)" % (where, "arc" if tool == "arc" else "line"))
 
     def auto_extend(self, wx, wy):
         """A click with a drawing tool in Edit mode: the figure joins the end
@@ -221,8 +328,6 @@ class PlanView(QtWidgets.QWidget):
         self._view.setCursor(Qt.ArrowCursor)
         self._status.setText("")
         self._finish_prepend()
-        if self._panel.tool() not in ("line", "arc"):
-            self._panel.set_tool("line")
 
     # -------------------------------------------------------------------------
     #  Picking a station on an alignment (used by the offset / detach dialogs)
@@ -308,6 +413,10 @@ class PlanView(QtWidgets.QWidget):
             lambda: self.edit_alignment(alignment))
         menu.addAction("Create offset alignment...").triggered.connect(
             lambda: self.open_offset_dialog(alignment))
+        menu.addAction("Table view...").triggered.connect(
+            lambda: self.open_table_dialog(alignment))
+        menu.addAction("Display settings...").triggered.connect(
+            lambda: self.open_style_dialog(alignment))
         if is_derived(alignment):
             menu.addAction("Detach from parent...").triggered.connect(
                 lambda: self.open_detach_dialog(alignment))
@@ -419,6 +528,15 @@ class PlanView(QtWidgets.QWidget):
         self._act_stations.setChecked(True)
         self._act_stations.toggled.connect(self._toggle_stations)
         tb.addAction(self._act_stations)
+
+        self._act_tangents = QtWidgets.QAction("Tangents", self)
+        self._act_tangents.setCheckable(True)
+        self._act_tangents.setChecked(True)
+        self._act_tangents.setToolTip(
+            "Show the straights continued to the vertices of the curves "
+            "(dashed, translucent, construction layer - not printed)")
+        self._act_tangents.toggled.connect(self._toggle_tangents)
+        tb.addAction(self._act_tangents)
 
         tb.addSeparator()
 
@@ -690,11 +808,29 @@ class PlanView(QtWidgets.QWidget):
         """Shape tool selected in the left panel: 'line' | 'arc' | 'clothoid'."""
         return self._panel.tool()
 
+    def _handle_tool_key(self, event):
+        """Ctrl+1 Line, Ctrl+2 Arc, Ctrl+3 Clothoid, Ctrl+4 Delete: switch the
+        tool on, or off when it is already active (same as the panel buttons).
+        True when the key was used."""
+        if self._mode != "edit" or not (event.modifiers() & Qt.ControlModifier):
+            return False
+        try:
+            nvk = event.nativeVirtualKey()
+        except Exception:
+            nvk = 0
+        for digit, tool in ((1, "line"), (2, "arc"), (3, "clothoid"), (4, "delete")):
+            if event.key() == int(Qt.Key_0) + digit or nvk == 0x30 + digit:
+                self._panel.toggle_tool(tool)
+                return True
+        return False
+
     def _on_tool_changed(self, tool):
-        if self._input_mode == "add_points":
-            if tool == "delete":
-                self._panel.set_tool("line")     # deleting is not a construction tool
-                return
+        self._clear_add_preview()
+        if self._input_mode == "add_points" and tool in ("none", "clothoid", "delete"):
+            self._stop_add_points()      # not a drawing tool: the drawing ends
+            if self._edit_mode is not None:
+                self._edit_mode.on_tool_changed(tool)
+            return
 
         # Switching figure while constructing keeps the last point.
         if self._input_mode == "add_points" and self._builder is not None:
@@ -744,6 +880,9 @@ class PlanView(QtWidgets.QWidget):
     def _toggle_grid(self, checked):
         self._scene.set_grid_visible(checked)
 
+    def _toggle_tangents(self, checked):
+        self._scene.set_tangents_visible(checked)
+
     def _toggle_stations(self, checked):
         if self._edit_mode is not None:
             self._edit_mode.before_rebuild()
@@ -788,12 +927,14 @@ class PlanScene(QtWidgets.QGraphicsScene):
         # Layer groups (drawn bottom to top)
         self._layer_offset    = self.createItemGroup([])
         self._layer_alignment = self.createItemGroup([])
+        self._layer_construction = self.createItemGroup([])   # tangents to the PI: not printed
         self._layer_sections  = self.createItemGroup([])
         self._layer_objects   = self.createItemGroup([])
         self._layer_labels    = self.createItemGroup([])
 
         self._show_grid      = True
         self._show_stations  = True
+        self._show_tangents  = True
         self._show_vertices  = False   # PI dots: Edit mode only
         self._alignment      = None
 
@@ -810,6 +951,7 @@ class PlanScene(QtWidgets.QGraphicsScene):
         self.setSceneRect(-1e6, -1e6, 2e6, 2e6)
         self._layer_offset    = self.createItemGroup([])
         self._layer_alignment = self.createItemGroup([])
+        self._layer_construction = self.createItemGroup([])   # tangents to the PI: not printed
         self._layer_sections  = self.createItemGroup([])
         self._layer_objects   = self.createItemGroup([])
         self._layer_labels    = self.createItemGroup([])
@@ -901,6 +1043,72 @@ class PlanScene(QtWidgets.QGraphicsScene):
         if is_main and self._show_stations:
             self._draw_station_marks(alignment, color, style)
 
+        if style["ShowEndMarks"]:
+            self._draw_end_marks(alignment, color, style)
+
+        self._draw_tangents(alignment, color)
+
+    def _draw_tangents(self, alignment, color):
+        """The straights continued to the vertex (PI) of every curve: from the
+        start of the curve to the PI and from the PI to its end. Dashed and
+        translucent, in the construction layer (data(3) = "noprint": it is
+        scaffolding, never part of a print or an export)."""
+        try:
+            from InfraAlignment.AlignmentElements import deserialize_elements, LineElement
+            elements = deserialize_elements(alignment.Elements)
+            pts = alignment.Points
+        except Exception:
+            return
+        groups = {}
+        for e in elements:
+            pi = getattr(e, "pi_index", None)
+            if pi is not None and not isinstance(e, LineElement):
+                groups.setdefault(pi, []).append(e)
+        pen = QPen(QColor(color.red(), color.green(), color.blue(), 120), 1.2)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+        for pi, group in groups.items():
+            if not (0 <= pi < len(pts)):
+                continue
+            first, last = group[0], group[-1]
+            a = first.point_at(0.0)
+            b = last.point_at(last.length)
+            p = pts[pi]
+            for (x1, y1), (x2, y2) in (((a.x, a.y), (p.x, p.y)),
+                                       ((p.x, p.y), (b.x, b.y))):
+                if abs(x1 - x2) < 1e-9 and abs(y1 - y2) < 1e-9:
+                    continue
+                line = self.addLine(x1, -y1, x2, -y2, pen)
+                line.setZValue(8)
+                line.setData(3, "noprint")
+                self._layer_construction.addToGroup(line)
+
+    def _draw_end_marks(self, alignment, color, style):
+        """Mark the start and the end of the alignment: a tick across the axis
+        and the text from the StartText / EndText templates; the look (colour,
+        width, line type, font, angle ...) is the 'start' / 'end' detail."""
+        from CoordinateManager.CoordinateManager import CoordinateManager
+        from InfraAlignment.AlignmentStyle import format_station
+        try:
+            cm = CoordinateManager(alignment)
+            total = cm.total_length()
+            if total <= 0:
+                return
+            start = cm.start_station()
+            for s, key, kind in ((0.0, "StartText", "start"), (total, "EndText", "end")):
+                d = style["detail"][kind]
+                length = d["tick_length"] if d["tick_length"] is not None else \
+                    2.0 * max(style["MajorTickLength"], 4.0)
+                sq = min(s, max(total - 1e-6, 0.0))
+                pt = cm.point_on_axis(s)
+                n = cm.normal_at_station(sq)
+                self._add_tick(pt, n, length, d, color, z=13)
+                text = format_station(style[key], s + start, alignment.Label)
+                if text:
+                    self._add_text(text, pt, n, cm.bearing_at_station(sq), d, length)
+        except Exception as e:
+            App.Console.PrintWarning("[PlanView] End marks error: %s" % str(e) + chr(10))
+
     def _draw_gaps(self, alignment, color):
         """Dashed red lines where a deleted figure left the alignment open."""
         try:
@@ -974,10 +1182,61 @@ class PlanScene(QtWidgets.QGraphicsScene):
         # Fallback: straight lines between PI points
         return [(p.x, p.y) for p in alignment.Points]
 
+    # -- ticks and texts (look from the style, see AlignmentStyle.DETAIL_*) ----
+
+    @staticmethod
+    def _qcolor(rgb, fallback):
+        if rgb is None:
+            return fallback
+        return QColor(int(round(rgb[0] * 255)), int(round(rgb[1] * 255)),
+                      int(round(rgb[2] * 255)))
+
+    def _add_tick(self, pt, n, length, d, default_color, z=12):
+        """A tick across the axis at `pt`: length in metres, the colour, width,
+        line type and side come from the detail record `d`."""
+        if d["tick_side"] == "Left":
+            a, b = -length, 0.0
+        elif d["tick_side"] == "Right":
+            a, b = 0.0, length
+        else:
+            a, b = -0.5 * length, 0.5 * length
+        pen = QPen(self._qcolor(d["tick_color"], default_color), d["tick_width"])
+        pen.setCosmetic(True)
+        pen.setStyle(_QT_LINE_STYLES.get(d["tick_type"], Qt.SolidLine))
+        tick = self.addLine(pt.x + n.x * a, -(pt.y + n.y * a),
+                            pt.x + n.x * b, -(pt.y + n.y * b), pen)
+        tick.setZValue(z)
+        self._layer_sections.addToGroup(tick)
+        return tick
+
+    def _add_text(self, text, pt, n, bearing, d, tick_length):
+        """A label next to the axis: font, colour, angle (against the sheet or
+        the axis), offset and side come from the detail record `d`."""
+        from InfraAlignment.AlignmentStyle import text_rotation
+        font = QFont(d["font"])
+        font.setPointSizeF(d["font_size"])
+        font.setBold(d["bold"])
+        font.setItalic(d["italic"])
+        font.setUnderline(d["underline"])
+        lbl = self.addSimpleText(text, font)
+        lbl.setBrush(QBrush(self._qcolor(d["text_color"], COLOR_LABEL)))
+        off = d["text_offset"]
+        if off is None:
+            off = 0.75 * tick_length
+        sign = 1.0 if d["text_side"] == "Right" else -1.0
+        lbl.setPos(pt.x + n.x * off * sign, -(pt.y + n.y * off * sign))
+        lbl.setRotation(text_rotation(bearing, d["angle"], d["angle_ref"]))
+        lbl.setZValue(20)
+        # Scale label to be readable at any zoom
+        lbl.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations, True)
+        self._layer_labels.addToGroup(lbl)
+        return lbl
+
     def _draw_station_marks(self, alignment, color, style):
         """
         Draw major / intermediate tick marks and PK labels, as configured
-        by the alignment style (steps, lengths, label format).
+        by the alignment style (steps, lengths, label format, and the detailed
+        look of ticks and texts).
         """
         from CoordinateManager.CoordinateManager import CoordinateManager
         from InfraAlignment.AlignmentStyle import (
@@ -987,6 +1246,7 @@ class PlanScene(QtWidgets.QGraphicsScene):
             cm    = CoordinateManager(alignment)
             total = cm.total_length()
             start = cm.start_station()
+            det   = style["detail"]
 
             marks = station_positions(
                 start, total,
@@ -995,51 +1255,35 @@ class PlanScene(QtWidgets.QGraphicsScene):
                 show_minor=bool(style["ShowMinorTicks"]),
             )
 
-            pen_tick = QPen(color, 1.0)
-            pen_tick.setCosmetic(True)
-            pen_minor = QPen(color, 0.7)
-            pen_minor.setCosmetic(True)
-
-            font = QFont("Arial", 0)
-
+            major_count = -1
             for station, is_major in marks:
+                kind = "major" if is_major else "minor"
+                d = det[kind]
                 pt = cm.point_on_axis(station)
                 n  = cm.normal_at_station(station)
+                length = d["tick_length"] if d["tick_length"] is not None else (
+                    style["MajorTickLength"] if is_major
+                    else style["MinorTickLength"])
+                self._add_tick(pt, n, length, d, color)
 
-                # Tick mark: perpendicular to axis, centred on the axis
-                half = 0.5 * (style["MajorTickLength"] if is_major
-                              else style["MinorTickLength"])
-                tx = n.x * half
-                ty = n.y * half
-
-                tick = self.addLine(
-                    pt.x - tx, -(pt.y - ty),
-                    pt.x + tx, -(pt.y + ty),
-                    pen_tick if is_major else pen_minor
-                )
-                tick.setZValue(12)
-                self._layer_sections.addToGroup(tick)
-
-                if not (is_major and style["ShowLabels"]):
+                if is_major:
+                    major_count += 1
+                    show = style["ShowLabels"] if d["show_text"] is None else d["show_text"]
+                    if major_count % d["text_every"] != 0:
+                        show = False
+                    fmt = style["LabelFormat"] if d["text_format"] is None else d["text_format"]
+                else:
+                    show = bool(d["show_text"])
+                    fmt = d["text_format"] if d["text_format"] is not None else style["LabelFormat"]
+                if not show:
                     continue
-
-                # Label (major stations only)
-                label_text = format_station(style["LabelFormat"],
-                                            station + start)
-                lbl = self.addSimpleText(label_text, font)
-                lbl.setBrush(QBrush(COLOR_LABEL))
-                lbl.setPos(pt.x + tx * 1.5, -(pt.y + ty * 1.5))
-                lbl.setZValue(20)
-
-                # Scale label to be readable at any zoom
-                lbl.setFlag(
-                    QtWidgets.QGraphicsItem.ItemIgnoresTransformations, True
-                )
-                self._layer_labels.addToGroup(lbl)
+                text = format_station(fmt, station + start, alignment.Label)
+                if text:
+                    self._add_text(text, pt, n, cm.bearing_at_station(station), d, length)
 
         except Exception as e:
             App.Console.PrintWarning(
-                "[PlanView] Station marks error: %s\n" % str(e)
+                "[PlanView] Station marks error: %s" % str(e) + chr(10)
             )
 
     # -------------------------------------------------------------------------
@@ -1170,6 +1414,10 @@ class PlanScene(QtWidgets.QGraphicsScene):
         self._show_grid = visible
         self.update()  # trigger drawBackground repaint
 
+    def set_tangents_visible(self, visible):
+        self._show_tangents = bool(visible)
+        self._layer_construction.setVisible(self._show_tangents)
+
     def set_stations_visible(self, visible):
         self._show_stations = visible
         if self._alignment:
@@ -1260,7 +1508,13 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
             self._handle_click(event)
         elif event.button() == Qt.RightButton:
             if getattr(plan_view, "_input_mode", None) == "add_points":
-                plan_view._stop_add_points()
+                # RMB = Esc: cancel the half-made figure, then reset the
+                # tangent binding, then finish and switch the tool off
+                builder = getattr(plan_view, "_builder", None)
+                if builder is not None:
+                    builder._on_escape()
+                else:
+                    plan_view._stop_add_points()
                 event.accept()
                 return
             gap = self._gap_at(event.pos())
@@ -1355,6 +1609,8 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
             plan_view._pick_move(wx, wy)
             super().mouseMoveEvent(event)
             return
+        if getattr(plan_view, "_input_mode", None) is None:
+            plan_view.update_extend_preview(wx, wy)
 
         # Route to edit mode (skip during add_points: no hover highlighting there)
         edit_mode = getattr(plan_view, "_edit_mode", None)
@@ -1420,6 +1676,11 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
         if getattr(plan_view, "_pick", None) is not None:
             if event.key() == Qt.Key_Escape:
                 plan_view._cancel_pick()
+            event.accept()
+            return
+
+        # Ctrl+1..4 switch the tools on / off (also while drawing)
+        if plan_view._handle_tool_key(event):
             event.accept()
             return
 

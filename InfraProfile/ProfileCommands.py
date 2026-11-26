@@ -48,9 +48,10 @@ class Cmd_CreateProfile:
             )
             return
 
-        elev = _ask_initial_elevation()
-        if elev is None:
+        asked = _ask_profile_params(alignment)
+        if asked is None:
             return
+        label, kind, elev = asked
 
         total_len = float(getattr(alignment, "TotalLength", 0.0))
         if total_len <= 0.0:
@@ -63,6 +64,8 @@ class Cmd_CreateProfile:
         from InfraProfile.ProfileViewProvider import attach_view_provider
 
         obj = make_profile(alignment, name="Profile")
+        obj.Label = label
+        obj.ProfileKind = kind
         
         pvi = _seed_pvi_from_axis(alignment, elev)
         if len(pvi) < 2:
@@ -146,21 +149,8 @@ def _seed_pvi_from_axis(alignment, elev):
         pvi.append(Vector(s_end, elev, 0.0))
     return pvi
 
-def _ask_initial_elevation():
-    """
-    Dialog: pick a constant starting elevation for the seeded profile.
-    Returns the elevation (float) or None if cancelled.
-    """
-    from PySide2 import QtWidgets
-    value, ok = QtWidgets.QInputDialog.getDouble(
-        None,
-        "Create Profile",
-        "Initial elevation (m):",
-        0.0,      # default
-        -10000.0, # min
-        10000.0,  # max
-        3         # decimals
-    )
-    if not ok:
-        return None
-    return float(value)
+def _ask_profile_params(alignment):
+    """Dialog for a new profile: name, kind and the starting elevation.
+    Returns (name, kind, elevation) or None."""
+    from Views.NewObjectDialogs import ask_profile
+    return ask_profile(alignment, with_elevation=True)

@@ -302,8 +302,53 @@ class ProfileEditMode:
         return True
 
     def selected(self):
-        """(profile object, PVI index) or (None, None)."""
+        """(profile object, PVI index) or (None, None). A profile deleted from
+        the document while selected is forgotten."""
+        if self._sel_obj is not None:
+            try:
+                self._sel_obj.Name
+            except Exception:
+                self._reset_selection()
         return self._sel_obj, self._sel_idx
+
+    def _update_auto_preview(self, scene_x, scene_y):
+        """Line tool, nothing under way: show where the next click puts a PVI
+        and how it joins the profile (dashed lines + a marker)."""
+        self._clear_preview()
+        pv = self._pview
+        obj = pv._current_profile()
+        s = max(0.0, min(self._axis_length(), scene_x))
+        z = self._scene_y_to_z(scene_y)
+        y = self._z_to_scene_y(z)
+        pen = QPen(COLOR_PREVIEW, 2.0)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+        if obj is None:
+            self._add_preview_handle(s, y, COLOR_PREVIEW)
+            pv._status.setText(
+                "Click: the first point of a new profile" if not pv._profiles()
+                else "Select a profile first (click one of its points)")
+            return
+        pts = self._pts(obj)
+        if obj.ProfileKind == "Polyline" and len(pts) >= 2:
+            d0 = (pts[0][0] - s) ** 2 + ((pts[0][1] - z) * self._vexag()) ** 2
+            d1 = (pts[-1][0] - s) ** 2 + ((pts[-1][1] - z) * self._vexag()) ** 2
+            near = pts[0] if d0 < d1 else pts[-1]
+            neigh = [near]
+            where = "start" if d0 < d1 else "end"
+        else:
+            pos = E.insertion_index(pts, s, obj.ProfileKind, None)
+            neigh = []
+            if pos > 0:
+                neigh.append(pts[pos - 1])
+            if pos < len(pts):
+                neigh.append(pts[pos])
+            where = "station order"
+        for p in neigh:
+            self._add_preview_line(float(p[0]), self._z_to_scene_y(p[1]), s, y, pen)
+        self._add_preview_handle(s, y, COLOR_PREVIEW)
+        pv._status.setText("Click: add a PVI to '%s' (%s)  s=%.2f  z=%.3f"
+                           % (obj.Label, where, s, z))
 
     def _auto_add(self, scene_x, scene_y):
         """Line tool click: add a PVI to the profile being edited (the
@@ -441,7 +486,10 @@ class ProfileEditMode:
             return self._on_lmb(event, scene_x, scene_y)
         if event.button() == Qt.RightButton:
             if self._state == INSERT_PVI:
+                was_adding = self._persistent
                 self._cancel()
+                if was_adding:
+                    self._pview._panel.set_tool("none")   # RMB = Esc
                 return True
             hit = self._find_handle(event.pos())
             if hit is not None and self._state == IDLE:
@@ -462,6 +510,11 @@ class ProfileEditMode:
             self._update_insert_preview(scene_x, scene_y)
             return True
 
+        if (self._state == IDLE and self._tool() == "line"
+                and self._find_handle(event.pos()) is None):
+            self._update_auto_preview(scene_x, scene_y)
+        else:
+            self._clear_preview()
         self._update_hover(event)
         return False
 
@@ -489,6 +542,15 @@ class ProfileEditMode:
             nvk  = 0
             scan = 0
 
+        # Ctrl+1 Line, 2 Parabola, 3 Arc, 4 Transition, 5 Delete: the tool
+        # goes on, or off when it is already active (same as the buttons)
+        if event.modifiers() & Qt.ControlModifier:
+            for digit, tool in ((1, "line"), (2, "parabola"), (3, "arc"),
+                                (4, "transition"), (5, "delete")):
+                if key == int(Qt.Key_0) + digit or nvk == 0x30 + digit:
+                    self._pview._panel.toggle_tool(tool)
+                    return True
+
         # Key identity by typed character, so the binding survives a Russian
         # keyboard layout: в / В sit on the physical D key in the
         # JCUKEN layout, ш / Ш on the physical I key. Native VK
@@ -503,12 +565,18 @@ class ProfileEditMode:
 
         if key == Qt.Key_Escape:
             if self._state != IDLE:
+                was_adding = self._persistent
                 self._cancel()
+                if was_adding:
+                    self._pview._panel.set_tool("none")   # Esc also switches the tool off
                 return True
             if self._sel_obj is not None:
                 self._reset_selection()
                 self._refresh_handles()
                 self._pview._status.setText("")
+                return True
+            if self._tool() != "none":
+                self._pview._panel.set_tool("none")       # nothing to cancel: tool off
                 return True
             return False
 
