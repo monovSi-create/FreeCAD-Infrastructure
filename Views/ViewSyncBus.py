@@ -421,7 +421,9 @@ class _DocumentObserver:
                 self._bus.notify_alignment_changed(obj, source=self)
 
         elif proxy_type == "CrossSectionFeature":
-            if prop in ("Station", "Angle", "ParentAlignment"):
+            from CrossSection.SectionStyle import STYLE_PROP_NAMES as _SSN
+            if prop in ("Station", "Angle", "ParentAlignment", "WidthLeft",
+                        "WidthRight", "ZMin", "ZMax", "Label") or prop in _SSN:
                 if hasattr(obj, "Station"):
                     self._bus.publish(ViewEvent(
                         "section_changed",

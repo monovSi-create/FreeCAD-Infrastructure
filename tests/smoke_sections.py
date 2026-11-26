@@ -1,0 +1,138 @@
+# -*- coding: utf-8 -*-
+# smoke_sections.py - defined cross sections: the figure model (pure), the style,
+# the cut of the 3D model at ANY station, the section object (boundaries,
+# content, style), save + reopen.
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import FreeCAD as App
+import Part
+from FreeCAD import Vector
+
+fails = []
+
+
+def check(cond, msg):
+    if not cond:
+        fails.append(msg)
+        print("FAIL: " + msg)
+
+
+from CrossSection import SectionModel as M
+from CrossSection import SectionStyle as SS
+
+print("[1] figures")
+f, a = M.add_figure([], "Polygon", [[0, 0], [4, 0], [4, 2], [0, 2]], "Slab")
+check(a == 1 and len(f) == 1 and f[0]["closed"] and f[0]["fill"], "polygon added, closed and filled")
+f, b = M.add_figure(f, "Rectangle", [[10, 0], [12, 3]])
+check(b == 2 and f[1]["pts"] == [[10, 0], [12, 0], [12, 3], [10, 3]], "rectangle from two corners: %s" % f[1]["pts"])
+f, c = M.add_figure(f, "Polyline", [[-5, 0], [-2, 1], [0, 1.5]])
+check(c == 3 and not f[2]["closed"] and not f[2]["fill"], "polyline is open")
+f2, bad = M.add_figure(f, "Polygon", [[0, 0], [1, 1]])
+check(bad is None and len(f2) == 3, "a polygon of two points is refused")
+text = M.dump_content(f)
+check(M.parse_content(text) == f, "JSON round trip")
+check(M.parse_content("not json") == [] and M.parse_content("[{\"kind\": \"x\"}]") == [], "bad content is dropped")
+g = M.move_point(f, 2, 2, 14, 5)
+check(g[1]["pts"] == [[10, 0], [14, 0], [14, 5], [10, 5]] and f[1]["pts"][2] == [12, 3], "moving a rectangle corner keeps a rectangle; the original is untouched")
+g = M.move_point(f, 2, 0, 9, -1)
+check(g[1]["pts"] == [[9, -1], [12, -1], [12, 3], [9, 3]], "corner 0")
+g = M.move_point(f, 3, 1, -2, 4)
+check(g[2]["pts"][1] == [-2, 4], "polyline vertex moved")
+g = M.insert_point(f, 3, 1, -3, 0.5)
+check(len(g[2]["pts"]) == 4 and g[2]["pts"][1] == [-3, 0.5], "vertex inserted")
+g = M.delete_point(f, 3, 0)
+check(len(g[2]["pts"]) == 2, "vertex deleted")
+g = M.delete_point(g, 3, 0)
+check(M.find(g, 3) is None, "a figure with too few points disappears")
+g = M.delete_point(f, 2, 0)
+check(len(M.find(g, 2)["pts"]) == 4, "rectangle vertices cannot be deleted")
+check(M.bounds(f) == (-5, 0, 12, 3), "bounds: %s" % (M.bounds(f),))
+check(M.figure_at(f, 2, 1, 0.1) == 1 and M.figure_at(f, 11, 1, 0.1) == 2, "figure under the cursor (inside)")
+check(M.figure_at(f, 6, 1, 0.1) is None and M.figure_at(f, -3.5, 0.5, 0.1) == 3, "outline of a polyline within the tolerance")
+check(M.nearest_vertex(f, 4.05, 2.02, 0.2, 0.2) == (1, 2) and M.nearest_vertex(f, 7, 7, 0.2, 0.2) is None, "nearest vertex")
+check(M.section_points(f[0], 100.0)[0] == (0, -100.0), "extrusion outline is relative to the profile elevation")
+check(len(M.delete_figure(f, 2)) == 2, "delete figure")
+check(M.next_id(M.delete_figure(f, 3)) == 3, "ids keep counting")
+
+print("[2] style maths")
+st = SS.read_style(None)
+check(st["LineStyle"] == "Dash" and st["HeadStyle"] == "Arrow", "defaults")
+check(SS.plan_extent(st, 12, 8) == (12, 8), "plan extent by bounds")
+st2 = dict(st, PlanExtent="Fixed", PlanLength=60.0)
+check(SS.plan_extent(st2, 12, 8) == (30.0, 30.0), "fixed plan length is 60 m")
+check(SS.profile_extent(st, 98, 112) == (98, 112), "profile extent by bounds")
+check(SS.profile_extent(dict(st, ProfileExtent="Fixed", ProfileHeight=10.0), 98, 112) == (100.0, 110.0), "fixed profile height")
+check(SS.label_text(st, "Sec 1", 1234.5) == "Sec 1  PK 12+34.50", "label: %s" % SS.label_text(st, "Sec 1", 1234.5))
+check(SS.label_text(dict(st, LabelFormat="{bad"), "x", 150.0).startswith("PK"), "a broken template falls back")
+
+print("[3] the document: cut at any station, section object")
+from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
+from CrossSection import SectionTools as T
+
+doc = App.newDocument("sec")
+al = make_infra_alignment("A", "Alignment")
+al.Points = [Vector(0, 0, 0), Vector(100, 0, 0)]
+al.StartStation = 500.0
+doc.recompute()
+box = doc.addObject("Part::Feature", "Box")
+box.Shape = Part.makeBox(20, 20, 6, Vector(40, -5, 98))      # x 40..60, y -5..15, z 98..104
+doc.recompute()
+
+for sta in (45.0, 33.3):
+    lines = T.cut_polylines(al, sta, 0.0, 20, 20, 90, 110)
+    if sta == 45.0:
+        check(len(lines) >= 4, "the box is cut at an arbitrary station: %d edges" % len(lines))
+        ns = [p[0] for l in lines for p in l]
+        zs = [p[1] for l in lines for p in l]
+        check(abs(min(ns) + 15.0) < 1e-6 and abs(max(ns) - 5.0) < 1e-6, "n runs -15..5 (right = -y): %.2f .. %.2f" % (min(ns), max(ns)))
+        check(abs(min(zs) - 98.0) < 1e-6 and abs(max(zs) - 104.0) < 1e-6, "z 98..104")
+    else:
+        check(len(lines) == 0, "no cut where there is nothing (33.3)")
+
+sec = T.make_section(al, 45.0)
+check(sec.Station == 45.0 and sec.Label == "Section 1", "a defined section: %s %s" % (sec.Station, sec.Label))
+check(abs(sec.WidthLeft - 20) < 1e-9 and abs(sec.ZMax - sec.ZMin - 16.0) < 1e-6, "suggested boundaries")
+face = sec.Shape
+bb = face.BoundBox
+check(abs(bb.XLength) < 1e-6 and abs(bb.YLength - 40.0) < 1e-6, "the plane lies ACROSS the road (x=%.3f, y=%.3f)" % (bb.XLength, bb.YLength))
+check(abs(bb.XMin - 45.0) < 1e-6, "at x = 45")
+check(abs(T.axis_elevation(al, 10.0)) < 1e-9, "axis elevation without a profile")
+sec.Content = M.dump_content(f)
+sec.LineColor = (0.1, 0.2, 0.3)
+sec.LabelFormat = "{name} !"
+sec2 = T.make_section(al, 70.0)
+check(sec2.Label == "Section 2", "unique labels")
+check([o.Name for o in T.sections_of(al)] == [sec.Name, sec2.Name], "sections sorted by station")
+check(T.clamp_station(al, 1000.0) == 100.0 and T.clamp_station(al, -5.0) == 0.0, "stations are clamped to the alignment")
+sec.ZMin, sec.ZMax = 90.0, 110.0
+lines = T.cut_polylines(al, 45.0, 0.0, sec.WidthLeft, sec.WidthRight, sec.ZMin, sec.ZMax)
+check(len(lines) >= 4, "the same cut with the section boundaries")
+
+print("[4] save and reopen; upgrade of an old section")
+path = os.path.join(tempfile.gettempdir(), "smoke_sections.FCStd")
+doc.saveAs(path)
+App.closeDocument(doc.Name)
+d2 = App.openDocument(path)
+s2 = [o for o in d2.Objects if T.is_section(o)]
+check(len(s2) == 2, "both sections reopened")
+a_ = [o for o in s2 if o.Label == "Section 1"][0]
+check(M.parse_content(a_.Content) == f, "the figures drawn in the section are remembered")
+check(all(abs(c - e) < 0.01 for c, e in zip(a_.LineColor[:3], (0.1, 0.2, 0.3))) and a_.LabelFormat == "{name} !", "style survives: %s %s" % (a_.LineColor, a_.LabelFormat))
+check(SS.read_style(a_)["LineStyle"] == "Dash", "enumeration survives")
+# an old section: only HalfWidth / HalfHeight
+old = d2.addObject("Part::FeaturePython", "Old")
+from CrossSection.CrossSectionFeature import CrossSectionFeature
+CrossSectionFeature(old)
+check(hasattr(old, "WidthLeft") and abs(old.WidthLeft - 20.0) < 1e-9, "new sections carry the new properties")
+App.closeDocument(d2.Name)
+
+print("")
+if fails:
+    print("%d FAILURE(S)" % len(fails))
+    sys.stdout.flush()
+    sys.exit(1)
+print("ALL CHECKS PASSED")
