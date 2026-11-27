@@ -76,6 +76,9 @@ class SectionView(QtWidgets.QWidget):
         self._editing = False
         self._figs = []               # figures of the active section
         self._busy = False
+        self._bounds_live = None      # boundaries while a handle is dragged
+        self._cut = ([], [])          # (polylines, points) of the last cut
+        self._cut_range = None        # (n0, n1, z0, z1) the preview cut covers
 
         self._build_ui()
         self._subscribe_bus()
@@ -98,6 +101,11 @@ class SectionView(QtWidgets.QWidget):
         self._scene = SectionScene(self)
         self._view = SectionGraphicsView(self._scene, self)
         self._view.coord_changed.connect(self._on_cursor_moved)
+        self._view.view_moved.connect(self._on_view_moved)
+        self._range_timer = QtCore.QTimer(self)
+        self._range_timer.setSingleShot(True)
+        self._range_timer.setInterval(250)
+        self._range_timer.timeout.connect(self._check_preview_range)
         from Views.SectionEditMode import SectionEditMode
         from Views.SectionToolPanel import SectionToolPanel
         self._panel = SectionToolPanel(self)
@@ -230,8 +238,18 @@ class SectionView(QtWidgets.QWidget):
         self._act_grid = QtWidgets.QAction("Grid", self)
         self._act_grid.setCheckable(True)
         self._act_grid.setChecked(True)
-        self._act_grid.toggled.connect(lambda v: (self._scene.set_grid_visible(v)))
+        self._act_grid.toggled.connect(lambda v: self._view.set_grid(v))
         tb.addAction(self._act_grid)
+        self._act_zr = QtWidgets.QAction("Elevations", self)
+        self._act_zr.setCheckable(True)
+        self._act_zr.setChecked(True)
+        self._act_zr.toggled.connect(lambda v: self._view.set_elevation_labels(v))
+        tb.addAction(self._act_zr)
+        self._act_nr = QtWidgets.QAction("Offsets", self)
+        self._act_nr.setCheckable(True)
+        self._act_nr.setChecked(True)
+        self._act_nr.toggled.connect(lambda v: self._view.set_offset_labels(v))
+        tb.addAction(self._act_nr)
         return tb
 
     # -------------------------------------------------------------------------
@@ -291,7 +309,9 @@ class SectionView(QtWidgets.QWidget):
 
     def _on_preview_request(self, event):
         if event.data.get("alignment") is self._alignment:
-            self.set_preview_station(float(event.data.get("station", 0.0)))
+            # asked from the plan / profile (the handle of the preview mark is
+            # dragged there): follow without re-fitting the view
+            self.set_preview_station(float(event.data.get("station", 0.0)), fit=False)
 
     def _on_objects_changed(self, event):
         self._reload_sections()
@@ -367,6 +387,8 @@ class SectionView(QtWidgets.QWidget):
 
     def _bounds(self):
         """(wl, wr, z0, z1) of what is shown."""
+        if self._bounds_live is not None and self._section is not None:
+            return self._bounds_live
         if self._section is not None:
             try:
                 return (float(self._section.WidthLeft), float(self._section.WidthRight),
@@ -375,6 +397,25 @@ class SectionView(QtWidgets.QWidget):
                 pass
         z = T.axis_elevation(self._alignment, self._preview) if self._alignment is not None else 0.0
         return PREVIEW_HALF_WIDTH, PREVIEW_HALF_WIDTH, z - PREVIEW_HALF_HEIGHT, z + PREVIEW_HALF_HEIGHT
+
+    def set_bounds_live(self, b):
+        """Boundaries of the defined section while a handle is dragged
+        (None = back to the stored ones)."""
+        self._bounds_live = b
+        self._refresh_scene(reuse_cut=True)
+
+    def commit_bounds(self):
+        """The drag ended: write the boundaries into the section."""
+        b, self._bounds_live = self._bounds_live, None
+        if b is not None and self._section is not None:
+            wl, wr, z0, z1 = b
+            self._section.WidthLeft, self._section.WidthRight = wl, wr
+            self._section.ZMin, self._section.ZMax = z0, z1
+            try:
+                self._section.Document.recompute()
+            except Exception:
+                pass
+        self._refresh_scene()
 
     def figures(self):
         return self._figs
@@ -402,8 +443,8 @@ class SectionView(QtWidgets.QWidget):
     #  Section state
     # -------------------------------------------------------------------------
 
-    def set_preview_station(self, local):
-        """Show the PREVIEW at a LOCAL station."""
+    def set_preview_station(self, local, fit=True):
+        """Show the PREVIEW at a LOCAL station (fit = bring it into view)."""
         if self._alignment is None:
             return
         self._section = None
@@ -414,7 +455,8 @@ class SectionView(QtWidgets.QWidget):
         self._fill_combo()
         self._refresh_scene()
         self._publish_preview(self._preview)
-        QtCore.QTimer.singleShot(30, self._fit_all)
+        if fit:
+            QtCore.QTimer.singleShot(30, self._fit_all)
 
     def _set_section(self, section, keep_mode=False):
         """Make a defined section the active one."""
@@ -595,14 +637,12 @@ class SectionView(QtWidgets.QWidget):
         self._refresh_scene()
 
     def open_extrude_dialog(self):
-        from Views.SectionDialogs import ExtrudeDialog
+        from Views.SolidDialogs import open_create_solid
         fid = self._edit.selected()[0]
-        fig = M.find(self._figs, fid) if fid is not None else None
-        if fig is None:
-            self._status.setText("Select a figure first (click it, or pick it in the list).")
-            return
-        dlg = ExtrudeDialog(self._alignment, self._section, fig, self)
-        dlg.exec_()
+        dlg = open_create_solid(self._alignment, "along", self._section, fid, parent=self)
+        if dlg is not None:
+            dlg.created.connect(lambda obj: self._status.setText(
+                "Built '%s', volume %.2f m3" % (obj.Label, abs(float(obj.Shape.Volume)))))
 
     def _publish_changed(self):
         try:
@@ -618,22 +658,54 @@ class SectionView(QtWidgets.QWidget):
     def _vexag(self):
         return self._spin_vexag.value()
 
-    def _refresh_scene(self, figs=None):
+    def _cut_window(self):
+        """(wl, wr, z0, z1) the cutting plane covers. A defined section: its
+        boundaries. The preview: the VISIBLE area (the space is infinite)
+        with a margin, never smaller than the default."""
+        if self._section is not None:
+            return self._bounds()
+        z = T.axis_elevation(self._alignment, self._preview) if self._alignment is not None else 0.0
+        n0, n1, y0, y1 = -PREVIEW_HALF_WIDTH, PREVIEW_HALF_WIDTH, z - PREVIEW_HALF_HEIGHT, z + PREVIEW_HALF_HEIGHT
+        try:
+            vis = self._view.mapToScene(self._view.viewport().rect()).boundingRect()
+            e = self._vexag()
+            m = max(vis.width(), vis.height() / e) * 0.25
+            n0 = min(n0, vis.left() - m)
+            n1 = max(n1, vis.right() + m)
+            y0 = min(y0, -vis.bottom() / e - m)
+            y1 = max(y1, -vis.top() / e + m)
+        except Exception:
+            pass
+        self._cut_range = (n0, n1, y0, y1)
+        return -n0, n1, y0, y1
+
+    def _refresh_scene(self, figs=None, reuse_cut=False):
         self._show_station()
         self._edit.before_rebuild()
         wl, wr, z0, z1 = self._bounds()
         state = {
             "bounds": (wl, wr, z0, z1),
             "defined": self._section is not None,
-            "title": self._title_text(),
             "figures": self._figs if figs is None else figs,
             "selected": self._edit.selected()[0] if self._editing else None,
-            "cut": [],
+            "cut": [], "points": [],
+            "axis": None,
         }
         if self._alignment is not None:
-            angle = float(self._section.Angle) if self._section is not None else 0.0
-            state["cut"] = T.cut_polylines(self._alignment, self.station_local(), angle,
-                                           wl, wr, z0, z1)
+            try:
+                state["axis"] = (self._alignment.Label, T.axis_elevation(self._alignment, self.station_local()))
+            except Exception:
+                pass
+        self._view.title = self._title_text()
+        if self._alignment is not None:
+            if reuse_cut:
+                state["cut"], state["points"] = self._cut
+            else:
+                angle = float(self._section.Angle) if self._section is not None else 0.0
+                cw = self._cut_window()
+                self._cut = T.cut_items(self._alignment, self.station_local(), angle,
+                                        cw[0], cw[1], cw[2], cw[3])
+                state["cut"], state["points"] = self._cut
         self._scene.full_rebuild(self._alignment, state, self._vexag())
         self._annot.convert_now()
         self._annot.refresh()
@@ -702,6 +774,25 @@ class SectionView(QtWidgets.QWidget):
         m = max(rect.width(), rect.height()) * 0.08 + 1.0
         self._scale.fit_rect(rect.adjusted(-m, -m, m, m))
 
+    def _on_view_moved(self):
+        """Panned / zoomed: the preview cut must cover what is visible."""
+        if self._section is None and self._alignment is not None:
+            self._range_timer.start()
+
+    def _check_preview_range(self):
+        if self._section is not None or self._cut_range is None:
+            return
+        try:
+            vis = self._view.mapToScene(self._view.viewport().rect()).boundingRect()
+            e = self._vexag()
+            n0, n1, y0, y1 = self._cut_range
+            inside = (vis.left() >= n0 and vis.right() <= n1
+                      and -vis.bottom() / e >= y0 and -vis.top() / e <= y1)
+        except Exception:
+            return
+        if not inside:
+            self._refresh_scene()
+
     def _on_vexag_changed(self, val):
         self._refresh_scene()
         QtCore.QTimer.singleShot(30, self._fit_all)
@@ -760,12 +851,15 @@ class SectionScene(QtWidgets.QGraphicsScene):
             self._text("No alignment loaded. Select an InfraAlignment.", 0, 0)
             return
         wl, wr, z0, z1 = state["bounds"]
-        self._draw_grid(wl, wr, z0, z1)
-        self._draw_bounds(wl, wr, z0, z1, state["defined"])
-        self._draw_axes(wl, wr, z0, z1)
+        if state["defined"]:
+            self._draw_bounds(wl, wr, z0, z1, True)
         self._draw_figures(state["figures"], state.get("selected"))
         self._draw_cut(state["cut"])
-        self._text(state["title"], -wl, -z1 * self._vexag - 4, bold=True, above=True)
+        self._draw_points(state.get("points", []))
+        if state.get("axis"):
+            name, z_axis = state["axis"]
+            t = self._text(name, 0.0, -z_axis * self._vexag, COLOR_CENTER_LINE, bold=True)
+            t.setTransform(QtGui.QTransform.fromTranslate(6, -18))
 
     # ------------------------------------------------------------------ text
     def _text(self, text, x, y, color=COLOR_LABEL, bold=False, above=False):
@@ -829,16 +923,23 @@ class SectionScene(QtWidgets.QGraphicsScene):
         r.setZValue(6)
         self._layer_axes.addToGroup(r)
 
-    def _draw_axes(self, wl, wr, z0, z1):
+    def _draw_points(self, points):
+        """Lines that cross the plane (other alignments, profiles, 3D
+        polylines) show as POINTS: a ring of constant pixel size + the name."""
         e = self._vexag
-        pen_c = QPen(COLOR_CENTER_LINE, CENTER_WIDTH)
-        pen_c.setCosmetic(True)
-        line_c = self.addLine(0, -z1 * e, 0, -z0 * e, pen_c)
-        line_c.setZValue(8)
-        self._layer_axes.addToGroup(line_c)
-        self._text("axis", 1, -z1 * e, COLOR_CENTER_LINE)
-        self._text("LEFT", -wl + 1, -z0 * e - 16, QColor(110, 110, 110))
-        self._text("RIGHT", wr - 1, -z0 * e - 16, QColor(110, 110, 110))
+        for n, z, label in points:
+            r = 4.0
+            ring = self.addEllipse(-r, -r, 2 * r, 2 * r, QPen(COLOR_CUT, 1.6), QBrush(QColor(255, 255, 255)))
+            ring.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations, True)
+            ring.setPos(n, -z * e)
+            ring.setZValue(16)
+            ring.setToolTip("%s  n=%.3f  z=%.3f" % (label, n, z))
+            dot = self.addEllipse(-1.5, -1.5, 3.0, 3.0, QPen(Qt.NoPen), QBrush(COLOR_CUT))
+            dot.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations, True)
+            dot.setPos(n, -z * e)
+            dot.setZValue(17)
+            t = self._text(label, n, -z * e, COLOR_CUT)
+            t.setTransform(QtGui.QTransform.fromTranslate(7, -16))
 
     # --------------------------------------------------------------- figures
     def _draw_figures(self, figures, selected):
@@ -883,6 +984,182 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
     and keys go to SectionEditMode."""
 
     coord_changed = QtCore.Signal(float, float)
+    view_moved = QtCore.Signal()
+
+    # grid and rulers (painted here, not in the scene): infinite both ways
+    show_grid = True
+    show_elevation_labels = True
+    show_offset_labels = True
+    title = ""
+
+    def set_grid(self, on):
+        self.show_grid = bool(on)
+        self.viewport().update()
+
+    def set_elevation_labels(self, on):
+        self.show_elevation_labels = bool(on)
+        self.viewport().update()
+
+    def set_offset_labels(self, on):
+        self.show_offset_labels = bool(on)
+        self.viewport().update()
+
+    def _geom(self):
+        """(exaggeration, px per metre of offset, px per metre of elevation)."""
+        vex = float(getattr(self.scene(), "_vexag", 1.0))
+        t = self.transform()
+        return vex, abs(t.m11()), abs(t.m22()) * vex
+
+    @staticmethod
+    def _step_for(px_per_unit, min_px):
+        import InfraUnits as U
+        for st in U.nice_steps():
+            if st * px_per_unit >= min_px:
+                return st
+        return U.nice_steps()[-1]
+
+    @staticmethod
+    def _multiples(lo, hi, step, limit=3000):
+        out = []
+        k = math.ceil(lo / step - 1e-9)
+        while k * step <= hi + 1e-9 and len(out) < limit:
+            out.append(k * step)
+            k += 1
+        return out
+
+    def _grid_steps(self):
+        """(major n, minor n or None, major z, minor z or None) in DISPLAY
+        units - nice numbers chosen from the zoom."""
+        import InfraUnits as U
+        vex, sx, sy = self._geom()
+        k = U.length_factor()
+        mn = self._step_for(sx / k, 90.0) if sx > 0 else 10.0
+        mz = self._step_for(sy / k, 50.0) if sy > 0 else 1.0
+        minn = mn / 5.0 if sx > 0 and mn / 5.0 * sx / k >= 14.0 else None
+        minz = mz / 5.0 if sy > 0 and mz / 5.0 * sy / k >= 12.0 else None
+        return mn, minn, mz, minz
+
+    def drawBackground(self, painter, rect):
+        super().drawBackground(painter, rect)
+        vex, sx, sy = self._geom()
+        if sx <= 0 or sy <= 0 or vex <= 0:
+            return
+        import InfraUnits as U
+        k = U.length_factor()
+        top, bottom, left, right = rect.top(), rect.bottom(), rect.left(), rect.right()
+        painter.save()
+        if self.show_grid:
+            mn, minn, mz, minz = self._grid_steps()
+            minor = QPen(COLOR_GRID, 0)
+            major = QPen(COLOR_GRID_MAJOR, 0)
+            for step, pen in ((minn, minor), (mn, major)):
+                if not step:
+                    continue
+                painter.setPen(pen)
+                for v in self._multiples(left * k, right * k, step):
+                    x = v / k
+                    painter.drawLine(QtCore.QPointF(x, top), QtCore.QPointF(x, bottom))
+            z_lo, z_hi = -bottom / vex * k, -top / vex * k
+            for step, pen in ((minz, minor), (mz, major)):
+                if not step:
+                    continue
+                painter.setPen(pen)
+                for v in self._multiples(z_lo, z_hi, step):
+                    y = -(v / k) * vex
+                    painter.drawLine(QtCore.QPointF(left, y), QtCore.QPointF(right, y))
+        # the axis of the alignment: a dash-dot line, infinite vertically
+        pen = QPen(COLOR_CENTER_LINE, CENTER_WIDTH)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashDotLine)
+        painter.setPen(pen)
+        if left <= 0 <= right:
+            painter.drawLine(QtCore.QPointF(0, top), QtCore.QPointF(0, bottom))
+        painter.restore()
+
+    def ruler_values(self):
+        """{"offsets": [(value, screen_x)], "elevations": [(value, screen_y)],
+        "offset_step", "elevation_step"} in the document's unit."""
+        import InfraUnits as U
+        vex, sx, sy = self._geom()
+        out = {"offsets": [], "elevations": [], "offset_step": None, "elevation_step": None}
+        if sx <= 0 or sy <= 0 or vex <= 0:
+            return out
+        k = U.length_factor()
+        vp = self.viewport()
+        w, h = vp.width(), vp.height()
+        mn, _a, mz, _b = self._grid_steps()
+        out["offset_step"], out["elevation_step"] = mn, mz
+        lo, hi = self.mapToScene(0, 0).x(), self.mapToScene(w, 0).x()
+        for v in self._multiples(lo * k, hi * k, mn):
+            out["offsets"].append((v, self.mapFromScene(QtCore.QPointF(v / k, 0)).x()))
+        z_lo = -self.mapToScene(0, h).y() / vex * k
+        z_hi = -self.mapToScene(0, 0).y() / vex * k
+        for v in self._multiples(z_lo, z_hi, mz):
+            out["elevations"].append((v, self.mapFromScene(QtCore.QPointF(0, -(v / k) * vex)).y()))
+        return out
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        key = (round(self.transform().m11(), 9), round(self.transform().m22(), 9),
+               self.horizontalScrollBar().value(), self.verticalScrollBar().value(),
+               self.viewport().width(), self.viewport().height())
+        if key != getattr(self, "_last_key", None):
+            self._last_key = key
+            self.view_moved.emit()
+        import InfraUnits as U
+        rv = self.ruler_values()
+        vp = self.viewport()
+        w, h = vp.width(), vp.height()
+        p = QtGui.QPainter(vp)
+        font = QFont("Arial")
+        font.setPointSizeF(8.0)
+        p.setFont(font)
+        fm = p.fontMetrics()
+        band = QColor(255, 255, 255, 190)
+        ink = QColor(70, 70, 70)
+
+        def decimals(step):
+            return 0 if (step is None or step >= 1.0) else int(min(4, math.ceil(-math.log10(step) - 1e-9)))
+
+        th = fm.height() + 4
+        top_off = 0
+        if self.show_offset_labels and rv["offset_step"] is not None:
+            p.fillRect(0, 0, w, th, band)
+            p.fillRect(0, h - th, w, th, band)
+            nd = decimals(rv["offset_step"])
+            p.setPen(ink)
+            for v, x in rv["offsets"]:
+                text = "%.*f" % (nd, v)
+                tw = fm.horizontalAdvance(text)
+                p.drawText(int(x - tw / 2), fm.ascent() + 2, text)
+                p.drawText(int(x - tw / 2), h - th + fm.ascent() + 2, text)
+            unit = U.length_unit()
+            p.drawText(w - fm.horizontalAdvance(unit) - 4, fm.ascent() + 2, unit)
+            top_off = th
+        if self.show_elevation_labels and rv["elevation_step"] is not None:
+            nd = decimals(rv["elevation_step"])
+            widest = max([fm.horizontalAdvance("%.*f" % (nd, v)) for v, y in rv["elevations"]] or [0])
+            lw = widest + 10
+            p.fillRect(0, th, lw, h - 2 * th, band)
+            p.fillRect(w - lw, th, lw, h - 2 * th, band)
+            p.setPen(ink)
+            for v, y in rv["elevations"]:
+                if y < th + 2 or y > h - th - 2:
+                    continue
+                text = "%.*f" % (nd, v)
+                tw = fm.horizontalAdvance(text)
+                p.drawText(3, int(y + fm.ascent() / 2 - 1), text)
+                p.drawText(w - tw - 3, int(y + fm.ascent() / 2 - 1), text)
+        # the title (section name + station), fixed in the corner
+        if self.title:
+            tf = QFont("Arial")
+            tf.setPointSizeF(10.0)
+            tf.setBold(True)
+            p.setFont(tf)
+            p.setPen(QColor(50, 50, 50))
+            x0 = 8 + (lw if (self.show_elevation_labels and rv["elevation_step"] is not None) else 0)
+            p.drawText(x0, top_off + p.fontMetrics().ascent() + 6, self.title)
+        p.end()
 
     def __init__(self, scene, parent=None):
         super().__init__(scene, parent)
@@ -902,6 +1179,16 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
         owner = self.parent()
         em = getattr(owner, "_edit", None)
         return em if (em is not None and em.active()) else None
+
+    def mouseDoubleClickEvent(self, event):
+        """A double click = Fit All."""
+        if event.button() in (Qt.LeftButton, Qt.MiddleButton):
+            owner = self.parent()
+            if hasattr(owner, "_fit_all"):
+                owner._fit_all()
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
 
     def wheelEvent(self, event):
         factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15

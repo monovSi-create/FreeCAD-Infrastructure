@@ -13,8 +13,7 @@ import FreeCAD as App
 import Part
 from FreeCAD import Vector
 
-_SKIP_TYPES = ("InfraAlignmentFeature", "CrossSectionFeature", "ProfileSpaceFeature",
-               "ProfileFeature")
+_SKIP_TYPES = ("CrossSectionFeature", "ProfileSpaceFeature")
 
 
 def ensure_section_properties(obj):
@@ -146,23 +145,27 @@ def _sample_edge(edge, steps=20):
     return pts
 
 
-def cut_polylines(alignment, station, angle=0.0, wl=20.0, wr=20.0, z0=-10.0, z1=10.0,
-                  doc=None, steps=20):
-    """What the cutting plane at a LOCAL station meets: a list of polylines
-    [(n, z), ...] (n = offset, + right; z = elevation) from every 3D object of
-    the document. Works for any station - no section object is needed."""
+def cut_items(alignment, station, angle=0.0, wl=20.0, wr=20.0, z0=-10.0, z1=10.0,
+              doc=None, steps=20):
+    """What the cutting plane at a LOCAL station meets in the document:
+    (polylines, points). Objects with faces (solids, surfaces) give polylines
+    [(n, z), ...]; objects that are only lines (other alignments, profiles, 3D
+    polylines) cross the plane in a point: (n, z, label). n = offset, + right;
+    z = elevation. The parent alignment itself is not reported (the section
+    view draws its axis as a line). Works for any station - no section object
+    is needed."""
     from CoordinateManager.CoordinateManager import CoordinateManager
     doc = doc or getattr(alignment, "Document", None) or App.ActiveDocument
-    out = []
+    lines, points = [], []
     if doc is None or alignment is None:
-        return out
+        return lines, points
     try:
         face = plane_face(alignment, station, angle, wl, wr, z0, z1)
         cm = CoordinateManager(alignment)
     except Exception:
-        return out
+        return lines, points
     for obj in doc.Objects:
-        if not hasattr(obj, "Shape"):
+        if obj is alignment or not hasattr(obj, "Shape"):
             continue
         if getattr(getattr(obj, "Proxy", None), "PROXY_TYPE", "") in _SKIP_TYPES:
             continue
@@ -173,18 +176,34 @@ def cut_polylines(alignment, station, angle=0.0, wl=20.0, wr=20.0, z0=-10.0, z1=
             cut = shape.section(face)
             if cut.isNull():
                 continue
-            for edge in cut.Edges:
-                pts = _sample_edge(edge, steps)
-                if len(pts) < 2:
-                    continue
-                line = []
-                for pt in pts:
+            if shape.Faces:
+                for edge in cut.Edges:
+                    pts = _sample_edge(edge, steps)
+                    if len(pts) < 2:
+                        continue
+                    line = []
+                    for pt in pts:
+                        s_, n_, z_ = cm.world_to_station(pt)
+                        line.append((n_, pt.z))
+                    lines.append(line)
+            else:
+                seen = []
+                for v in cut.Vertexes:
+                    pt = Vector(v.X, v.Y, v.Z)
                     s_, n_, z_ = cm.world_to_station(pt)
-                    line.append((n_, pt.z))
-                out.append(line)
+                    if any(abs(n_ - a_) < 1e-6 and abs(pt.z - b_) < 1e-6 for a_, b_ in seen):
+                        continue
+                    seen.append((n_, pt.z))
+                    points.append((n_, pt.z, obj.Label))
         except Exception:
             continue
-    return out
+    return lines, points
+
+
+def cut_polylines(alignment, station, angle=0.0, wl=20.0, wr=20.0, z0=-10.0, z1=10.0,
+                  doc=None, steps=20):
+    """The polylines of `cut_items` (kept for callers that want only these)."""
+    return cut_items(alignment, station, angle, wl, wr, z0, z1, doc, steps)[0]
 
 
 def make_section(alignment, station, angle=0.0, name="Section", bounds=None):

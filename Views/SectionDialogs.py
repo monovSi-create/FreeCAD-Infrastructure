@@ -250,8 +250,6 @@ class ExtrudeDialog(QtWidgets.QDialog):
         for p in self._profiles:
             self.combo.addItem(p.Label, p.Name)
         form.addRow("Along profile:", self.combo)
-        if not self._profiles:
-            form.addRow(QtWidgets.QLabel("The alignment has no profile: create one first."))
         self.step = LengthSpin()
         self.step.setRange(0.1, 1e4)
         self.step.setValue(5.0)
@@ -266,13 +264,23 @@ class ExtrudeDialog(QtWidgets.QDialog):
         self.result_obj = None
 
     def _ok(self):
-        if not self._profiles:
-            self.reject()
-            return
         doc = App.ActiveDocument
-        prof = doc.getObject(self.combo.currentData())
-        self.result_obj = extrude_figure(self._al, self._sec, self._fig, prof,
-                                         self.step.value(), self.name.text().strip())
+        prof = doc.getObject(self.combo.currentData()) if self.combo.count() else None
+        if prof is None:
+            QtWidgets.QMessageBox.warning(self, "Extrude", "Choose a profile to extrude along.")
+            return
+        try:
+            build = getattr(self, "_build", None)
+            if build is not None:
+                self.result_obj = build(prof)
+                if self.result_obj is None:
+                    return
+            else:
+                self.result_obj = extrude_figure(self._al, self._sec, self._fig, prof,
+                                                 self.step.value(), self.name.text().strip())
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(self, "Extrude", "The solid could not be built:\n%s" % str(e))
+            return
         self.accept()
 
 
@@ -304,3 +312,205 @@ def extrude_figure(alignment, section, figure, profile, step=5.0, name=""):
     except Exception:
         pass
     return obj
+
+
+class AddSectionDialog(QtWidgets.QDialog):
+    """The dialog of the command 'Add Cross Section': station (typed) or the
+    position picked with the mouse on the Plan or on the Profile View, and the
+    skew angle. Not modal: it hides while the user picks."""
+
+    created = QtCore.Signal(object)
+
+    def __init__(self, alignment, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Add Cross Section")
+        self.setMinimumWidth(360)
+        self._al = alignment
+        self._start = T.start_station(alignment)
+        total = T.total_length(alignment)
+        form = QtWidgets.QFormLayout(self)
+
+        self.station = LengthSpin()
+        self.station.setDecimals(2)
+        self.station.setRange(self._start, self._start + total)
+        self.station.setValue(self._start)
+        self.station.setToolTip("Station of the section (absolute)")
+        form.addRow("Station:", self.station)
+        self.lbl_pk = QtWidgets.QLabel("")
+        form.addRow("", self.lbl_pk)
+        self.station.valueChanged.connect(self._update_pk)
+
+        row = QtWidgets.QHBoxLayout()
+        self.btn_plan = QtWidgets.QPushButton("Specify position on plan")
+        self.btn_plan.setToolTip("Click the position on the Plan View (Esc = cancel)")
+        self.btn_plan.clicked.connect(self._pick_plan)
+        self.btn_prof = QtWidgets.QPushButton("Specify position on profile")
+        self.btn_prof.setToolTip("Click the position on the Profile View (Esc = cancel)")
+        self.btn_prof.clicked.connect(self._pick_profile)
+        row.addWidget(self.btn_plan)
+        row.addWidget(self.btn_prof)
+        form.addRow(row)
+
+        self.angle = NumberSpin()
+        self.angle.setDecimals(1)
+        self.angle.setRange(-89.9, 89.9)
+        self.angle.setSuffix(" deg")
+        form.addRow("Angle from perpendicular:", self.angle)
+        info = QtWidgets.QLabel("Alignment '%s', length %.2f m" % (alignment.Label, total))
+        info.setStyleSheet("color: gray; font-size: 11px;")
+        form.addRow(info)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        form.addRow(bb)
+        self._update_pk()
+        self.result_obj = None
+
+    def _update_pk(self, *_):
+        try:
+            from InfraAlignment.AlignmentStyle import format_station
+            self.lbl_pk.setText(format_station("PK {pk}+{rest:05.2f}", self.station.value()))
+        except Exception:
+            self.lbl_pk.setText("")
+
+    # -- picking ---------------------------------------------------------
+    def _picked(self, value):
+        """Callback of the plan / profile pick (absolute station or None)."""
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        if value is not None:
+            self.station.setValue(value)
+
+    def _pick_plan(self):
+        from Views.SectionMarks import find_view
+        from Views.PlanView import PlanView
+        plan = find_view(PlanView)
+        if plan is None:
+            try:
+                from InfraAlignment.InfraAlignmentCommands import open_plan_for
+                plan = open_plan_for(self._al)
+            except Exception:
+                plan = None
+        if plan is None:
+            return
+        self.hide()
+        plan.pick_station(self._al, self._picked, "Pick the position of the section")
+
+    def _pick_profile(self):
+        from Views.SectionMarks import find_view
+        from Views.ProfileView import ProfileView
+        prof = find_view(ProfileView, self._al)
+        if prof is None:
+            try:
+                from Views.ViewSyncBus import get_bus
+                from Views.ViewLayoutManager import ViewLayoutManager, LAYOUT_PROFILE
+                get_bus().set_active_alignment(self._al)
+                ViewLayoutManager.instance().open_layout(LAYOUT_PROFILE)
+                prof = find_view(ProfileView, self._al)
+            except Exception:
+                prof = None
+        if prof is None:
+            return
+        self.hide()
+        prof.pick_station(self._al, self._picked, "Pick the position of the section")
+
+    def _ok(self):
+        local = T.clamp_station(self._al, self.station.value() - self._start)
+        self.result_obj = T.make_section(self._al, local, self.angle.value())
+        from Views.ViewSyncBus import get_bus
+        get_bus().set_active_section(self.result_obj, source=None)
+        self.created.emit(self.result_obj)
+        self.accept()
+
+
+def extrude_checked(alignment, section, figure, profile, step=5.0, name="", parent=None):
+    """extrude_figure + a check of the result. The solid is made visible; if
+    its shape is empty the user is told why and the empty object is removed.
+    Returns the object or None."""
+    obj = extrude_figure(alignment, section, figure, profile, step, name)
+    shape_ok = False
+    try:
+        shape_ok = (not obj.Shape.isNull()) and abs(float(obj.Shape.Volume)) > 1e-9
+    except Exception:
+        shape_ok = False
+    if not shape_ok:
+        doc = obj.Document
+        label = obj.Label
+        doc.removeObject(obj.Name)
+        QtWidgets.QMessageBox.warning(
+            parent, "Extrude",
+            "'%s' came out empty, so it was removed.\n\nCheck that the profile "
+            "'%s' covers the alignment (it must have at least two points) and that "
+            "the figure is not degenerate." % (label, profile.Label))
+        return None
+    try:
+        obj.ViewObject.Visibility = True
+    except Exception:
+        pass
+    try:
+        import FreeCADGui as Gui
+        Gui.Selection.clearSelection()
+        Gui.Selection.addSelection(obj)
+        Gui.SendMsgToActiveView("ViewFit")
+    except Exception:
+        pass
+    return obj
+
+
+def flat_profile(alignment, section):
+    """A flat profile on the alignment at the elevation of its axis at the
+    section: the extrusion needs a profile to follow."""
+    from InfraProfile.ProfileFeature import make_profile
+    from InfraProfile.ProfileViewProvider import attach_view_provider
+    from FreeCAD import Vector
+    z = T.axis_elevation(alignment, float(section.Station))
+    obj = make_profile(alignment, name="Profile")
+    try:
+        from Views.NewObjectDialogs import default_label, _is_profile
+        obj.Label = default_label(alignment.Document, "Profile",
+                                  lambda o: _is_profile(o) and o is not obj)
+    except Exception:
+        pass
+    obj.PVIPoints = [Vector(0.0, z, 0.0), Vector(T.total_length(alignment), z, 0.0)]
+    try:
+        attach_view_provider(obj)
+    except Exception:
+        pass
+    alignment.Document.recompute()
+    return obj
+
+
+def run_extrude(view, alignment, section, figure):
+    """The 'Extrude along alignment' action of the Section View: every way it
+    can fail tells the user why (nothing may fail silently)."""
+    if figure is None:
+        QtWidgets.QMessageBox.information(
+            view, "Extrude along alignment",
+            "Select a figure first: click it in the section (no tool active) or "
+            "pick it in the list of the panel.\n\nDraw one with the Polyline, "
+            "Polygon or Rectangle tool if the section is empty.")
+        return None
+    if len(figure["pts"]) < 3:
+        QtWidgets.QMessageBox.information(
+            view, "Extrude along alignment",
+            "'%s' has only %d points. A solid needs a closed outline of at "
+            "least three: draw a Polygon or a Rectangle (an open polyline is "
+            "closed by a straight line between its ends)." % (figure["name"], len(figure["pts"])))
+        return None
+    if not _profiles_of(alignment):
+        ans = QtWidgets.QMessageBox.question(
+            view, "Extrude along alignment",
+            "The alignment has no profile, and the solid follows a profile.\n\n"
+            "Create a flat profile at the elevation of the axis here?",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.Yes)
+        if ans != QtWidgets.QMessageBox.Yes:
+            return None
+        flat_profile(alignment, section)
+    dlg = ExtrudeDialog(alignment, section, figure, view)
+    # the dialog builds the solid itself; check the result afterwards
+    dlg._build = lambda prof: extrude_checked(alignment, section, figure, prof,
+                                              dlg.step.value(), dlg.name.text().strip(), dlg)
+    if dlg.exec_() != QtWidgets.QDialog.Accepted:
+        return None
+    return dlg.result_obj

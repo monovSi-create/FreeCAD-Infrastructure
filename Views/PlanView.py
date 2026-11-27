@@ -900,6 +900,28 @@ class PlanView(QtWidgets.QWidget):
         """The Section View previews a station: a dashed mark (annotative 60 m)."""
         self._scene.set_preview(event.data.get("alignment"), event.data.get("station"))
 
+    def bound_from_scene(self, sec, kind, sx, sy):
+        """New (wl, wr, z0, z1) of a section when its plan handle `kind`
+        (left / right) is dragged to the scene point; None if not on the plan."""
+        if kind not in ("left", "right") or self._alignment is None:
+            return None
+        pt, (nx, ny), _t = self._scene._section_frame(
+            self._alignment, float(sec.Station), float(sec.Angle))
+        w = (sx - pt.x) * nx + (-sy - pt.y) * ny          # offset along the line, + right
+        wl, wr = float(sec.WidthLeft), float(sec.WidthRight)
+        if kind == "left":
+            wl = max(-w, 0.25)
+        else:
+            wr = max(w, 0.25)
+        return wl, wr, float(sec.ZMin), float(sec.ZMax)
+
+    def preview_handle_hit(self, pos):
+        """True when the widget position is on the handle of the preview mark."""
+        for it in self._view.items(QtCore.QRect(pos.x() - 7, pos.y() - 7, 14, 14)):
+            if it.data(5) == "preview":
+                return True
+        return False
+
     def station_at_scene(self, sx, sy):
         """LOCAL station of the active alignment nearest to the scene point."""
         if self._alignment is None:
@@ -1461,7 +1483,7 @@ class PlanScene(QtWidgets.QGraphicsScene):
         return pt, (nx, ny), (tx, ty)
 
     def _draw_section_marker(self, section_obj, active=False, alignment=None,
-                             station=None, temp=False):
+                             station=None, temp=False, bounds=None):
         """The mark of a DEFINED cross section on the plan: a line across the
         road in the section's own style (colour, width, type), head symbols and
         a label. `station` (local) overrides the section's station while it is
@@ -1477,7 +1499,11 @@ class PlanScene(QtWidgets.QGraphicsScene):
                 return items
             st = float(section_obj.Station) if station is None else float(station)
             pt, (nx, ny), (tx, ty) = self._section_frame(alignment, st, float(section_obj.Angle))
-            left, right = SS.plan_extent(style, float(section_obj.WidthLeft), float(section_obj.WidthRight))
+            wl, wr = float(section_obj.WidthLeft), float(section_obj.WidthRight)
+            if bounds is not None:
+                wl, wr = bounds[0], bounds[1]
+                style = dict(style, PlanExtent="Bounds")
+            left, right = SS.plan_extent(style, wl, wr)
             x1, y1 = pt.x - nx * left, pt.y - ny * left
             x2, y2 = pt.x + nx * right, pt.y + ny * right
 
@@ -1497,6 +1523,9 @@ class PlanScene(QtWidgets.QGraphicsScene):
             lbl = SM.label_item(self, self._layer_labels, text, style, x2, -y2)
             if lbl is not None:
                 items.append(lbl)
+            if active:      # the active section: handles at both ends set its width
+                items.append(SM.bound_handle(self, self._layer_sections, section_obj.Name, "left", x1, -y1))
+                items.append(SM.bound_handle(self, self._layer_sections, section_obj.Name, "right", x2, -y2))
         except Exception as e:
             App.Console.PrintWarning("[PlanView] Section marker error: %s\n" % str(e))
         return items
@@ -1534,14 +1563,17 @@ class PlanScene(QtWidgets.QGraphicsScene):
                 it = SM.dash_line(self, pt.x - nx * h, -(pt.y - ny * h), pt.x + nx * h, -(pt.y + ny * h))
                 it.setZValue(30)
                 self._preview_items.append(it)
+                # the handle: drag it along the alignment to move the preview
+                hd = SM.preview_handle(self, pt.x, -pt.y)
+                self._preview_items.append(hd)
             except Exception:
                 continue
 
     # -- dragging a section ---------------------------------------------------
-    def draw_drag_mark(self, section_obj, station):
+    def draw_drag_mark(self, section_obj, station, bounds=None):
         self.clear_drag_mark()
         self._drag_items = self._draw_section_marker(section_obj, active=True,
-                                                     station=station, temp=True)
+                                                     station=station, temp=True, bounds=bounds)
 
     def clear_drag_mark(self):
         for it in getattr(self, "_drag_items", []):
@@ -1665,6 +1697,26 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
         self._tip_timer.timeout.connect(self._show_alignment_tip)
         self._tip_pos = None
 
+    def mouseDoubleClickEvent(self, event):
+        """A double click on a section mark = go to the Section View with it;
+        elsewhere = Fit All."""
+        if event.button() == Qt.LeftButton:
+            from Views.SectionMarks import section_at_items, open_in_section_view
+            sec = section_at_items(self.items(QtCore.QRect(event.pos().x() - 6, event.pos().y() - 6, 12, 12)))
+            if sec is not None:
+                if getattr(self.parent(), "_sec_io", None) is not None:
+                    self.parent()._sec_io.cancel()
+                open_in_section_view(sec, self.parent())
+                event.accept()
+                return
+        if event.button() in (Qt.LeftButton, Qt.MiddleButton):
+            owner = self.parent()
+            if hasattr(owner, "_fit_all"):
+                owner._fit_all()
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
+
     def wheelEvent(self, event):
         """Zoom in/out with mouse wheel."""
         factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15
@@ -1717,8 +1769,7 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
                     event.accept()
                     return
                 from Views.SectionMarks import section_at_items
-                r = self.mapToScene(QtCore.QRect(event.pos().x() - 5, event.pos().y() - 5, 10, 10))
-                sec = section_at_items(self.scene().items(r.boundingRect()))
+                sec = section_at_items(self.items(QtCore.QRect(event.pos().x() - 6, event.pos().y() - 6, 12, 12)))
                 if sec is not None:
                     plan_view._sec_io.menu(sec, event.globalPos())
                     event.accept()
@@ -1904,6 +1955,9 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
                 self.parent().select_alignment(obj)
             elif self.parent().mode() == "drawing":
                 self.parent().clear_selection()
+            if getattr(self.parent(), "_active_section", None) is not None:
+                from Views.ViewSyncBus import get_bus
+                get_bus().set_active_section(None, source=None)     # hides the section handles
 
     # -------------------------------------------------------------------------
     # PlanView.keyPressEvent - ESC отменяет режим

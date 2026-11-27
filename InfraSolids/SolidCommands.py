@@ -202,6 +202,49 @@ class Cmd_ArrayAlongPath:
         App.Console.PrintMessage("[Solids] '%s': %d copies\n" % (obj.Label, int(obj.Count)))
 
 
+class Cmd_CreateSolid:
+    """The point tool: a solid from a drawn figure (along the alignment from a
+    section figure, across it from a profile figure, or a loft between sections)."""
+
+    def GetResources(self):
+        return {
+            "Pixmap": os.path.join(_icons_dir(), "create_profile.svg"),
+            "MenuText": "Create Solid...",
+            "ToolTip": ("Make a solid from a drawn figure: pull a cross-section figure "
+                        "along the alignment, pull a profile-view figure across it, "
+                        "or loft between the figures of several sections.\n"
+                        "Select an alignment (or a profile / section of it)."),
+        }
+
+    @staticmethod
+    def _alignment():
+        for o in Gui.Selection.getSelection():
+            if hasattr(o, "AlignmentType"):
+                return o
+            for attr in ("ParentAxis", "ParentAlignment", "Alignment"):
+                a = getattr(o, attr, None)
+                if a is not None and hasattr(a, "AlignmentType"):
+                    return a
+        doc = App.ActiveDocument
+        if doc is not None:
+            found = [o for o in doc.Objects if hasattr(o, "AlignmentType")]
+            if len(found) == 1:
+                return found[0]
+        return None
+
+    def IsActive(self):
+        return App.ActiveDocument is not None
+
+    def Activated(self):
+        al = self._alignment()
+        if al is None:
+            QtWidgets.QMessageBox.information(None, "Create solid", "Select an alignment first.")
+            return
+        from Views.SolidDialogs import open_create_solid
+        open_create_solid(al)
+
+
 def register_commands():
+    Gui.addCommand("Infra_CreateSolid", Cmd_CreateSolid())
     Gui.addCommand("Infra_ExtrudeAlongProfile", Cmd_ExtrudeAlongProfile())
     Gui.addCommand("Infra_ArrayAlongPath", Cmd_ArrayAlongPath())

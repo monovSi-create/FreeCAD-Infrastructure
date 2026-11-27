@@ -42,28 +42,14 @@ class Cmd_AddCrossSection:
             )
             return
 
-        params = _ask_section_params(alignment)
-        if params is None:
-            return
+        from Views.SectionDialogs import AddSectionDialog
+        dlg = AddSectionDialog(alignment, Gui.getMainWindow())
+        _OPEN_DIALOGS.append(dlg)
+        dlg.finished.connect(lambda _=0, d=dlg: _OPEN_DIALOGS.remove(d) if d in _OPEN_DIALOGS else None)
+        dlg.show()
 
-        station, angle = params
 
-        from CrossSection.CrossSectionFeature import make_cross_section
-        from CrossSection.CrossSectionViewProvider import attach_view_provider
-
-        cs = make_cross_section(
-            parent_alignment=alignment,
-            station=station,
-            angle=angle,
-            name="CrossSection"
-        )
-        attach_view_provider(cs)
-        App.ActiveDocument.recompute()
-
-        App.Console.PrintMessage(
-            "[CrossSection] Added section at station=%.2f angle=%.1f\n"
-            % (station, angle)
-        )
+_OPEN_DIALOGS = []      # non-modal dialogs must be kept alive
 
 
 # -------------------------------------------------------------------------

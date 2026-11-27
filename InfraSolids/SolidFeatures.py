@@ -61,6 +61,14 @@ def ensure_assembly_properties(obj):
         obj.setEditorMode("ShapeInfo", 1)
 
 
+def ensure_gap_property(obj):
+    if "Gaps" not in obj.PropertiesList:
+        obj.addProperty("App::PropertyString", "Gaps", "Extrusion",
+                        "JSON list of [from, to] ABSOLUTE stations where there is "
+                        "NO solid (breaks), e.g. [[1200, 1260]]")
+        obj.Gaps = "[]"
+
+
 def _json(text, default):
     try:
         v = json.loads(text) if text else default
@@ -125,10 +133,12 @@ class ProfileSolidFeature:
         obj.setEditorMode("Volume3D", 1)
         ensure_bim_properties(obj)
         ensure_assembly_properties(obj)
+        ensure_gap_property(obj)
 
     def execute(self, obj):
         ensure_bim_properties(obj)
         ensure_assembly_properties(obj)
+        ensure_gap_property(obj)
         prof = obj.Profile
         pts = [(v.x, v.y) for v in obj.SectionPoints]
         assembly = _json(obj.AssemblyData, {})
@@ -151,11 +161,25 @@ class ProfileSolidFeature:
     @staticmethod
     def build(obj, prof, pts, assembly=None):
         s_from = s_to = None
+        st = _start(prof)
         if obj.LimitRange:
-            st = _start(prof)
             s_from, s_to = obj.FromStation - st, obj.ToStation - st
-        pieces = PF.profile_pieces(prof, max(float(obj.Step), 0.25),
-                                   obj.Orientation, s_from, s_to)
+        step = max(float(obj.Step), 0.25)
+        gaps = _json(obj.Gaps, []) if "Gaps" in obj.PropertiesList else []
+        if gaps and prof.ProfileKind == "Function":
+            # breaks: build every stretch between the gaps on its own
+            from InfraSolids import Contours as CT
+            lo = 0.0 if s_from is None else s_from
+            try:
+                hi = float(prof.ParentAxis.TotalLength) if s_to is None else s_to
+            except Exception:
+                hi = s_to if s_to is not None else 0.0
+            local = [[float(g[0]) - st, float(g[1]) - st] for g in gaps if len(g) >= 2]
+            pieces = []
+            for a, b in CT.segments_without_gaps(lo, hi, local):
+                pieces += PF.profile_pieces(prof, step, obj.Orientation, a, b)
+        else:
+            pieces = PF.profile_pieces(prof, step, obj.Orientation, s_from, s_to)
         if assembly:
             return _build_assembly(obj, prof, assembly, pieces)
         obj.ShapeInfo = "[]"

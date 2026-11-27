@@ -57,6 +57,9 @@ PROFILE_WIDTH       = 2.5
 GRID_S_STEP         = 100.0   # station grid every 100m (1 PK)
 GRID_Z_STEP         = 1.0     # elevation grid every 1m (adjusted dynamically)
 
+FIGURE_TOOLS_LIST = [("Polyline", "polyline"), ("Polygon", "polygon"), ("Rectangle", "rect"),
+                     ("Delete", "delete"), ("Select / edit", "none")]
+
 
 # -------------------------------------------------------------------------
 #  ProfileView - main widget
@@ -78,6 +81,8 @@ class ProfileView(QtWidgets.QWidget):
         self._sel_profile     = None     # the profile the user selected (Tab -> Edit)
         self._edit_mode       = None     # ProfileEditMode (created with the view)
         self._editing         = False    # handles + tools only while editing
+        self._pick            = None     # station pick in progress (see pick_station)
+        self._fig_on          = False    # figure drawing mode (figures for 'across' solids)
 
         self._build_ui()
         self._subscribe_bus()
@@ -106,6 +111,12 @@ class ProfileView(QtWidgets.QWidget):
         install_tab_cycle(self, self._view)   # Tab = next coordinate system
         from Views.SectionMarks import SectionInteraction
         self._sec_io = SectionInteraction(self)
+        from Views.ProfileFigures import FigureHost
+        from Views.SectionEditMode import SectionEditMode
+        self._fig_host = FigureHost(self)
+        self._fig_host.attach_combo(self._fig_combo)
+        self._fig_edit = SectionEditMode(self._scene, self._view, self._fig_host)
+        self._fig_edit.enabled = False
         from Views.ViewScale import ScaleOverlay
         self._scale = ScaleOverlay(self._view, "profile",
                                    exaggeration=lambda: self._vexag())
@@ -268,6 +279,26 @@ class ProfileView(QtWidgets.QWidget):
         self._act_axisz.toggled.connect(self._toggle_axis_z)
         tb.addAction(self._act_axisz)
 
+        self._act_fig = QtWidgets.QAction("Figures", self)
+        self._act_fig.setCheckable(True)
+        self._act_fig.setToolTip(
+            "Draw figures (outlines in station / elevation) on the profile. They "
+            "are pulled ACROSS the alignment by 'Create solid...' (mode Across). "
+            "Right click / Esc ends a figure")
+        self._act_fig.toggled.connect(self.set_figures_mode)
+        tb.addAction(self._act_fig)
+        self._fig_combo = QtWidgets.QComboBox()
+        for text, key in FIGURE_TOOLS_LIST:
+            self._fig_combo.addItem(text, key)
+        self._fig_combo.setToolTip("Figure tool")
+        self._fig_combo.currentIndexChanged.connect(self._on_fig_tool)
+        tb.addWidget(self._fig_combo)
+        act_solid = QtWidgets.QAction("Create solid...", self)
+        act_solid.setToolTip("Make a solid: pull a figure of this view across the "
+                             "alignment, a section figure along it, or loft between sections")
+        act_solid.triggered.connect(lambda: self.open_create_solid("across"))
+        tb.addAction(act_solid)
+
         self._act_section = QtWidgets.QAction("Section", self)
         self._act_section.setCheckable(True)
         self._act_section.setToolTip(
@@ -355,6 +386,106 @@ class ProfileView(QtWidgets.QWidget):
         self._scene.set_preview_height(self._view.viewport().height() / 5.0)
         self._scene.set_preview(event.data.get("alignment"), event.data.get("station"))
 
+    def bound_from_scene(self, sec, kind, sx, sy):
+        """New (wl, wr, z0, z1) of a section when its profile handle `kind`
+        (top / bottom) is dragged to the scene point."""
+        if kind not in ("top", "bottom"):
+            return None
+        z = -sy / max(float(self._scene._vexag), 1e-9)
+        z0, z1 = float(sec.ZMin), float(sec.ZMax)
+        if kind == "top":
+            z1 = max(z, z0 + 0.5)
+        else:
+            z0 = min(z, z1 - 0.5)
+        return float(sec.WidthLeft), float(sec.WidthRight), z0, z1
+
+    # -- figures of the profile view ------------------------------------------
+    def set_figures_mode(self, on):
+        """Draw / edit figures (exclusive with editing the profile)."""
+        on = bool(on) and self._alignment is not None
+        self._fig_on = on
+        self._fig_edit.enabled = on
+        if on:
+            if self._editing:
+                self.set_editing(False)
+            self._fig_host.reload()
+            self._fig_host.redraw()
+            self._status.setText("Figures: click points of the outline, right click / Esc ends it")
+        else:
+            self._fig_edit.reset()
+            self._fig_host.redraw()
+        self._fig_edit.rebuild_overlay()
+        if self._act_fig.isChecked() != on:
+            self._act_fig.blockSignals(True)
+            self._act_fig.setChecked(on)
+            self._act_fig.blockSignals(False)
+        self._view.setFocus(Qt.OtherFocusReason)
+
+    def _on_fig_tool(self, _i=0):
+        em = self._fig_edit
+        em._pts, em._anchor, em._state = [], None, "idle"
+        em.rebuild_overlay()
+
+    def open_create_solid(self, mode=None):
+        from Views.SolidDialogs import open_create_solid
+        return open_create_solid(self._alignment, mode, parent=self)
+
+    # -- picking a station with the mouse (like PlanView.pick_station) ----------
+    def pick_station(self, alignment, callback, prompt="Pick a station"):
+        """The next click on the profile gives callback(ABSOLUTE station);
+        Esc / RMB gives callback(None)."""
+        self._cancel_pick(False)
+        self._pick = {"callback": callback, "alignment": alignment}
+        self._scene._pick_s = None
+        self._view.setCursor(Qt.CrossCursor)
+        self._view.setFocus(Qt.OtherFocusReason)
+        self._status.setText("  %s: click on the profile  |  Esc = cancel" % prompt)
+
+    def _cancel_pick(self, notify=True):
+        pick, self._pick = self._pick, None
+        self._scene._pick_s = None
+        self._view.viewport().update()
+        if pick is not None:
+            self._view.setCursor(Qt.ArrowCursor)
+            if notify:
+                pick["callback"](None)
+
+    def _pick_move(self, sx):
+        self._scene._pick_s = max(0.0, min(float(self._scene._total), float(sx)))
+        self._status.setText("  %s   (s = %.3f)" % (
+            self._cm_label(self._scene._pick_s), self._scene._pick_s + float(self._scene._start)))
+        self._view.viewport().update()
+
+    def _cm_label(self, local):
+        try:
+            from InfraAlignment.AlignmentStyle import format_station
+            return format_station("PK {pk}+{rest:05.2f}", local + float(self._scene._start))
+        except Exception:
+            return ""
+
+    def _pick_click(self, sx):
+        pick = self._pick
+        local = max(0.0, min(float(self._scene._total), float(sx)))
+        self._pick = None
+        self._scene._pick_s = None
+        self._view.viewport().update()
+        self._view.setCursor(Qt.ArrowCursor)
+        pick["callback"](local + float(self._scene._start))
+
+    def preview_handle_pos(self):
+        """Widget position of the handle of the preview mark (on the line, at
+        the axis elevation), or None."""
+        s = self._scene._preview
+        if s is None or self._alignment is None:
+            return None
+        from CrossSection import SectionTools as T
+        z = T.axis_elevation(self._alignment, s)
+        return self._view.mapFromScene(QPointF(float(s), -(z * self._scene._vexag)))
+
+    def preview_handle_hit(self, pos):
+        h = self.preview_handle_pos()
+        return h is not None and (pos - h).manhattanLength() <= 12
+
     def station_at_scene(self, sx, sy):
         """LOCAL station for a scene point: the x coordinate."""
         if self._alignment is None:
@@ -431,8 +562,15 @@ class ProfileView(QtWidgets.QWidget):
         em = self._edit_mode
         if em is not None:
             em.before_rebuild()
+        fe = getattr(self, "_fig_edit", None)
+        if fe is not None:
+            fe.before_rebuild()
+            self._fig_host.reload()
+            self._scene._figures = self._fig_host.figures() if self._alignment is not None else []
         self._scene.full_rebuild(self._alignment,
                                  self._vexag() if vexag is None else vexag)
+        if fe is not None:
+            fe.rebuild_overlay()
         if em is not None:
             if self._editing and self._alignment is not None:
                 if em.is_active() and em._alignment is self._alignment:
@@ -511,6 +649,8 @@ class ProfileView(QtWidgets.QWidget):
         self._activated()
 
     def set_editing(self, on):
+        if on and getattr(self, "_fig_on", False):
+            self.set_figures_mode(False)
         self._editing = bool(on) and self._alignment is not None
         if self._editing and self._sel_profile is None:
             self._sel_profile = self._current_profile()
@@ -772,6 +912,10 @@ class ProfileScene(QtWidgets.QGraphicsScene):
         self._show_sections = True
         self._alignment     = None
         self._vexag         = 10.0
+        self._figures       = []       # figures of the development space (see ProfileFigures)
+        self._figure_items  = []
+        self._figure_selected = None
+        self._pick_s        = None     # LOCAL station under the cursor while picking
         self._preview       = None     # LOCAL station of the section preview
         self._preview_px    = 120.0    # its height: 1/5 of the widget height
         self._preview_items = []
@@ -808,6 +952,8 @@ class ProfileScene(QtWidgets.QGraphicsScene):
         self._preview_items = []
         self._drag_items = []
         self._redraw_preview()
+        self._figure_items = []
+        self.set_figures(self._figures, self._figure_selected)
 
     # -------------------------------------------------------------------------
     #  Grid
@@ -1206,7 +1352,8 @@ class ProfileScene(QtWidgets.QGraphicsScene):
                     obj.ParentAlignment.Name == alignment.Name):
                 self._draw_one_section(obj, active=False)
 
-    def _draw_one_section(self, section_obj, active=False, station=None, temp=False):
+    def _draw_one_section(self, section_obj, active=False, station=None, temp=False,
+                          bounds=None):
         """The mark of a DEFINED cross section on the profile: a vertical line
         from its lower to its upper boundary in the section's own style, head
         symbols (looking ahead = to the right) and a label. `station` (local)
@@ -1220,6 +1367,9 @@ class ProfileScene(QtWidgets.QGraphicsScene):
                 return items
             s = float(section_obj.Station) if station is None else float(station)
             z0, z1 = float(section_obj.ZMin), float(section_obj.ZMax)
+            if bounds is not None:
+                z0, z1 = bounds[2], bounds[3]
+                style = dict(style, ProfileExtent="Bounds")
             zb, zt = SS.profile_extent(style, z0, z1)
             e = self._vexag
             y_top, y_bottom = -(zt * e), -(zb * e)
@@ -1238,6 +1388,9 @@ class ProfileScene(QtWidgets.QGraphicsScene):
             lbl = SM.label_item(self, self._layer_labels, text, style, s, y_top)
             if lbl is not None:
                 items.append(lbl)
+            if active:      # the active section: handles at both ends set its height
+                items.append(SM.bound_handle(self, self._layer_sections, section_obj.Name, "top", s, y_top))
+                items.append(SM.bound_handle(self, self._layer_sections, section_obj.Name, "bottom", s, y_bottom))
         except Exception as e:
             App.Console.PrintWarning(
                 "[ProfileView] Section marker error: %s\n" % str(e)
@@ -1256,35 +1409,22 @@ class ProfileScene(QtWidgets.QGraphicsScene):
         self._preview_px = max(float(px), 10.0)
         self._redraw_preview()
 
+    def set_figures(self, figures, selected=None):
+        from Views.ProfileFigures import scene_set_figures
+        scene_set_figures(self, figures or [], selected)
+
     def _redraw_preview(self):
-        for it in self._preview_items:
-            try:
-                if it.scene() is self:
-                    self.removeItem(it)
-            except RuntimeError:
-                pass
-        self._preview_items = []
-        if self._preview is None or self._alignment is None:
-            return
-        from Views import SectionMarks as SM
-        from CrossSection import SectionTools as T
-        z = T.axis_elevation(self._alignment, self._preview)
-        h = self._preview_px
-        pen = QPen(SM.COLOR_PREVIEW, 1.6)
-        pen.setCosmetic(True)
-        pen.setStyle(Qt.DashLine)
-        # a dashed line of ANNOTATIVE size: 1/5 of the widget height, in pixels
-        it = self.addLine(0, -h / 2.0, 0, h / 2.0, pen)
-        it.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations, True)
-        it.setPos(self._preview, -(z * self._vexag))
-        it.setZValue(30)
-        self._preview_items.append(it)
+        """The preview mark is painted by the graphics view (see
+        ProfileGraphicsView._paint_preview): a dashed line through the WHOLE
+        height of the widget; here the view only has to repaint."""
+        for v in self.views():
+            v.viewport().update()
 
     # -- dragging a section ------------------------------------------------------
-    def draw_drag_mark(self, section_obj, station):
+    def draw_drag_mark(self, section_obj, station, bounds=None):
         self.clear_drag_mark()
         self._drag_items = self._draw_one_section(section_obj, active=True,
-                                                  station=station, temp=True)
+                                                  station=station, temp=True, bounds=bounds)
 
     def clear_drag_mark(self):
         for it in getattr(self, "_drag_items", []):
@@ -1472,8 +1612,69 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
             out["elevations"].append((v, self.mapFromScene(QPointF(0, -(v / k) * vex)).y()))
         return out
 
+    def _paint_preview(self):
+        """The section preview: a dashed line through the whole widget at its
+        station, with the station written next to it."""
+        sc = self.scene()
+        s = getattr(sc, "_preview", None)
+        if s is None:
+            return
+        from Views import SectionMarks as SM
+        import InfraAlignment.AlignmentStyle as AS
+        vp = self.viewport()
+        w, h = vp.width(), vp.height()
+        x = self.mapFromScene(QPointF(float(s), 0.0)).x()
+        if x < -50 or x > w + 50:
+            return
+        p = QtGui.QPainter(vp)
+        pen = QPen(SM.COLOR_PREVIEW, 1.6)
+        pen.setStyle(Qt.DashLine)
+        p.setPen(pen)
+        p.drawLine(x, 0, x, h)
+        text = AS.format_station("PK {pk}+{rest:05.2f}", float(s) + float(getattr(sc, "_start", 0.0)))
+        font = QFont("Arial")
+        font.setPointSizeF(9.0)
+        font.setBold(True)
+        p.setFont(font)
+        fm = p.fontMetrics()
+        tw = fm.horizontalAdvance(text) + 8
+        ty = fm.height() + 8 + 18           # below the distance ruler band
+        p.fillRect(int(x + 3), ty - fm.ascent() - 2, tw, fm.height() + 4, QColor(255, 255, 255, 215))
+        p.setPen(SM.COLOR_PREVIEW)
+        p.drawText(int(x + 7), ty, text)
+        # the handle: drag it sideways to move the preview
+        owner = self.parent()
+        hp = owner.preview_handle_pos() if hasattr(owner, "preview_handle_pos") else None
+        if hp is not None:
+            p.setPen(QPen(SM.COLOR_PREVIEW, 1.6))
+            p.setBrush(QColor(210, 225, 255))
+            path = QtGui.QPainterPath()
+            r = 6
+            path.moveTo(hp.x(), hp.y() - r)
+            path.lineTo(hp.x() + r, hp.y())
+            path.lineTo(hp.x(), hp.y() + r)
+            path.lineTo(hp.x() - r, hp.y())
+            path.closeSubpath()
+            p.drawPath(path)
+        p.end()
+
+    def _paint_pick(self):
+        s = getattr(self.scene(), "_pick_s", None)
+        if s is None:
+            return
+        vp = self.viewport()
+        x = self.mapFromScene(QPointF(float(s), 0.0)).x()
+        p = QtGui.QPainter(vp)
+        pen = QPen(QColor(220, 0, 0), 1.6)
+        pen.setStyle(Qt.DashLine)
+        p.setPen(pen)
+        p.drawLine(x, 0, x, vp.height())
+        p.end()
+
     def paintEvent(self, event):
         super().paintEvent(event)
+        self._paint_pick()
+        self._paint_preview()
         if not (self.show_elevation_labels or self.show_distance_labels):
             return
         import math
@@ -1542,6 +1743,26 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
         self._panning   = False
         self._pan_start = QtCore.QPoint()
 
+    def mouseDoubleClickEvent(self, event):
+        """A double click on a section mark = go to the Section View with it;
+        elsewhere = Fit All."""
+        if event.button() == Qt.LeftButton:
+            from Views.SectionMarks import section_at_items, open_in_section_view
+            sec = section_at_items(self.items(QtCore.QRect(event.pos().x() - 6, event.pos().y() - 6, 12, 12)))
+            if sec is not None:
+                if getattr(self.parent(), "_sec_io", None) is not None:
+                    self.parent()._sec_io.cancel()
+                open_in_section_view(sec, self.parent())
+                event.accept()
+                return
+        if event.button() in (Qt.LeftButton, Qt.MiddleButton):
+            owner = self.parent()
+            if hasattr(owner, "_fit_all"):
+                owner._fit_all()
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
+
     def wheelEvent(self, event):
         """
         Wheel = zoom about the cursor. The declared scales (and so the ratio
@@ -1565,6 +1786,14 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
         return None
 
     def keyPressEvent(self, event):
+        if getattr(self.parent(), "_pick", None) is not None:
+            if event.key() == Qt.Key_Escape:
+                self.parent()._cancel_pick()
+            event.accept()
+            return
+        if getattr(self.parent(), "_fig_on", False) and self.parent()._fig_edit.handle_key(event):
+            event.accept()
+            return
         io = getattr(self.parent(), "_sec_io", None)
         if io is not None and event.key() == Qt.Key_Escape and (io.tool_on or io._drag is not None):
             if not io.cancel():
@@ -1585,6 +1814,18 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
             self.setCursor(Qt.ClosedHandCursor)
         else:
             owner = self.parent()
+            if getattr(owner, "_pick", None) is not None:      # picking a station
+                if event.button() == Qt.LeftButton:
+                    owner._pick_click(self.mapToScene(event.pos()).x())
+                elif event.button() == Qt.RightButton:
+                    owner._cancel_pick()
+                event.accept()
+                return
+            if getattr(owner, "_fig_on", False):
+                sp = self.mapToScene(event.pos())
+                if owner._fig_edit.handle_press(event, sp.x(), sp.y()):
+                    event.accept()
+                    return
             io = getattr(owner, "_sec_io", None)
             if io is not None:
                 sp = self.mapToScene(event.pos())
@@ -1597,8 +1838,7 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
                         event.accept()
                         return
                     from Views.SectionMarks import section_at_items
-                    r = self.mapToScene(QtCore.QRect(event.pos().x() - 5, event.pos().y() - 5, 10, 10))
-                    sec = section_at_items(self.scene().items(r.boundingRect()))
+                    sec = section_at_items(self.items(QtCore.QRect(event.pos().x() - 6, event.pos().y() - 6, 12, 12)))
                     if sec is not None:
                         io.menu(sec, event.globalPos())
                         event.accept()
@@ -1619,6 +1859,11 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
             self._panning = False
             self.setCursor(Qt.ArrowCursor)
         elif event.button() == Qt.LeftButton:
+            if getattr(self.parent(), "_fig_on", False):
+                sp = self.mapToScene(event.pos())
+                if self.parent()._fig_edit.handle_release(event, sp.x(), sp.y()):
+                    event.accept()
+                    return
             io = getattr(self.parent(), "_sec_io", None)
             if io is not None:
                 sp = self.mapToScene(event.pos())
@@ -1644,6 +1889,15 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
 
         pt = self.mapToScene(event.pos())
         self.coord_changed.emit(pt.x(), pt.y())
+        if getattr(self.parent(), "_pick", None) is not None:
+            self.parent()._pick_move(pt.x())
+            event.accept()
+            return
+        if getattr(self.parent(), "_fig_on", False):
+            if self.parent()._fig_edit.handle_move(event, pt.x(), pt.y()):
+                self.coord_changed.emit(pt.x(), pt.y())
+                event.accept()
+                return
         io = getattr(self.parent(), "_sec_io", None)
         if io is not None and io.move(event, pt.x(), pt.y()):
             event.accept()
@@ -1696,6 +1950,9 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
         else:
             if hasattr(owner, "clear_selection") and not getattr(owner, "_editing", False):
                 owner.clear_selection()
+            if getattr(owner, "_active_section", None) is not None:
+                from Views.ViewSyncBus import get_bus
+                get_bus().set_active_section(None, source=None)     # hides the section handles
 
 
 # -------------------------------------------------------------------------

@@ -26,6 +26,9 @@ IDLE = "idle"
 DRAWING = "drawing"        # polyline / polygon under way
 RECT = "rect"              # rectangle: first corner placed
 DRAG = "drag"              # dragging a vertex
+BOUND = "bound"            # dragging a boundary handle of the section
+MIN_SIZE = 0.5             # smallest width / height of a section, m
+COLOR_BOUND = QColor(210, 50, 50)
 
 COLOR_PREVIEW = QColor(30, 120, 220)
 COLOR_HANDLE = QColor(255, 255, 255)
@@ -46,6 +49,7 @@ class SectionEditMode:
         self._anchor = None        # first corner of a rectangle
         self._sel = (None, None)   # (figure id, vertex index or None)
         self._drag_figs = None
+        self._bound = None         # which boundary is dragged: left right top bottom
         self._items = []           # preview / handle items
 
     # ------------------------------------------------------------------ state
@@ -140,6 +144,7 @@ class SectionEditMode:
         self._clear_items()
         if not self.active():
             return
+        self._bound_handles()
         sel_id, sel_idx = self._sel
         for f in self._figures():
             for i, p in enumerate(f["pts"]):
@@ -152,6 +157,40 @@ class SectionEditMode:
                 pts = f["pts"]
                 for a, b in zip(pts, pts[1:] + ([pts[0]] if f["closed"] else [])):
                     self._line(a, b, pen)
+
+    # ------------------------------------------------------ boundary handles
+    def _bound_points(self):
+        """{'left': (n, z), ...}: the handles at the middles of the edges."""
+        wl, wr, z0, z1 = self._owner._bounds()
+        nm, zm = (wr - wl) / 2.0, (z0 + z1) / 2.0
+        return {"left": (-wl, zm), "right": (wr, zm), "top": (nm, z1), "bottom": (nm, z0)}
+
+    def _bound_handles(self):
+        if not getattr(self._owner, "show_bounds", True):
+            return
+        e = self._vexag()
+        for name, (n, z) in self._bound_points().items():
+            r = 5.0
+            path = QtGui.QPainterPath()
+            path.moveTo(0, -r)
+            path.lineTo(r, 0)
+            path.lineTo(0, r)
+            path.lineTo(-r, 0)
+            path.closeSubpath()
+            it = self._scene.addPath(path, QPen(COLOR_BOUND, 1.4), QBrush(QColor(255, 220, 220)))
+            it.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations, True)
+            it.setPos(n, -z * e)
+            it.setZValue(46)
+            self._items.append(it)
+
+    def _bound_at(self, n, z):
+        if not getattr(self._owner, "show_bounds", True):
+            return None
+        tn, tz = self._tol(10.0)
+        for name, (bn, bz) in self._bound_points().items():
+            if abs(bn - n) <= tn and abs(bz - z) <= tz:
+                return name
+        return None
 
     def _preview(self, n, z):
         """Rubber band while drawing."""
@@ -195,6 +234,15 @@ class SectionEditMode:
                 self._sel = (None, None)
                 self.rebuild_overlay()
             return True
+
+        # a boundary handle: drag it (not while drawing)
+        if self._state == IDLE:
+            b = self._bound_at(n, z)
+            if b is not None:
+                self._state = BOUND
+                self._bound = b
+                self._owner._status.setText("Boundary '%s': drag, release to apply" % b)
+                return True
 
         # a vertex under the cursor: select, then drag (not while drawing)
         if self._state == IDLE:
@@ -250,6 +298,21 @@ class SectionEditMode:
         if not self.active():
             return False
         n, z = self.to_model(sx, sy)
+        if self._state == BOUND:
+            wl, wr, z0, z1 = self._owner._bounds()
+            b = self._bound
+            if b == "left":
+                wl = max(-n, MIN_SIZE / 2.0)
+            elif b == "right":
+                wr = max(n, MIN_SIZE / 2.0)
+            elif b == "top":
+                z1 = max(z, z0 + MIN_SIZE)
+            else:
+                z0 = min(z, z1 - MIN_SIZE)
+            self._owner.set_bounds_live((wl, wr, z0, z1))
+            self.rebuild_overlay()
+            self._owner._status.setText("Left %.2f  Right %.2f  z %.2f .. %.2f" % (wl, wr, z0, z1))
+            return True
         if self._state == DRAG and self._sel[0] is not None:
             n, z = self._snap_drag(n, z)
             self._drag_figs = M.move_point(self._owner.figures(), self._sel[0], self._sel[1], n, z)
@@ -274,6 +337,12 @@ class SectionEditMode:
         return n, z
 
     def handle_release(self, event, sx, sy):
+        if self._state == BOUND:
+            self._state = IDLE
+            self._bound = None
+            self._owner.commit_bounds()
+            self.rebuild_overlay()
+            return True
         if self._state == DRAG:
             figs = self._drag_figs
             self._drag_figs = None
@@ -318,6 +387,12 @@ class SectionEditMode:
             return False
         key = event.key()
         if key == Qt.Key_Escape:
+            if self._state == BOUND:
+                self._state = IDLE
+                self._bound = None
+                self._owner.set_bounds_live(None)
+                self.rebuild_overlay()
+                return True
             if self._state == DRAG:
                 self._drag_figs = None
                 self._state = IDLE
