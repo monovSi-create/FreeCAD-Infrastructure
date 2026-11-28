@@ -81,12 +81,16 @@ class ViewLayoutManager:
         """
         alignment = self._resolve_alignment()
 
-        # Close existing layout with same key
-        if layout_key in self._open_layouts:
-            try:
-                self._open_layouts[layout_key].close()
-            except Exception:
-                pass
+        # Reuse an already open layout instead of rebuilding it: the views
+        # draw the whole document, so nothing needs to be recreated and
+        # nothing is lost.
+        existing = self._open_layouts.get(layout_key)
+        if existing is not None:
+            if self._raise_existing(existing):
+                if alignment is not None:
+                    from Views.ViewSyncBus import get_bus
+                    get_bus().set_active_alignment(alignment)
+                return
             del self._open_layouts[layout_key]
 
         # Build the layout widget
@@ -120,6 +124,28 @@ class ViewLayoutManager:
         App.Console.PrintLog(
             "[ViewLayoutManager] Opened layout '%s'\n" % layout_key
         )
+
+    @staticmethod
+    def _raise_existing(widget):
+        """Bring an open layout to front. Return False if it is dead/closed."""
+        try:
+            if not widget.isVisible() and widget.parentWidget() is None:
+                return False
+            sub = widget.parentWidget()
+            while sub is not None and sub.metaObject().className() != "QMdiSubWindow":
+                sub = sub.parentWidget()
+            if sub is not None:
+                sub.show()
+                sub.setFocus()
+                mdi = sub.mdiArea()
+                if mdi is not None:
+                    mdi.setActiveSubWindow(sub)
+            else:
+                widget.raise_()
+            return True
+        except RuntimeError:
+            # underlying C++ object was deleted (window closed by the user)
+            return False
 
     def close_all(self):
         """Close all open Infrastructure view layouts."""

@@ -48,9 +48,10 @@ class Cmd_CreateProfile:
             )
             return
 
-        elev = _ask_initial_elevation()
-        if elev is None:
+        asked = _ask_profile_params(alignment)
+        if asked is None:
             return
+        label, kind, elev = asked
 
         total_len = float(getattr(alignment, "TotalLength", 0.0))
         if total_len <= 0.0:
@@ -63,10 +64,16 @@ class Cmd_CreateProfile:
         from InfraProfile.ProfileViewProvider import attach_view_provider
 
         obj = make_profile(alignment, name="Profile")
-        obj.PVIPoints = [
-            Vector(0.0,       elev, 0.0),
-            Vector(total_len, elev, 0.0),
-        ]
+        obj.Label = label
+        obj.ProfileKind = kind
+        
+        pvi = _seed_pvi_from_axis(alignment, elev)
+        if len(pvi) < 2:
+            App.Console.PrintWarning("[Profile] Could not derive PVI from axis elements.\n")
+            App.ActiveDocument.removeObject(obj.Name)
+            return
+        obj.PVIPoints = pvi
+
         attach_view_provider(obj)
         App.ActiveDocument.recompute()
 
@@ -117,37 +124,33 @@ def _get_selected_alignment():
 
 def _seed_pvi_from_axis(alignment, elev):
     """
-    Build PVI list inheriting the axis plan: one PVI per axis vertex, at the
-    vertex station, at constant elevation. Vertex stations are taken from the
-    cumulative length of the axis edges (exact for both lines and arcs), not
-    from world_to_station projection. Returns a list of (s, elev, 0).
+    Build PVI inheriting the axis plan: one PVI at the start (station 0) and
+    one at the end station of each plan element (line/arc boundary). Stations
+    come from the Elements table (same system as TotalLength), NOT from the
+    tessellated Shape edges. Returns a list of (s, elev, 0).
     """
-    shape = getattr(alignment, "Shape", None)
-    if shape is None or not shape.Edges:
+    import json
+    raw = getattr(alignment, "Elements", "") or "[]"
+    try:
+        elements = json.loads(raw)
+    except Exception:
+        elements = []
+    
+    if not elements:
         return []
 
-    pvi = [Vector(0.0, elev, 0.0)]   # start vertex at station 0
-    acc = 0.0
-    for edge in shape.Edges:
-        acc += edge.Length
-        pvi.append(Vector(acc, elev, 0.0))   # station at the end of each edge
+    pvi = [Vector(0.0, elev, 0.0)]
+    for el in elements:
+        s_start = el.get("station_start")
+        length = el.get("length")
+        if s_start is None:
+            continue
+        s_end = float(s_start)+float(length)
+        pvi.append(Vector(s_end, elev, 0.0))
     return pvi
 
-def _ask_initial_elevation():
-    """
-    Dialog: pick a constant starting elevation for the seeded profile.
-    Returns the elevation (float) or None if cancelled.
-    """
-    from PySide2 import QtWidgets
-    value, ok = QtWidgets.QInputDialog.getDouble(
-        None,
-        "Create Profile",
-        "Initial elevation (m):",
-        0.0,      # default
-        -10000.0, # min
-        10000.0,  # max
-        3         # decimals
-    )
-    if not ok:
-        return None
-    return float(value)
+def _ask_profile_params(alignment):
+    """Dialog for a new profile: name, kind and the starting elevation.
+    Returns (name, kind, elevation) or None."""
+    from Views.NewObjectDialogs import ask_profile
+    return ask_profile(alignment, with_elevation=True)

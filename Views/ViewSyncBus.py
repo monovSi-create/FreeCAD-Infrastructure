@@ -413,11 +413,17 @@ class _DocumentObserver:
         proxy_type = getattr(obj.Proxy, "PROXY_TYPE", None)
 
         if proxy_type == "InfraAlignmentFeature":
-            if prop in ("Points", "StartStation", "AlignmentType"):
+            from InfraAlignment.AlignmentStyle import STYLE_PROP_NAMES
+            if (prop in ("Points", "StartStation", "AlignmentType",
+                         "SourceAlignment", "BaseOffset", "OffsetZones",
+                         "DetachedParts")
+                    or prop in STYLE_PROP_NAMES):
                 self._bus.notify_alignment_changed(obj, source=self)
 
         elif proxy_type == "CrossSectionFeature":
-            if prop in ("Station", "Angle", "ParentAlignment"):
+            from CrossSection.SectionStyle import STYLE_PROP_NAMES as _SSN
+            if prop in ("Station", "Angle", "ParentAlignment", "WidthLeft",
+                        "WidthRight", "ZMin", "ZMax", "Label") or prop in _SSN:
                 if hasattr(obj, "Station"):
                     self._bus.publish(ViewEvent(
                         "section_changed",

@@ -21,6 +21,8 @@ import FreeCAD as App
 import Part
 from FreeCAD import Vector
 
+from CrossSection.SectionTools import ensure_section_properties
+
 
 class CrossSectionFeature:
     """
@@ -90,6 +92,8 @@ class CrossSectionFeature:
         obj.setEditorMode("StationLabel", 1)  # 1 = read-only in property panel
         obj.StationLabel = "PK 0+00.00"
 
+        ensure_section_properties(obj)
+
     # -------------------------------------------------------------------------
 
     def execute(self, obj):
@@ -114,10 +118,9 @@ class CrossSectionFeature:
             from CoordinateManager.CoordinateManager import CoordinateManager
             cm = CoordinateManager(parent)
 
+            ensure_section_properties(obj)
             station    = float(obj.Station)
             angle_deg  = float(obj.Angle)
-            half_w     = float(obj.HalfWidth)
-            half_h     = float(obj.HalfHeight)
 
             # Update station label
             obj.StationLabel = cm.station_label(station)
@@ -129,18 +132,20 @@ class CrossSectionFeature:
             base_normal = cm.normal_at_station(station)
             normal = _rotate_vector_z(base_normal, angle_deg)
 
-            # Tangent of section plane in XY (perpendicular to section normal)
-            # This is the "across" direction of the section face
-            across = Vector(-normal.y, normal.x, 0.0)
+            # The section line lies ACROSS the road: the right-hand normal
+            # (turned by the skew angle); n > 0 is to the right
+            across = normal
 
             # Up direction
             up = Vector(0.0, 0.0, 1.0)
 
-            # Four corners of the rectangular section plane
-            p1 = origin + across * (-half_w) + up * (-half_h)
-            p2 = origin + across * ( half_w) + up * (-half_h)
-            p3 = origin + across * ( half_w) + up * ( half_h)
-            p4 = origin + across * (-half_w) + up * ( half_h)
+            # The rectangle of the section: boundaries left / right and ZMin..ZMax
+            wl, wr = float(obj.WidthLeft), float(obj.WidthRight)
+            z0, z1 = float(obj.ZMin), float(obj.ZMax)
+            p1 = origin + across * (-wl) + up * z0 - Vector(0, 0, origin.z)
+            p2 = origin + across * ( wr) + up * z0 - Vector(0, 0, origin.z)
+            p3 = origin + across * ( wr) + up * z1 - Vector(0, 0, origin.z)
+            p4 = origin + across * (-wl) + up * z1 - Vector(0, 0, origin.z)
 
             # Build face from wire
             wire = Part.makePolygon([p1, p2, p3, p4, p1])

@@ -73,6 +73,9 @@ def build_context_menu(menu, selection):
     elif proxy_type == "CrossSectionFeature":
         _build_section_menu(menu, primary)
 
+    elif proxy_type == "ProfileFeature":
+        _build_profile_menu(menu, primary)
+
     else:
         # Generic object - offer basic views
         _build_generic_menu(menu, primary)
@@ -139,6 +142,22 @@ def _build_alignment_menu(menu, obj):
 
     # --- Edit actions ---
     _add_action(
+        menu, "Edit Alignment",
+        "Open the Plan View in Edit mode for this alignment",
+        lambda: _cmd_edit_alignment(obj)
+    )
+    _add_action(
+        menu, "Offset Alignment...",
+        "Create an alignment derived from this one (offset)",
+        lambda: _cmd_offset_alignment(obj)
+    )
+    if _is_derived(obj):
+        _add_action(
+            menu, "Detach from Parent...",
+            "Freeze parts of this alignment so the parent no longer moves them",
+            lambda: _cmd_detach_alignment(obj)
+        )
+    _add_action(
         menu, "Add Points (Interactive)",
         "Continue adding points to this alignment by clicking in 3D view",
         lambda: _cmd_add_points(obj)
@@ -147,6 +166,28 @@ def _build_alignment_menu(menu, obj):
         menu, "Properties",
         "Show alignment properties in panel",
         lambda: _cmd_show_properties(obj)
+    )
+
+
+def _build_profile_menu(menu, obj):
+    """Context menu for Profile objects."""
+    _add_header(menu, "Profile: %s  (%s)" % (obj.Label, getattr(obj, "ProfileKind", "")))
+    menu.addSeparator()
+    if getattr(obj, "ParentAxis", None) is not None:
+        _add_action(
+            menu, "Open Profile View",
+            "Open the Profile View of this profile's alignment",
+            lambda: _open_layout_for(obj.ParentAxis, "profile")
+        )
+    _add_action(
+        menu, "Extrude Along Profile...",
+        "Build a solid by moving a cross-section along this profile",
+        lambda: Gui.runCommand("Infra_ExtrudeAlongProfile")
+    )
+    _add_action(
+        menu, "Array Along Path...",
+        "Place copies of the other selected object along this profile",
+        lambda: Gui.runCommand("Infra_ArrayAlongPath")
     )
 
 
@@ -296,6 +337,44 @@ def _cmd_add_section_series(alignment):
         App.Console.PrintError(
             "[ContextMenu] Add section series error: %s\n" % str(e)
         )
+
+
+def _is_derived(obj):
+    try:
+        from InfraAlignment.DerivedAlignment import is_derived
+        return is_derived(obj)
+    except Exception:
+        return False
+
+
+def _cmd_edit_alignment(alignment):
+    try:
+        from InfraAlignment.InfraAlignmentCommands import open_plan_for
+        plan = open_plan_for(alignment)
+        if plan is not None:
+            plan.edit_alignment(alignment)
+    except Exception as e:
+        App.Console.PrintError("[ContextMenu] Edit alignment error: %s\n" % str(e))
+
+
+def _cmd_offset_alignment(alignment):
+    try:
+        from InfraAlignment.InfraAlignmentCommands import open_plan_for
+        plan = open_plan_for(alignment)
+        if plan is not None:
+            plan.open_offset_dialog(alignment)
+    except Exception as e:
+        App.Console.PrintError("[ContextMenu] Offset alignment error: %s\n" % str(e))
+
+
+def _cmd_detach_alignment(alignment):
+    try:
+        from InfraAlignment.InfraAlignmentCommands import open_plan_for
+        plan = open_plan_for(alignment.SourceAlignment)
+        if plan is not None:
+            plan.open_detach_dialog(alignment)
+    except Exception as e:
+        App.Console.PrintError("[ContextMenu] Detach error: %s\n" % str(e))
 
 
 def _cmd_add_points(alignment):

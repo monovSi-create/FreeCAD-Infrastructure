@@ -157,10 +157,8 @@ class CoordinateManager:
         Format station as 'PK X+YY.YY' string.
         s - distance from axis start (StartStation is added automatically).
         """
-        absolute_s = s + self.start_station()
-        pk   = int(absolute_s // 100)
-        rest = absolute_s - pk * 100
-        return "PK %d+%05.2f" % (pk, rest)
+        from InfraAlignment.AlignmentStyle import format_station
+        return format_station("PK {pk}+{rest:05.2f}", s + self.start_station())
 
     def offset_point(self, s, offset, z=None):
         """World point for offset axis at station s. Alias for station_to_world."""

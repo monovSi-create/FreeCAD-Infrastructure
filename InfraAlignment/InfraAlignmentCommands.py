@@ -5,6 +5,9 @@
 #
 #   Infra_CreateAlignment_Interactive   - click points in Plan View
 #   Infra_CreateAlignment_FromSelection - from selected Draft/Sketch objects
+#   Infra_EditAlignment                 - Plan View in Edit mode for the selection
+#   Infra_OffsetAlignment               - alignment derived from another (offset)
+#   Infra_DetachAlignment               - detach (parts of) a derived alignment
 #
 # Also contains AlignmentInteractiveHandler for 3D view point input (fallback).
 
@@ -138,9 +141,10 @@ class Cmd_CreateAlignment_Interactive:
         return App.ActiveDocument is not None
 
     def Activated(self):
-        atype = _ask_alignment_type()
-        if atype is None:
+        asked = _ask_alignment_type()
+        if asked is None:
             return
+        atype, label = asked
 
         from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
         from InfraAlignment.InfraAlignmentViewProvider import attach_view_provider
@@ -148,6 +152,7 @@ class Cmd_CreateAlignment_Interactive:
         from Views.ViewSyncBus import get_bus
 
         obj = make_infra_alignment(name="InfraAlignment", alignment_type=atype)
+        apply_label(obj, label)
         attach_view_provider(obj)
         App.ActiveDocument.recompute()
 
@@ -215,14 +220,16 @@ class Cmd_CreateAlignment_FromSelection:
             )
             return
 
-        atype = _ask_alignment_type()
-        if atype is None:
+        asked = _ask_alignment_type()
+        if asked is None:
             return
+        atype, label = asked
 
         from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
         from InfraAlignment.InfraAlignmentViewProvider import attach_view_provider
 
         obj = make_infra_alignment(name="InfraAlignment", alignment_type=atype)
+        apply_label(obj, label)
         obj.Points = points
         attach_view_provider(obj)
         App.ActiveDocument.recompute()
@@ -232,6 +239,118 @@ class Cmd_CreateAlignment_FromSelection:
             "Points: %d, length: %.3f m\n"
             % (len(points), obj.TotalLength)
         )
+
+
+# -------------------------------------------------------------------------
+#  Commands 3-5: edit / offset / detach (work on the selected alignment)
+# -------------------------------------------------------------------------
+
+def _selected_alignment(need_derived=False):
+    """The selected alignment object (first one), or None."""
+    from InfraAlignment.DerivedAlignment import is_derived
+    for obj in Gui.Selection.getSelection():
+        if getattr(getattr(obj, "Proxy", None), "PROXY_TYPE", "") != "InfraAlignmentFeature":
+            continue
+        if need_derived and not is_derived(obj):
+            continue
+        return obj
+    return None
+
+
+def open_plan_for(alignment):
+    """Make `alignment` active, open the Plan View and return it (or None)."""
+    from Views.ViewLayoutManager import ViewLayoutManager, LAYOUT_PLAN
+    from Views.ViewSyncBus import get_bus
+    mgr = ViewLayoutManager.instance()
+    mgr.open_layout(LAYOUT_PLAN)
+    get_bus().set_active_alignment(alignment)
+    widget = mgr.get_open_layouts().get(LAYOUT_PLAN)
+    return _find_plan_view(widget) if widget is not None else None
+
+
+class Cmd_EditAlignment:
+    """Open the Plan View in Edit mode for the selected alignment."""
+
+    def GetResources(self):
+        return {
+            "Pixmap":   os.path.join(_icons_dir(), "create_alignment.svg"),
+            "MenuText": "Edit Alignment",
+            "ToolTip":  "Edit the selected alignment in the Plan View",
+        }
+
+    def IsActive(self):
+        return App.ActiveDocument is not None and _selected_alignment() is not None
+
+    def Activated(self):
+        obj = _selected_alignment()
+        if obj is None:
+            return
+        plan = open_plan_for(obj)
+        if plan is not None:
+            plan.edit_alignment(obj)
+
+
+class Cmd_OffsetAlignment:
+    """Create an alignment from the selected one, shifted sideways."""
+
+    def GetResources(self):
+        return {
+            "Pixmap":   os.path.join(_icons_dir(), "create_alignment_sel.svg"),
+            "MenuText": "Offset Alignment...",
+            "ToolTip":  (
+                "Create an alignment derived from the selected one: offset "
+                "for the whole length, from / up to a station, or between "
+                "stations. It follows the parent until detached."
+            ),
+        }
+
+    def IsActive(self):
+        return App.ActiveDocument is not None and _selected_alignment() is not None
+
+    def Activated(self):
+        obj = _selected_alignment()
+        if obj is None:
+            return
+        plan = open_plan_for(obj)
+        if plan is not None:
+            plan.open_offset_dialog(obj)
+        else:
+            from Views.AlignmentTools import OffsetDialog
+            dlg = OffsetDialog(obj, plan_view=None)
+            dlg.show()
+            Cmd_OffsetAlignment._dlg = dlg
+
+
+class Cmd_DetachAlignment:
+    """Detach (parts of) a derived alignment from its parent."""
+
+    def GetResources(self):
+        return {
+            "Pixmap":   os.path.join(_icons_dir(), "alignment_structure.svg"),
+            "MenuText": "Detach from Parent...",
+            "ToolTip":  (
+                "Freeze parts of an offset alignment so that editing the "
+                "parent no longer moves them (from / to a station, ranges, "
+                "or the whole alignment)."
+            ),
+        }
+
+    def IsActive(self):
+        return (App.ActiveDocument is not None
+                and _selected_alignment(need_derived=True) is not None)
+
+    def Activated(self):
+        obj = _selected_alignment(need_derived=True)
+        if obj is None:
+            return
+        plan = open_plan_for(obj.SourceAlignment)
+        if plan is not None:
+            plan.open_detach_dialog(obj)
+        else:
+            from Views.AlignmentTools import DetachDialog
+            dlg = DetachDialog(obj, plan_view=None)
+            dlg.show()
+            Cmd_DetachAlignment._dlg = dlg
 
 
 # -------------------------------------------------------------------------
@@ -248,6 +367,9 @@ def register_commands():
         "Infra_CreateAlignment_FromSelection",
         Cmd_CreateAlignment_FromSelection()
     )
+    Gui.addCommand("Infra_EditAlignment", Cmd_EditAlignment())
+    Gui.addCommand("Infra_OffsetAlignment", Cmd_OffsetAlignment())
+    Gui.addCommand("Infra_DetachAlignment", Cmd_DetachAlignment())
     App.Console.PrintLog("[InfraAlignment] Commands registered\n")
 
 
@@ -263,34 +385,24 @@ def _icons_dir():
 
 
 def _ask_alignment_type():
-    """Show dialog to choose axis subtype. Returns 'Alignment', 'Structure' or None."""
-    from PySide2 import QtWidgets
+    """Dialog for a new alignment: name and axis type. Returns
+    (type, name) - type is 'Alignment' or 'Structure' - or None."""
+    from Views.NewObjectDialogs import ask_alignment
+    return ask_alignment(Gui.getMainWindow())
 
-    dialog = QtWidgets.QDialog(Gui.getMainWindow())
-    dialog.setWindowTitle("New Alignment")
-    dialog.setMinimumWidth(280)
 
-    layout = QtWidgets.QVBoxLayout(dialog)
-    layout.addWidget(QtWidgets.QLabel("Select axis type:"))
-
-    combo = QtWidgets.QComboBox()
-    combo.addItems(["Alignment", "Structure"])
-    combo.setToolTip(
-        "Alignment - main road axis with independent stationing\n"
-        "Structure - secondary axis referenced to a parent Alignment"
-    )
-    layout.addWidget(combo)
-
-    buttons = QtWidgets.QDialogButtonBox(
-        QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
-    )
-    buttons.accepted.connect(dialog.accept)
-    buttons.rejected.connect(dialog.reject)
-    layout.addWidget(buttons)
-
-    if dialog.exec_() == QtWidgets.QDialog.Accepted:
-        return combo.currentText()
-    return None
+def apply_label(obj, label):
+    """Name an alignment (and its development space) after the dialog."""
+    if not label:
+        return
+    obj.Label = label
+    try:
+        from InfraProfile.ProfileSpace import find_space
+        sp = find_space(obj)
+        if sp is not None:
+            sp.Label = "%s space" % label
+    except Exception:
+        pass
 
 
 def _collect_edges(selection):
