@@ -69,6 +69,32 @@ def ensure_gap_property(obj):
         obj.Gaps = "[]"
 
 
+BODY_KINDS = ("Solid", "Shell", "Surface")
+
+
+def ensure_kind_property(obj):
+    """BodyKind: Solid (closed + filled outline), Shell (closed outline, no
+    fill: only the faces) or Surface (open outline)."""
+    if "BodyKind" not in obj.PropertiesList:
+        obj.addProperty("App::PropertyEnumeration", "BodyKind", "Extrusion",
+                        "Solid: closed filled outline. Shell: closed outline, "
+                        "faces only. Surface: open outline")
+        obj.BodyKind = list(BODY_KINDS)
+        obj.BodyKind = "Solid"
+
+
+def default_view(obj):
+    """Give a Part::FeaturePython the standard Part view provider. Without
+    `ViewObject.Proxy = 0` the display modes are never attached in the GUI: the
+    eye is on, the shape is valid, yet nothing is drawn in the 3D view."""
+    try:
+        vo = obj.ViewObject
+        if vo is not None:
+            vo.Proxy = 0
+    except Exception:
+        pass
+
+
 def _json(text, default):
     try:
         v = json.loads(text) if text else default
@@ -134,15 +160,17 @@ class ProfileSolidFeature:
         ensure_bim_properties(obj)
         ensure_assembly_properties(obj)
         ensure_gap_property(obj)
+        ensure_kind_property(obj)
 
     def execute(self, obj):
+        ensure_kind_property(obj)
         ensure_bim_properties(obj)
         ensure_assembly_properties(obj)
         ensure_gap_property(obj)
         prof = obj.Profile
         pts = [(v.x, v.y) for v in obj.SectionPoints]
         assembly = _json(obj.AssemblyData, {})
-        if prof is None or (len(pts) < 3 and not assembly):
+        if prof is None or (len(pts) < (2 if obj.BodyKind == "Surface" else 3) and not assembly):
             obj.Shape = Part.Shape()
             obj.Volume3D = 0.0
             obj.ShapeInfo = "[]"
@@ -154,7 +182,7 @@ class ProfileSolidFeature:
             shape = Part.Shape()
         obj.Shape = shape
         try:
-            obj.Volume3D = abs(float(shape.Volume)) if not shape.isNull() else 0.0
+            obj.Volume3D = abs(float(shape.Volume)) if (not shape.isNull() and obj.BodyKind == "Solid") else 0.0
         except Exception:
             obj.Volume3D = 0.0
 
@@ -184,17 +212,18 @@ class ProfileSolidFeature:
             return _build_assembly(obj, prof, assembly, pieces)
         obj.ShapeInfo = "[]"
         solids = []
+        kind = obj.BodyKind
         for frames in pieces:
             frames = _thin(frames, MAX_SECTIONS)
             wires = []
             for f in frames:
                 ring = [f.point(n + obj.OffsetN, dz + obj.OffsetZ) for n, dz in pts]
-                wires.append(Part.makePolygon(ring + [ring[0]]))
+                wires.append(Part.makePolygon(ring if kind == "Surface" else ring + [ring[0]]))
             if len(wires) < 2:
                 continue
-            solid = Part.makeLoft(wires, True, True)
+            solid = Part.makeLoft(wires, kind == "Solid", True)
             try:
-                if solid.Volume < 0:
+                if kind == "Solid" and solid.Volume < 0:
                     solid.reverse()
             except Exception:
                 pass
@@ -278,15 +307,17 @@ def _thin(frames, limit):
 
 
 def make_profile_solid(profile, section_points, name="ProfileSolid", step=5.0,
-                       orientation=PF.ORIENT_VERTICAL):
+                       orientation=PF.ORIENT_VERTICAL, kind="Solid"):
     """Create a ProfileSolid on `profile` with a section polygon [(n, dz)...]."""
     doc = profile.Document
     obj = doc.addObject("Part::FeaturePython", name)
+    default_view(obj)
     ProfileSolidFeature(obj)
     obj.Profile = profile
     obj.SectionPoints = [Vector(n, dz, 0.0) for n, dz in section_points]
     obj.Step = float(step)
     obj.Orientation = orientation
+    obj.BodyKind = kind
     return obj
 
 
@@ -430,6 +461,7 @@ def make_path_array(source, path, spacing, from_station, to_station,
                     name="PathArray"):
     doc = source.Document
     obj = doc.addObject("Part::FeaturePython", name)
+    default_view(obj)
     PathArrayFeature(obj)
     obj.Source = source
     obj.Path = path

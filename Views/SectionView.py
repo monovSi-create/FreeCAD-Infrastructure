@@ -637,12 +637,27 @@ class SectionView(QtWidgets.QWidget):
         self._refresh_scene()
 
     def open_extrude_dialog(self):
-        from Views.SolidDialogs import open_create_solid
-        fid = self._edit.selected()[0]
-        dlg = open_create_solid(self._alignment, "along", self._section, fid, parent=self)
-        if dlg is not None:
-            dlg.created.connect(lambda obj: self._status.setText(
-                "Built '%s', volume %.2f m3" % (obj.Label, abs(float(obj.Shape.Volume)))))
+        """Create a body from the selected figures (or all of them)."""
+        from Views.SolidDialogs import open_create_body
+        if self._section is None:
+            self._status.setText("Make a defined section first (Create cross section).")
+            return None
+        sel = list(self._edit.selected()) if self._edit is not None else []
+        return open_create_body(self._alignment, section=self._section,
+                                figure_ids=[f for f in sel if f is not None],
+                                section_view=self, parent=self)
+
+    # -- picking an offset with the mouse -----------------------------------
+    def pick_offset(self, callback, prompt="Pick the offset of the axis"):
+        """The next click gives callback(n) (n = offset, + right); a dashed
+        vertical line follows the mouse. Esc / RMB gives callback(None)."""
+        self._view.begin_offset_pick(callback)
+        self._status.setText(prompt + " (click, Esc = cancel)")
+        self._view.setFocus(Qt.OtherFocusReason)
+
+    def show_offset_line(self, n):
+        """A persistent dashed line at offset n (None hides it)."""
+        self._view.set_offset_mark(n)
 
     def _publish_changed(self):
         try:
@@ -1208,6 +1223,10 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
             owner._activated()
 
     def keyPressEvent(self, event):
+        if getattr(self, "_pick_cb", None) is not None and event.key() == Qt.Key_Escape:
+            self._end_pick(None)
+            event.accept()
+            return
         em = self._edit()
         if em is not None and em.handle_key(event):
             event.accept()
@@ -1215,6 +1234,10 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
         super().keyPressEvent(event)
 
     def mousePressEvent(self, event):
+        if getattr(self, "_pick_cb", None) is not None and event.button() in (Qt.LeftButton, Qt.RightButton):
+            self._end_pick(self.mapToScene(event.pos()).x() if event.button() == Qt.LeftButton else None)
+            event.accept()
+            return
         if event.button() == Qt.MiddleButton:
             self._panning = True
             self._pan_start = event.pos()
@@ -1246,6 +1269,39 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
     def contextMenuEvent(self, event):
         event.accept()
 
+    # -- offset picking: a translucent dashed vertical line like the axis ----
+    def begin_offset_pick(self, callback):
+        self._pick_cb = callback
+        self._hover_n = None
+        self.setCursor(Qt.CrossCursor)
+        self.viewport().update()
+
+    def _end_pick(self, value):
+        cb, self._pick_cb = getattr(self, "_pick_cb", None), None
+        self._hover_n = None
+        self.setCursor(Qt.ArrowCursor)
+        self.viewport().update()
+        if cb is not None:
+            cb(value)
+
+    def set_offset_mark(self, n):
+        self._offset_mark = n
+        self.viewport().update()
+
+    def drawForeground(self, painter, rect):
+        super().drawForeground(painter, rect)
+        painter.save()
+        for n, alpha in ((getattr(self, "_offset_mark", None), 200),
+                         (getattr(self, "_hover_n", None), 130)):
+            if n is None:
+                continue
+            pen = QPen(QColor(0, 110, 200, alpha), 2.0)
+            pen.setCosmetic(True)
+            pen.setStyle(Qt.DashLine)
+            painter.setPen(pen)
+            painter.drawLine(QtCore.QPointF(n, rect.top()), QtCore.QPointF(n, rect.bottom()))
+        painter.restore()
+
     def mouseMoveEvent(self, event):
         if self._panning:
             delta = event.pos() - self._pan_start
@@ -1253,8 +1309,11 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
             self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - delta.x())
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - delta.y())
         pt = self.mapToScene(event.pos())
+        if getattr(self, "_pick_cb", None) is not None:
+            self._hover_n = pt.x()
+            self.viewport().update()
         em = self._edit()
-        if em is not None:
+        if em is not None and getattr(self, "_pick_cb", None) is None:
             em.handle_move(event, pt.x(), pt.y())
         self.coord_changed.emit(pt.x(), pt.y())
         super().mouseMoveEvent(event)

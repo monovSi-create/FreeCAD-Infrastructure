@@ -1,447 +1,520 @@
 # -*- coding: utf-8 -*-
 # Infrastructure Workbench - Views/SolidDialogs.py
 #
-# "Create solid": the point tool that makes a solid from a drawn FIGURE.
+# "Create body": the workflow that makes solids / shells / surfaces from the
+# figures drawn in a cross section. The work itself is in InfraSolids/Body.py.
 #
-#   Along the alignment   a figure of a cross section, pulled along a profile
-#                         (ProfileSolid): range, breaks (gaps), step, plane
-#   Across the alignment  a figure of the profile view (s, z), pulled across
-#                         the alignment from offset N1 to N2 (AcrossSolid)
-#   Loft between sections the figures of several sections joined into one solid
-#                         (LoftSolid), following the alignment or direct
+#   Step 1  CreateBodyDialog   pick the section figures and the OFFSET of the
+#                              extrusion axis (typed with a sign, + = right, or
+#                              clicked in the Section View: a translucent dashed
+#                              vertical line follows the mouse). Figures the
+#                              axis neither crosses nor touches are reported
+#                              and make no object.
+#   Step 2  BodyPanel          the body (an assembly, App::Part) exists with its
+#                              axis; the Profile View of the axis opens showing
+#                              the projected profiles (dashed) and the contours
+#                              (vertical lines). The user either confirms a
+#                              horizontal extrusion or draws / picks a profile,
+#                              chooses the plane of the section (vertical or
+#                              normal) and the ranges (each range = its own
+#                              object), then presses Create.
 #
-# The create_* functions are plain code (tests/smoke_extrude.py uses the
-# solids directly; the GUI tests call these); they raise ValueError with a
-# sentence for the user when something is wrong - nothing fails silently.
+# Nothing fails silently: every refusal is a sentence in the dialog.
 
-import json
-
-import FreeCAD as App
-
-from PySide2 import QtWidgets, QtCore, QtGui
+from PySide2 import QtWidgets, QtCore
 from PySide2.QtCore import Qt
 
-from Views.Widgets import LengthSpin, NumberSpin
+from Views.Widgets import LengthSpin
 from CrossSection import SectionModel as M
 from CrossSection import SectionTools as T
+from InfraSolids import Body as B
 
-MODE_ALONG = "along"
-MODE_ACROSS = "across"
-MODE_LOFT = "loft"
-MODES = [(MODE_ALONG, "Along the alignment (figure of a section)"),
-         (MODE_ACROSS, "Across the alignment (figure of the profile view)"),
-         (MODE_LOFT, "Loft between sections")]
+_OPEN = []
 
 
-# -------------------------------------------------------------- the work
+# ---------------------------------------------------------------- helpers
 
-def profiles_of(alignment):
-    out = []
-    for o in alignment.Document.Objects:
-        if getattr(getattr(o, "Proxy", None), "PROXY_TYPE", "") == "ProfileFeature" \
-                and getattr(o, "ParentAxis", None) is alignment:
-            out.append(o)
-    return out
-
-
-def _finish(obj, what):
-    """Recompute and check; an empty result is removed and explained."""
-    obj.Document.recompute()
-    ok = False
+def find_view(cls):
+    """An open view widget of class `cls` (searched in every open layout)."""
     try:
-        ok = (not obj.Shape.isNull()) and abs(float(obj.Shape.Volume)) > 1e-9
-    except Exception:
-        ok = False
-    if not ok:
-        label = obj.Label
-        obj.Document.removeObject(obj.Name)
-        raise ValueError("'%s' came out empty (%s)." % (label, what))
-    try:
-        obj.ViewObject.Visibility = True
+        from Views.ViewLayoutManager import ViewLayoutManager
+        for w in ViewLayoutManager.instance().get_open_layouts().values():
+            if isinstance(w, cls):
+                return w
+            for c in w.findChildren(cls):
+                return c
     except Exception:
         pass
-    return obj
+    return None
 
 
-def create_along(alignment, section, figure, profile, step=5.0, orientation="Vertical",
-                 gaps=(), limit=None, name=""):
-    """A figure of `section` pulled along `profile`. gaps = [(from, to)] and
-    limit = (from, to) are ABSOLUTE stations."""
-    from InfraProfile import ProfileGeometry as G
-    from InfraSolids.SolidFeatures import make_profile_solid
-    if figure is None or len(figure["pts"]) < 3:
-        raise ValueError("The figure needs at least three points (a closed outline).")
-    if profile is None:
-        raise ValueError("Choose the profile to extrude along.")
-    station = float(section.Station)
-    chain = profile.Proxy.chain(profile)
-    z_ref = float(G.z_at(chain, station)) if chain else T.axis_elevation(alignment, station)
-    outline = M.section_points(figure, z_ref)
-    obj = make_profile_solid(profile, outline, name=name or "ProfileSolid", step=step,
-                             orientation=orientation)
-    if name:
-        obj.Label = name
-    if gaps:
-        obj.Gaps = json.dumps([[float(a), float(b)] for a, b in gaps])
-    if limit is not None:
-        obj.LimitRange = True
-        obj.FromStation, obj.ToStation = float(limit[0]), float(limit[1])
-    return _finish(obj, "check the profile covers the alignment and the range / gaps leave something")
+def open_profile_view(axis):
+    """Open the Profile View on `axis` and return it (or None)."""
+    from Views.ViewLayoutManager import ViewLayoutManager, LAYOUT_PROFILE
+    from Views.ViewSyncBus import get_bus
+    from Views.ProfileView import ProfileView
+    ViewLayoutManager.instance().open_layout(LAYOUT_PROFILE)
+    get_bus().set_active_alignment(axis)
+    return find_view(ProfileView)
 
 
-def create_across(alignment, figure, n1, n2, step=2.0, name=""):
-    """A figure of the profile view pulled across the alignment."""
-    from InfraSolids.CrossSolids import make_across_solid
-    if figure is None or len(figure["pts"]) < 3:
-        raise ValueError("The figure needs at least three points (a closed outline).")
-    if abs(float(n2) - float(n1)) < 1e-6:
-        raise ValueError("The two offsets are equal: the solid would have no width.")
-    obj = make_across_solid(alignment, [(p[0], p[1]) for p in figure["pts"]], n1, n2,
-                            name=name or "AcrossSolid", step=step)
-    if name:
-        obj.Label = name
-    return _finish(obj, "the outline may be degenerate")
-
-
-def create_loft(alignment, pairs, path="Follow alignment", reference="Absolute",
-                smooth=False, step=5.0, count=0, name=""):
-    """pairs = [(section, figure id)]: at least two."""
-    from InfraSolids.CrossSolids import make_loft_solid
-    if len(pairs) < 2:
-        raise ValueError("Pick at least two sections (and a figure in each) to loft between.")
-    if len(set(float(s.Station) for s, _f in pairs)) < 2:
-        raise ValueError("The sections are at the same station.")
-    obj = make_loft_solid(alignment, pairs, name=name or "LoftSolid", path=path,
-                          reference=reference, smooth=smooth, step=step, count=count)
-    if name:
-        obj.Label = name
-    return _finish(obj, "check that every picked figure still exists in its section")
-
-
-def flat_profile_for(alignment, section=None):
-    from Views.SectionDialogs import flat_profile
-    if section is None:
-        secs = T.sections_of(alignment)
-        section = secs[0] if secs else None
-    if section is not None:
-        return flat_profile(alignment, section)
-    from InfraProfile.ProfileFeature import make_profile
-    from InfraProfile.ProfileViewProvider import attach_view_provider
-    from FreeCAD import Vector
-    z = T.axis_elevation(alignment, 0.0)
-    obj = make_profile(alignment, name="Profile")
-    obj.PVIPoints = [Vector(0.0, z, 0.0), Vector(T.total_length(alignment), z, 0.0)]
+def _main_window():
     try:
-        attach_view_provider(obj)
+        import FreeCADGui
+        return FreeCADGui.getMainWindow()
     except Exception:
-        pass
-    alignment.Document.recompute()
-    return obj
+        return None
 
 
-# ---------------------------------------------------------------- dialog
+def show_in_3d(part, objects):
+    """Make the body and its results visible, select the results and fit the
+    real 3D view (the ACTIVE view is usually the Profile View here, so the 3D
+    view is looked up by type)."""
+    try:
+        import FreeCADGui as Gui
+    except Exception:
+        return False
+    try:
+        for o in [part] + list(objects):
+            if o.ViewObject is not None:
+                o.ViewObject.Visibility = True
+        Gui.Selection.clearSelection()
+        for o in objects:
+            Gui.Selection.addSelection(o)
+        doc = Gui.getDocument(part.Document.Name)
+        views = doc.mdiViewsOfType("Gui::View3DInventor")
+        if not views:
+            return False
+        views[0].fitAll()
+        return True
+    except Exception:
+        return False
 
-class _GapDialog(QtWidgets.QDialog):
+
+def _keep(dlg):
+    _OPEN.append(dlg)
+    dlg.finished.connect(lambda _=0, d=dlg: _OPEN.remove(d) if d in _OPEN else None)
+    dlg.show()
+    return dlg
+
+
+# ------------------------------------------------------------------ step 1
+
+class CreateBodyDialog(QtWidgets.QDialog):
+    """Figures + offset of the axis."""
+
+    def __init__(self, alignment, section=None, figure_ids=None, section_view=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Create body")
+        self.setMinimumWidth(440)
+        self._al = alignment
+        self._ids = set(figure_ids or [])
+        self._view = section_view
+        self._section = section
+        root = QtWidgets.QVBoxLayout(self)
+
+        form = QtWidgets.QFormLayout()
+        self.combo = QtWidgets.QComboBox()
+        for s in T.sections_of(alignment):
+            self.combo.addItem(s.Label, s.Name)
+        form.addRow("Section:", self.combo)
+        root.addLayout(form)
+
+        root.addWidget(QtWidgets.QLabel("Figures to pull along the axis:"))
+        self.figs = QtWidgets.QListWidget()
+        self.figs.setMinimumHeight(110)
+        root.addWidget(self.figs)
+
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Offset of the axis (+ right, - left):"))
+        self.offset = LengthSpin()
+        self.offset.setDecimals(3)
+        self.offset.setRange(-1e5, 1e5)
+        self.offset.setValue(0.0)
+        row.addWidget(self.offset, 1)
+        self.btn_pick = QtWidgets.QPushButton("Pick in section")
+        self.btn_pick.setToolTip("Click the offset in the Section View; a dashed line follows the mouse")
+        row.addWidget(self.btn_pick)
+        root.addLayout(row)
+
+        self.hint = QtWidgets.QLabel("")
+        self.hint.setWordWrap(True)
+        root.addWidget(self.hint)
+
+        bb = QtWidgets.QDialogButtonBox()
+        self.btn_next = bb.addButton("Next: axis and profile", QtWidgets.QDialogButtonBox.AcceptRole)
+        bb.addButton(QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(self._next)
+        bb.rejected.connect(self.reject)
+        root.addWidget(bb)
+
+        if section is not None:
+            i = self.combo.findData(section.Name)
+            if i >= 0:
+                self.combo.setCurrentIndex(i)
+        self.combo.currentIndexChanged.connect(self._fill)
+        self.figs.itemChanged.connect(lambda _i: self._analyze())
+        self.offset.valueChanged.connect(lambda _v=0: self._analyze())
+        self.btn_pick.clicked.connect(self._pick)
+        self._fill()
+
+    # -- data
+    def _sec(self):
+        name = self.combo.currentData()
+        return self._al.Document.getObject(name) if name else None
+
+    def _figures(self):
+        s = self._sec()
+        return M.parse_content(s.Content) if s is not None else []
+
+    def _fill(self):
+        self.figs.blockSignals(True)
+        self.figs.clear()
+        figs = self._figures()
+        preset = self._ids if (self._ids and self._sec() is self._section) else None
+        for f in figs:
+            it = QtWidgets.QListWidgetItem("%s  [%s]" % (f.get("name") or ("Figure %d" % f["id"]), B.figure_kind(f)))
+            it.setData(Qt.UserRole, f["id"])
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if (preset is None or f["id"] in preset) else Qt.Unchecked)
+            self.figs.addItem(it)
+        self.figs.blockSignals(False)
+        self._analyze()
+
+    def chosen(self):
+        return [self.figs.item(i).data(Qt.UserRole) for i in range(self.figs.count())
+                if self.figs.item(i).checkState() == Qt.Checked]
+
+    def _analyze(self):
+        figs = [f for f in self._figures() if f["id"] in set(self.chosen())]
+        off = float(self.offset.value())
+        if self._view is not None:
+            self._view.show_offset_line(off)
+        if not figs:
+            self.hint.setText("<span style='color:#a33'>Tick at least one figure.</span>")
+            self.btn_next.setEnabled(False)
+            return
+        lines, ok = [], 0
+        for r in B.analyze(figs, off):
+            if r["ok"]:
+                ok += 1
+                lines.append("&#10003; %s: %s" % (r["name"], r["kind"].lower()))
+            else:
+                lines.append("<span style='color:#a33'>&#9888; %s: no object - %s</span>" % (r["name"], r["reason"]))
+        self.hint.setText("<br>".join(lines))
+        self.btn_next.setEnabled(ok > 0)
+
+    # -- picking the offset in the section view
+    def _pick(self):
+        if self._view is None:
+            from Views.SectionView import SectionView
+            self._view = find_view(SectionView)
+        if self._view is None:
+            self.hint.setText("<span style='color:#a33'>Open the Section View to pick the offset "
+                              "with the mouse, or type it.</span>")
+            return
+        sec = self._sec()
+        if sec is not None:
+            try:
+                self._view._set_section(sec, keep_mode=True)
+            except Exception:
+                pass
+        self.hide()
+        self._view.pick_offset(self._picked)
+
+    def _picked(self, n):
+        self.show()
+        self.raise_()
+        if n is not None:
+            self.offset.setValue(round(float(n), 3))
+        self._analyze()
+
+    # -- go on
+    def done(self, code):
+        if self._view is not None:
+            try:
+                self._view.show_offset_line(None)
+            except Exception:
+                pass
+        super().done(code)
+
+    def _next(self):
+        sec = self._sec()
+        try:
+            part, _report = B.begin_body(self._al, sec, self.chosen(), float(self.offset.value()))
+        except ValueError as e:
+            self.hint.setText("<span style='color:#a33'>%s</span>" % str(e).replace("\n", "<br>"))
+            return
+        axis_off = float(self.offset.value())
+        self.accept()
+        open_body_panel(part, axis_off)
+
+
+# ------------------------------------------------------------------ step 2
+
+class _RangeDialog(QtWidgets.QDialog):
     def __init__(self, lo, hi, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Break in the solid")
+        self.setWindowTitle("Range of the object")
         f = QtWidgets.QFormLayout(self)
         self.a = LengthSpin()
         self.b = LengthSpin()
-        for w, v in ((self.a, lo), (self.b, lo + (hi - lo) * 0.1)):
+        for w, v in ((self.a, lo), (self.b, hi)):
             w.setDecimals(2)
             w.setRange(lo - 1e5, hi + 1e5)
             w.setValue(v)
-        f.addRow("There is no solid from station:", self.a)
-        f.addRow("to station:", self.b)
+        f.addRow("From station:", self.a)
+        f.addRow("To station:", self.b)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         f.addRow(bb)
 
 
-class CreateSolidDialog(QtWidgets.QDialog):
-    """The dialog of the 'Create solid' tool (non-modal)."""
+class BodyPanel(QtWidgets.QDialog):
+    """Profile, plane, ranges and the Create button of one body (non-modal)."""
 
-    created = QtCore.Signal(object)
-
-    def __init__(self, alignment, mode=None, section=None, figure_id=None, parent=None):
+    def __init__(self, part, offset, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Create solid")
+        self._part = part
+        self._doc = part.Document
+        info = B.body_info(part)
+        self._axis = self._doc.getObject(info["axis"])
+        self._ranges = []
+        self.setWindowTitle("Body: %s" % part.Label)
         self.setMinimumWidth(460)
-        self._al = alignment
-        self._start = T.start_station(alignment)
-        self._total = T.total_length(alignment)
-        self.result_obj = None
         root = QtWidgets.QVBoxLayout(self)
 
-        self.mode = QtWidgets.QComboBox()
-        for key, text in MODES:
-            self.mode.addItem(text, key)
-        root.addWidget(self.mode)
-        self.stack = QtWidgets.QStackedWidget()
-        root.addWidget(self.stack)
-        self.stack.addWidget(self._page_along())
-        self.stack.addWidget(self._page_across())
-        self.stack.addWidget(self._page_loft())
-        self.mode.currentIndexChanged.connect(self.stack.setCurrentIndex)
+        self.info = QtWidgets.QLabel("")
+        self.info.setWordWrap(True)
+        root.addWidget(self.info)
 
-        self.name = QtWidgets.QLineEdit()
-        f = QtWidgets.QFormLayout()
-        f.addRow("Name:", self.name)
-        root.addLayout(f)
+        form = QtWidgets.QFormLayout()
+        self.profile = QtWidgets.QComboBox()
+        form.addRow("Profile of the extrusion:", self.profile)
+        self.parallel = QtWidgets.QCheckBox("Parallel profiles (a copy for every figure, "
+                                            "moved vertically to touch it)")
+        self.parallel.setChecked(True)
+        form.addRow(self.parallel)
+        self.orient = QtWidgets.QComboBox()
+        self.orient.addItem("Always vertical", "Vertical")
+        self.orient.addItem("Normal to the profile", "Normal")
+        form.addRow("Section plane:", self.orient)
+        self.step = LengthSpin()
+        self.step.setDecimals(2)
+        self.step.setRange(0.25, 1e4)
+        self.step.setValue(5.0)
+        form.addRow("Step along the axis:", self.step)
+        root.addLayout(form)
+
+        rb = QtWidgets.QGroupBox("Where the objects are made")
+        rl = QtWidgets.QVBoxLayout(rb)
+        self.rlist = QtWidgets.QListWidget()
+        self.rlist.setMaximumHeight(70)
+        rl.addWidget(self.rlist)
+        rr = QtWidgets.QHBoxLayout()
+        self.btn_radd = QtWidgets.QPushButton("Add range...")
+        self.btn_rdel = QtWidgets.QPushButton("Remove")
+        rr.addWidget(self.btn_radd)
+        rr.addWidget(self.btn_rdel)
+        rr.addStretch(1)
+        rl.addLayout(rr)
+        rl.addWidget(QtWidgets.QLabel("No range = the whole axis. Every range gives its own object."))
+        root.addWidget(rb)
+
         self.hint = QtWidgets.QLabel("")
         self.hint.setWordWrap(True)
-        self.hint.setStyleSheet("color: #a33;")
         root.addWidget(self.hint)
-        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        bb.accepted.connect(self._ok)
-        bb.rejected.connect(self.reject)
-        root.addWidget(bb)
 
-        if mode:
-            i = self.mode.findData(mode)
-            if i >= 0:
-                self.mode.setCurrentIndex(i)
-        if section is not None:
-            i = self.sec_combo.findData(section.Name)
-            if i >= 0:
-                self.sec_combo.setCurrentIndex(i)
-            if figure_id is not None:
-                j = self.fig_combo.findData(int(figure_id))
-                if j >= 0:
-                    self.fig_combo.setCurrentIndex(j)
-        self._refresh_name()
-        self.mode.currentIndexChanged.connect(lambda _=0: self._refresh_name())
-
-    # -- pages ---------------------------------------------------------
-    def _page_along(self):
-        w = QtWidgets.QWidget()
-        f = QtWidgets.QFormLayout(w)
-        self._sections = T.sections_of(self._al)
-        self.sec_combo = QtWidgets.QComboBox()
-        for s in self._sections:
-            self.sec_combo.addItem(s.Label, s.Name)
-        self.sec_combo.currentIndexChanged.connect(self._fill_figures)
-        f.addRow("Section:", self.sec_combo)
-        self.fig_combo = QtWidgets.QComboBox()
-        f.addRow("Figure:", self.fig_combo)
-        self.prof_combo = QtWidgets.QComboBox()
-        for p in profiles_of(self._al):
-            self.prof_combo.addItem(p.Label, p.Name)
-        if self.prof_combo.count() == 0:
-            self.prof_combo.addItem("(none: a flat profile will be made)", None)
-        f.addRow("Along profile:", self.prof_combo)
-        self.orient = QtWidgets.QComboBox()
-        self.orient.addItems(["Vertical", "Normal"])
-        self.orient.setToolTip("Vertical: the section stays in a vertical plane (road convention).\n"
-                               "Normal: perpendicular to the sloped profile.")
-        f.addRow("Section plane:", self.orient)
-        self.step_a = LengthSpin()
-        self.step_a.setRange(0.25, 1000.0)
-        self.step_a.setValue(5.0)
-        f.addRow("Step:", self.step_a)
-        self.limit = QtWidgets.QCheckBox("Limit the range")
-        self.lim_a, self.lim_b = LengthSpin(), LengthSpin()
-        for w_, v in ((self.lim_a, self._start), (self.lim_b, self._start + self._total)):
-            w_.setDecimals(2)
-            w_.setRange(self._start - 1e5, self._start + self._total + 1e5)
-            w_.setValue(v)
-            w_.setEnabled(False)
-        self.limit.toggled.connect(lambda on: (self.lim_a.setEnabled(on), self.lim_b.setEnabled(on)))
-        f.addRow(self.limit)
-        f.addRow("  from station:", self.lim_a)
-        f.addRow("  to station:", self.lim_b)
-        self.gap_list = QtWidgets.QListWidget()
-        self.gap_list.setMaximumHeight(70)
-        self.gap_list.setToolTip("Stretches where there is NO solid")
-        f.addRow("Breaks (no solid):", self.gap_list)
         row = QtWidgets.QHBoxLayout()
-        b1 = QtWidgets.QPushButton("Add break...")
-        b1.clicked.connect(self._add_gap)
-        b2 = QtWidgets.QPushButton("Remove")
-        b2.clicked.connect(lambda: [self.gap_list.takeItem(self.gap_list.row(i)) for i in self.gap_list.selectedItems()])
-        row.addWidget(b1)
-        row.addWidget(b2)
-        f.addRow(row)
-        self._fill_figures()
-        return w
+        self.btn_view = QtWidgets.QPushButton("Open profile view")
+        self.btn_refresh = QtWidgets.QPushButton("Refresh profiles")
+        self.btn_create = QtWidgets.QPushButton("Create")
+        self.btn_create.setDefault(True)
+        self.btn_iso = QtWidgets.QPushButton("Open body")
+        self.btn_iso.setToolTip("Work inside the body: everything else is hidden")
+        for b in (self.btn_view, self.btn_refresh, self.btn_iso, self.btn_create):
+            row.addWidget(b)
+        root.addLayout(row)
 
-    def _page_across(self):
-        w = QtWidgets.QWidget()
-        f = QtWidgets.QFormLayout(w)
-        from Views.ProfileFigures import read_figures
-        self._space_figs = read_figures(self._al)
-        self.afig_combo = QtWidgets.QComboBox()
-        for fg in self._space_figs:
-            self.afig_combo.addItem("%s  (%s, %d pts)" % (fg["name"], fg["kind"], len(fg["pts"])), fg["id"])
-        f.addRow("Figure of the profile view:", self.afig_combo)
-        if not self._space_figs:
-            f.addRow(QtWidgets.QLabel("Draw a figure in the Profile View first (toolbar: Figures)."))
-        self.n1, self.n2 = LengthSpin(), LengthSpin()
-        for w_, v in ((self.n1, -5.0), (self.n2, 5.0)):
-            w_.setDecimals(3)
-            w_.setRange(-1e5, 1e5)
-            w_.setValue(v)
-        f.addRow("From offset (+ right of the axis):", self.n1)
-        f.addRow("To offset:", self.n2)
-        self.step_c = LengthSpin()
-        self.step_c.setRange(0.05, 100.0)
-        self.step_c.setValue(2.0)
-        self.step_c.setToolTip("Longest piece of the outline along the station: finer follows a curved alignment better")
-        f.addRow("Step along the station:", self.step_c)
-        return w
-
-    def _page_loft(self):
-        w = QtWidgets.QWidget()
-        f = QtWidgets.QVBoxLayout(w)
-        f.addWidget(QtWidgets.QLabel("Tick the sections to loft between and pick the figure of each:"))
-        self.loft_rows = []
-        box = QtWidgets.QWidget()
-        g = QtWidgets.QGridLayout(box)
-        for i, s in enumerate(self._sections):
-            cb = QtWidgets.QCheckBox("%s  (%s)" % (s.Label, _pk(self._al, float(s.Station))))
-            combo = QtWidgets.QComboBox()
-            for fg in M.parse_content(s.Content):
-                combo.addItem("%s  (%s)" % (fg["name"], fg["kind"]), fg["id"])
-            cb.setEnabled(combo.count() > 0)
-            if combo.count() == 0:
-                combo.addItem("(no figures)", None)
-            g.addWidget(cb, i, 0)
-            g.addWidget(combo, i, 1)
-            self.loft_rows.append((s, cb, combo))
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(box)
-        scroll.setMaximumHeight(150)
-        f.addWidget(scroll)
-        form = QtWidgets.QFormLayout()
-        self.path = QtWidgets.QComboBox()
-        self.path.addItems(["Follow alignment", "Direct"])
-        self.path.setToolTip("Follow alignment: the contours are interpolated along the axis.\n"
-                             "Direct: the section contours are joined straight.")
-        form.addRow("Path:", self.path)
-        self.reference = QtWidgets.QComboBox()
-        self.reference.addItems(["Absolute", "Profile"])
-        self.reference.setToolTip("Absolute: elevations are kept.\nProfile: the figure moves with the profile.")
-        form.addRow("Elevations:", self.reference)
-        self.smooth = QtWidgets.QCheckBox("Smooth loft (not ruled)")
-        form.addRow(self.smooth)
-        self.step_l = LengthSpin()
-        self.step_l.setRange(0.25, 1000.0)
-        self.step_l.setValue(5.0)
-        form.addRow("Step:", self.step_l)
-        self.count = QtWidgets.QSpinBox()
-        self.count.setRange(0, 500)
-        self.count.setSpecialValueText("auto")
-        self.count.setToolTip("Points of every contour; auto = the most any figure has")
-        form.addRow("Points per contour:", self.count)
-        f.addLayout(form)
-        return w
-
-    # -- helpers ---------------------------------------------------------
-    def _fill_figures(self):
-        self.fig_combo.clear()
-        name = self.sec_combo.currentData()
-        sec = App.ActiveDocument.getObject(name) if name else None
-        if sec is not None:
-            for fg in M.parse_content(sec.Content):
-                self.fig_combo.addItem("%s  (%s, %d pts)" % (fg["name"], fg["kind"], len(fg["pts"])), fg["id"])
-
-    def _refresh_name(self):
-        key = self.mode.currentData()
-        self.name.setText({"along": "Section solid", "across": "Across solid", "loft": "Loft solid"}[key])
-
-    def _add_gap(self):
-        dlg = _GapDialog(self._start, self._start + self._total, self)
-        if dlg.exec_():
-            a, b = sorted((dlg.a.value(), dlg.b.value()))
-            if b - a > 1e-6:
-                item = QtWidgets.QListWidgetItem("%.2f  -  %.2f" % (a, b))
-                item.setData(Qt.UserRole, (a, b))
-                self.gap_list.addItem(item)
-
-    def gaps(self):
-        return [self.gap_list.item(i).data(Qt.UserRole) for i in range(self.gap_list.count())]
-
-    # -- OK --------------------------------------------------------------
-    def build(self):
-        """Create the solid for the current page (raises ValueError with a
-        sentence for the user)."""
-        key = self.mode.currentData()
-        name = self.name.text().strip()
-        doc = App.ActiveDocument
-        if key == MODE_ALONG:
-            sec = doc.getObject(self.sec_combo.currentData()) if self.sec_combo.count() else None
-            if sec is None:
-                raise ValueError("There is no cross section yet: create one in the Section View, draw a figure in it, then come back.")
-            fid = self.fig_combo.currentData()
-            fig = M.find(M.parse_content(sec.Content), fid) if fid is not None else None
-            if fig is None:
-                raise ValueError("The section '%s' has no figure to extrude: draw one in the Section View (Edit mode)." % sec.Label)
-            prof = doc.getObject(self.prof_combo.currentData()) if self.prof_combo.currentData() else None
-            if prof is None:
-                if profiles_of(self._al):
-                    raise ValueError("Choose a profile.")
-                prof = flat_profile_for(self._al, sec)
-            lim = (self.lim_a.value(), self.lim_b.value()) if self.limit.isChecked() else None
-            return create_along(self._al, sec, fig, prof, self.step_a.value(), self.orient.currentText(),
-                                self.gaps(), lim, name)
-        if key == MODE_ACROSS:
-            fid = self.afig_combo.currentData()
-            fig = M.find(self._space_figs, fid) if fid is not None else None
-            if fig is None:
-                raise ValueError("There is no figure: draw one in the Profile View (toolbar: Figures).")
-            return create_across(self._al, fig, self.n1.value(), self.n2.value(), self.step_c.value(), name)
-        pairs = []
-        for s, cb, combo in self.loft_rows:
-            if cb.isChecked() and combo.currentData() is not None:
-                pairs.append((s, combo.currentData()))
-        return create_loft(self._al, pairs, self.path.currentText(), self.reference.currentText(),
-                           self.smooth.isChecked(), self.step_l.value(), self.count.value(), name)
-
-    def _ok(self):
+        self.btn_view.clicked.connect(self.show_profile_view)
+        self.btn_refresh.clicked.connect(self.refresh)
+        self.btn_create.clicked.connect(self.create)
+        self.btn_iso.clicked.connect(self._toggle_isolation)
+        self.btn_radd.clicked.connect(self._add_range)
+        self.btn_rdel.clicked.connect(self._del_range)
+        self.refresh()
+        self._skipped_note(B.body_info(part).get("skipped", []))
+        self._sub = None
+        if B.opened_body(self._doc) is self._part:
+            self.btn_iso.setText("Close body")
         try:
-            obj = self.build()
-        except ValueError as e:
-            self.hint.setText(str(e))
-            return
-        except Exception as e:
-            self.hint.setText("The solid could not be built: %s" % str(e))
-            return
-        self.result_obj = obj
-        try:
-            import FreeCADGui as Gui
-            Gui.Selection.clearSelection()
-            Gui.Selection.addSelection(obj)
-            Gui.SendMsgToActiveView("ViewFit")
+            from Views.ViewSyncBus import get_bus
+            get_bus().subscribe("profile_changed", self._on_profile_changed, subscriber=self)
         except Exception:
             pass
-        self.created.emit(obj)
-        self.accept()
+
+    # -- data
+    def _on_profile_changed(self, _event=None):
+        """Called from inside property changes / recomputes: never touch the
+        document here (moving objects into the Part at that moment corrupts the
+        heap); only refresh the combo once control is back in the event loop."""
+        if getattr(self, "_busy", False) or getattr(self, "_refill_pending", False):
+            return
+        self._refill_pending = True
+        QtCore.QTimer.singleShot(0, self._deferred_refill)
+
+    def _deferred_refill(self):
+        self._refill_pending = False
+        if not getattr(self, "_busy", False):
+            try:
+                self._refill_profiles()
+            except Exception:
+                pass
+
+    def _profiles(self):
+        return [o for o in self._part.Group if B._proxy_type(o) == "ProfileFeature"
+                and getattr(o, "ParentAxis", None) is self._axis and o.Name not in
+                B.body_info(self._part).get("auto_profiles", [])]
+
+    def _refill_profiles(self):
+        cur = self.profile.currentData()
+        self.profile.blockSignals(True)
+        self.profile.clear()
+        self.profile.addItem("Horizontal (default)", "")
+        for p in self._profiles():
+            self.profile.addItem(p.Label, p.Name)
+        i = self.profile.findData(cur)
+        self.profile.setCurrentIndex(max(0, i))
+        self.profile.blockSignals(False)
+
+    def refresh(self):
+        B.adopt(self._part)
+        info = B.body_info(self._part)
+        self.info.setText("Axis: <b>%s</b> (offset %+.3f). Figures: %d." % (
+            self._axis.Label if self._axis is not None else "?", info.get("offset", 0.0),
+            len(info.get("figures", []))))
+        self._refill_profiles()
+
+    def _skipped_note(self, skipped):
+        if not skipped:
+            self.hint.setText("")
+            return
+        self.hint.setText("<span style='color:#a33'>No object for: %s</span>" % "; ".join(
+            "%s (%s)" % (s["name"], s["reason"]) for s in skipped))
+
+    # -- views
+    def show_profile_view(self):
+        pv = open_profile_view(self._axis)
+        if pv is not None:
+            pv.set_body_overlay(B.overlay_data(self._part))
+        else:
+            self.hint.setText("<span style='color:#a33'>Could not open the Profile View.</span>")
+
+    def closeEvent(self, event):
+        self._clear_overlay()
+        try:
+            from Views.ViewSyncBus import get_bus
+            get_bus().unsubscribe_all(self)
+        except Exception:
+            pass
+        super().closeEvent(event)
+
+    def _clear_overlay(self):
+        try:
+            from Views.ProfileView import ProfileView
+            pv = find_view(ProfileView)
+            if pv is not None:
+                pv.set_body_overlay(None)
+        except Exception:
+            pass
+
+    # -- ranges
+    def _lengths(self):
+        lo = float(self._axis.StartStation)
+        return lo, lo + float(self._axis.TotalLength)
+
+    def _add_range(self):
+        lo, hi = self._lengths()
+        dlg = _RangeDialog(lo, hi, self)
+        if dlg.exec_():
+            a, b = float(dlg.a.value()), float(dlg.b.value())
+            if b - a < 0.01:
+                self.hint.setText("<span style='color:#a33'>The range is empty.</span>")
+                return
+            self._ranges.append((min(a, b), max(a, b)))
+            self._show_ranges()
+
+    def _del_range(self):
+        r = self.rlist.currentRow()
+        if 0 <= r < len(self._ranges):
+            self._ranges.pop(r)
+            self._show_ranges()
+
+    def _show_ranges(self):
+        self.rlist.clear()
+        for a, b in self._ranges:
+            self.rlist.addItem("%s  ...  %s" % (_pk(self._axis, a), _pk(self._axis, b)))
+
+    # -- the work
+    def create(self):
+        name = self.profile.currentData()
+        prof = self._doc.getObject(name) if name else None
+        self._busy = True
+        try:
+            res = B.build_body(self._part, profile=prof, parallel=self.parallel.isChecked(),
+                               ranges=self._ranges or None,
+                               orientation=self.orient.currentData(),
+                               step=float(self.step.value()))
+        except ValueError as e:
+            self.hint.setText("<span style='color:#a33'>%s</span>" % str(e))
+            return
+        finally:
+            self._busy = False
+        made = res["objects"]
+        text = "Made %d object(s): %s." % (len(made), ", ".join("%s [%s]" % (o.Label, o.BodyKind) for o in made)) \
+            if made else "Nothing was made."
+        if res["skipped"]:
+            text += "<br><span style='color:#a33'>No object for: %s</span>" % "; ".join(
+                "%s (%s)" % (s["name"], s["reason"]) for s in res["skipped"])
+        self.hint.setText(text)
+        self._refill_profiles()
+        if made and not show_in_3d(self._part, made):
+            self.hint.setText(self.hint.text() + "<br>Open a 3D view (Alt+4) to see the result.")
+
+    def _toggle_isolation(self):
+        if B.opened_body(self._doc) is self._part:
+            B.close_body(self._doc)
+            self.btn_iso.setText("Open body")
+        else:
+            B.open_body(self._part)
+            self.btn_iso.setText("Close body")
 
 
-def _pk(alignment, local):
+def _pk(alignment, absolute):
     try:
         from InfraAlignment.AlignmentStyle import format_station
-        return format_station("PK {pk}+{rest:05.2f}", local + T.start_station(alignment))
+        return format_station("PK {pk}+{rest:05.2f}", absolute)
     except Exception:
-        return "%.2f" % local
+        return "%.2f" % absolute
 
 
-_OPEN = []
+def open_body_panel(part, offset=0.0, parent=None):
+    """Show the panel of an existing body and the Profile View of its axis."""
+    dlg = BodyPanel(part, offset, parent or _main_window())
+    _keep(dlg)
+    dlg.show_profile_view()
+    return dlg
 
 
-def open_create_solid(alignment, mode=None, section=None, figure_id=None, parent=None):
-    """Show the (non-modal) dialog and return it."""
+def open_create_body(alignment, section=None, figure_ids=None, section_view=None, parent=None):
+    """Step 1 of the workflow (non-modal)."""
     if alignment is None:
         return None
-    try:
-        parent = parent or __import__("FreeCADGui").getMainWindow()
-    except Exception:
-        pass
-    dlg = CreateSolidDialog(alignment, mode, section, figure_id, parent)
-    _OPEN.append(dlg)
-    dlg.finished.connect(lambda _=0, d=dlg: _OPEN.remove(d) if d in _OPEN else None)
-    dlg.show()
-    return dlg
+    if not T.sections_of(alignment):
+        QtWidgets.QMessageBox.information(
+            parent or _main_window(), "Create body",
+            "The alignment has no cross section. Create one and draw figures in it first.")
+        return None
+    return _keep(CreateBodyDialog(alignment, section, figure_ids, section_view,
+                                  parent or _main_window()))

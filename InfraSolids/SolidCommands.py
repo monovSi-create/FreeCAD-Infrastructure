@@ -202,17 +202,17 @@ class Cmd_ArrayAlongPath:
         App.Console.PrintMessage("[Solids] '%s': %d copies\n" % (obj.Label, int(obj.Count)))
 
 
-class Cmd_CreateSolid:
-    """The point tool: a solid from a drawn figure (along the alignment from a
-    section figure, across it from a profile figure, or a loft between sections)."""
+class Cmd_CreateBody:
+    """Create a body: figures of a cross section pulled along an offset axis
+    (an assembly that can be opened and worked on separately)."""
 
     def GetResources(self):
         return {
             "Pixmap": os.path.join(_icons_dir(), "create_profile.svg"),
-            "MenuText": "Create Solid...",
-            "ToolTip": ("Make a solid from a drawn figure: pull a cross-section figure "
-                        "along the alignment, pull a profile-view figure across it, "
-                        "or loft between the figures of several sections.\n"
+            "MenuText": "Create Body...",
+            "ToolTip": ("Make a body (assembly): pick figures of a cross section and the "
+                        "offset of the extrusion axis, then confirm a horizontal "
+                        "extrusion or draw a profile.\n"
                         "Select an alignment (or a profile / section of it)."),
         }
 
@@ -238,13 +238,43 @@ class Cmd_CreateSolid:
     def Activated(self):
         al = self._alignment()
         if al is None:
-            QtWidgets.QMessageBox.information(None, "Create solid", "Select an alignment first.")
+            QtWidgets.QMessageBox.information(None, "Create body", "Select an alignment first.")
             return
-        from Views.SolidDialogs import open_create_solid
-        open_create_solid(al)
+        from Views.SolidDialogs import open_create_body
+        open_create_body(al)
+
+
+class Cmd_OpenBody:
+    """Open the selected body for separate work (everything else is hidden);
+    a second press returns to the whole model."""
+
+    def GetResources(self):
+        return {
+            "Pixmap": os.path.join(_icons_dir(), "create_profile.svg"),
+            "MenuText": "Open / Close Body",
+            "ToolTip": "Work inside the selected body alone, press again to return",
+        }
+
+    def IsActive(self):
+        return App.ActiveDocument is not None
+
+    def Activated(self):
+        from InfraSolids import Body
+        doc = App.ActiveDocument
+        if Body.opened_body(doc) is not None:
+            Body.close_body(doc)
+            return
+        sel = [o for o in Gui.Selection.getSelection() if Body.is_body(o)]
+        if not sel:
+            QtWidgets.QMessageBox.information(None, "Open body", "Select a body (assembly) in the tree.")
+            return
+        Body.open_body(sel[0])
+        from Views.SolidDialogs import open_body_panel
+        open_body_panel(sel[0])
 
 
 def register_commands():
-    Gui.addCommand("Infra_CreateSolid", Cmd_CreateSolid())
+    Gui.addCommand("Infra_CreateBody", Cmd_CreateBody())
+    Gui.addCommand("Infra_OpenBody", Cmd_OpenBody())
     Gui.addCommand("Infra_ExtrudeAlongProfile", Cmd_ExtrudeAlongProfile())
     Gui.addCommand("Infra_ArrayAlongPath", Cmd_ArrayAlongPath())

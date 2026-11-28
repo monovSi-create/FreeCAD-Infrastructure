@@ -27,7 +27,7 @@ def ensure_derived_properties(obj):
     """Idempotent: add the derived-alignment properties if missing."""
     names = obj.PropertiesList
     if "SourceAlignment" not in names:
-        obj.addProperty("App::PropertyLink", "SourceAlignment", GROUP,
+        obj.addProperty("App::PropertyLinkGlobal", "SourceAlignment", GROUP,
                         "Parent alignment this one is derived from")
     if "BaseOffset" not in names:
         obj.addProperty("App::PropertyFloat", "BaseOffset", GROUP,

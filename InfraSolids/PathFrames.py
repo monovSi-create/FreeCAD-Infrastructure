@@ -97,6 +97,8 @@ def profile_pieces(profile, step=5.0, orientation=ORIENT_VERTICAL,
                 if len(cur) >= 2:
                     pieces.append(cur)
                 cur = [b]
+            elif abs(b[0] - a[0]) < 1e-9 and abs(b[1] - a[1]) <= 1e-9:
+                continue            # a repeated point (element boundary)
             else:
                 cur.append(b)
         if len(cur) >= 2:

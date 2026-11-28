@@ -83,7 +83,8 @@ class InfrastructureWorkbench(Gui.Workbench):
         self.appendToolbar("Views", SINGLE_VIEW_COMMANDS)
         
         self.appendToolbar("Profile",["Infra_CreateProfile"])
-        self.appendToolbar("Solids", ["Infra_CreateSolid",
+        self.appendToolbar("Solids", ["Infra_CreateBody",
+                                      "Infra_OpenBody",
                                       "Infra_ExtrudeAlongProfile",
                                       "Infra_ArrayAlongPath"])
 
@@ -99,7 +100,8 @@ class InfrastructureWorkbench(Gui.Workbench):
             "Separator",
             "Infra_CreateProfile",
             "Separator",
-            "Infra_CreateSolid",
+            "Infra_CreateBody",
+            "Infra_OpenBody",
             "Infra_ExtrudeAlongProfile",
             "Infra_ArrayAlongPath",
         ])

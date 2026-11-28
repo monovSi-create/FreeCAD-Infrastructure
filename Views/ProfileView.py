@@ -213,11 +213,11 @@ class ProfileView(QtWidgets.QWidget):
         tb.setMovable(False)
         tb.setStyleSheet("QToolBar { border-bottom: 1px solid #ddd; }")
 
-        # Current coordinate system (shared by all views; Tab = next)
-        from Views.CoordSystems import CoordSystemSelector
-        tb.addWidget(QtWidgets.QLabel(" CS: "))
-        self._cs_selector = CoordSystemSelector(self)
-        tb.addWidget(self._cs_selector)
+        # The axis shown in this view (the coordinate system is at the right end)
+        from Views.AxisSelector import AxisSelector
+        tb.addWidget(QtWidgets.QLabel(" Axis: "))
+        self._axis_selector = AxisSelector(self)
+        tb.addWidget(self._axis_selector)
         tb.addSeparator()
 
         act_fit = QtWidgets.QAction("Fit All", self)
@@ -293,11 +293,11 @@ class ProfileView(QtWidgets.QWidget):
         self._fig_combo.setToolTip("Figure tool")
         self._fig_combo.currentIndexChanged.connect(self._on_fig_tool)
         tb.addWidget(self._fig_combo)
-        act_solid = QtWidgets.QAction("Create solid...", self)
-        act_solid.setToolTip("Make a solid: pull a figure of this view across the "
-                             "alignment, a section figure along it, or loft between sections")
-        act_solid.triggered.connect(lambda: self.open_create_solid("across"))
-        tb.addAction(act_solid)
+        act_body = QtWidgets.QAction("Create body...", self)
+        act_body.setToolTip("Make a body: figures of a cross section pulled along an "
+                            "offset axis (the offset is picked in the Section View)")
+        act_body.triggered.connect(lambda: self._open_create_body())
+        tb.addAction(act_body)
 
         self._act_section = QtWidgets.QAction("Section", self)
         self._act_section.setCheckable(True)
@@ -336,6 +336,14 @@ class ProfileView(QtWidgets.QWidget):
         self._act_dist.toggled.connect(lambda v: self._view.set_distance_labels(v))
         tb.addAction(self._act_dist)
 
+        # right end: the current coordinate system (shared by all views; Tab = next)
+        from Views.CoordSystems import CoordSystemSelector
+        spacer = QtWidgets.QWidget()
+        spacer.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
+        tb.addWidget(spacer)
+        tb.addWidget(QtWidgets.QLabel(" CS: "))
+        self._cs_selector = CoordSystemSelector(self)
+        tb.addWidget(self._cs_selector)
         return tb
 
     # -------------------------------------------------------------------------
@@ -364,22 +372,43 @@ class ProfileView(QtWidgets.QWidget):
         if a is not None:
             self._load_alignment(a)
 
+    # Bus events arrive from INSIDE property changes and recomputes (a profile
+    # being created fires one per property). Rebuilding the scene right there is
+    # re-entrant (the object is half built) and repeats the heavy work dozens of
+    # times, so the events only schedule ONE rebuild for when control is back in
+    # the event loop.
+    def _schedule_rebuild(self, alignment=None):
+        if alignment is not None:
+            self._pending_alignment = alignment
+        if getattr(self, "_rebuild_pending", False):
+            return
+        self._rebuild_pending = True
+        QtCore.QTimer.singleShot(40, self._run_scheduled_rebuild)
+
+    def _run_scheduled_rebuild(self):
+        self._rebuild_pending = False
+        a = getattr(self, "_pending_alignment", None)
+        self._pending_alignment = None
+        if self._alignment is None:
+            return
+        try:
+            self._alignment.Name          # the object may be gone
+            self._rebuild_scene(a) if a is not None else self._rebuild_scene()
+        except Exception as e:
+            App.Console.PrintWarning("[ProfileView] rebuild skipped: %s\n" % str(e))
+
     def _on_profile_changed(self, event):
-        #Any profile edit rebuilds the scene (cheap: only redraws layers)
         if self._alignment:
-            self._rebuild_scene()
+            self._schedule_rebuild()
 
     def _on_alignment_changed(self, event):
         a = event.data.get("alignment")
         if a is self._alignment:
-            self._rebuild_scene(a)
+            self._schedule_rebuild(a)
 
     def _on_object_removed(self, event):
         if self._alignment is not None:
-            try:
-                self._rebuild_scene()
-            except Exception:
-                pass
+            self._schedule_rebuild()
 
     def _on_section_preview(self, event):
         """The Section View previews a station: a dashed mark, 1/5 of the height."""
@@ -426,9 +455,17 @@ class ProfileView(QtWidgets.QWidget):
         em._pts, em._anchor, em._state = [], None, "idle"
         em.rebuild_overlay()
 
-    def open_create_solid(self, mode=None):
-        from Views.SolidDialogs import open_create_solid
-        return open_create_solid(self._alignment, mode, parent=self)
+    def _open_create_body(self):
+        from Views.SolidDialogs import open_create_body
+        return open_create_body(self._alignment, parent=self)
+
+    def set_body_overlay(self, data):
+        """Show (or with None hide) the projected geometry of a body being made
+        on the active alignment (see InfraSolids.Body.overlay_data)."""
+        self._scene._body_overlay = data
+        if self._alignment is not None:
+            self._rebuild_scene()
+            QtCore.QTimer.singleShot(30, self._fit_all)
 
     # -- picking a station with the mouse (like PlanView.pick_station) ----------
     def pick_station(self, alignment, callback, prompt="Pick a station"):
@@ -807,6 +844,8 @@ class ProfileView(QtWidgets.QWidget):
     def _load_alignment(self, alignment):
         self._alignment = alignment
         self._rebuild_scene(alignment)
+        if hasattr(self, "_axis_selector"):
+            self._axis_selector.refresh()
         QtCore.QTimer.singleShot(50, self._initial_view)
 
     def _content_rect(self):
@@ -920,6 +959,7 @@ class ProfileScene(QtWidgets.QGraphicsScene):
         self._preview_px    = 120.0    # its height: 1/5 of the widget height
         self._preview_items = []
         self._drag_items    = []
+        self._body_overlay  = None     # Body.overlay_data: projected profiles + contours
 
     # -------------------------------------------------------------------------
 
@@ -948,6 +988,7 @@ class ProfileScene(QtWidgets.QGraphicsScene):
         self._draw_grade_line()
         self._draw_intersections()
         self._draw_profiles()
+        self._draw_body_overlay()
         self._draw_section_markers()
         self._preview_items = []
         self._drag_items = []
@@ -1158,6 +1199,37 @@ class ProfileScene(QtWidgets.QGraphicsScene):
                 item.setZValue(9)
                 item.setToolTip(entry["label"])
                 self._layer_profiles.addToGroup(item)
+
+    def _draw_body_overlay(self):
+        """While a body is being made on this axis: the profiles of the parent
+        alignment seen from the axis (dashed, translucent) and the figures of
+        the section as vertical lines at the station of the section."""
+        ov = getattr(self, "_body_overlay", None)
+        if not ov or self._alignment is None or ov.get("axis") != self._alignment.Name:
+            return
+        pen = QPen(QColor(90, 90, 90, 130), 1.5)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+        for pr in ov.get("projected", []):
+            poly = QPainterPath()
+            for i, (s, z) in enumerate(pr["pts"]):
+                if i == 0:
+                    poly.moveTo(s, -(z * self._vexag))
+                else:
+                    poly.lineTo(s, -(z * self._vexag))
+            item = self.addPath(poly, pen)
+            item.setZValue(11)
+        cpen = QPen(QColor(200, 60, 0, 190), 3.0)
+        cpen.setCosmetic(True)
+        tpen = QPen(QColor(0, 120, 200, 220), 5.0)
+        tpen.setCosmetic(True)
+        for c in ov.get("contours", []):
+            item = self.addLine(c["s"], -(c["z_lo"] * self._vexag), c["s"], -(c["z_hi"] * self._vexag), cpen)
+            item.setZValue(12)
+            if c.get("touch"):
+                lo, hi = c["touch"]
+                t = self.addLine(c["s"], -(lo * self._vexag), c["s"], -(hi * self._vexag), tpen)
+                t.setZValue(12)
 
     def _draw_profiles(self):
         """Draw every Profile object whose ParentAxis is the active alignment:

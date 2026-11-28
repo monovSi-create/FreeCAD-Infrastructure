@@ -157,6 +157,8 @@ def make_across_solid(alignment, outline, n1, n2, name="AcrossSolid", step=2.0):
     """`outline` = [(s_local, z), ...] (a figure of the profile view)."""
     doc = alignment.Document
     obj = doc.addObject("Part::FeaturePython", name)
+    from InfraSolids.SolidFeatures import default_view
+    default_view(obj)
     AcrossSolidFeature(obj)
     obj.Alignment = alignment
     obj.Outline = [Vector(s, z, 0.0) for s, z in outline]
@@ -305,6 +307,8 @@ def make_loft_solid(alignment, pairs, name="LoftSolid", path="Follow alignment",
     """`pairs` = [(section object, figure id), ...]."""
     doc = alignment.Document
     obj = doc.addObject("Part::FeaturePython", name)
+    from InfraSolids.SolidFeatures import default_view
+    default_view(obj)
     LoftSolidFeature(obj)
     obj.Alignment = alignment
     obj.Sections = [p[0] for p in pairs]

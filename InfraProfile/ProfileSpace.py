@@ -100,13 +100,39 @@ def ensure_profile_space(alignment):
     return sp
 
 
+def _is_container(o):
+    """App::Part / groups / origin planes: their Shape is a compound of what is
+    inside (for a body that includes the sheet of its OWN axis - a section of
+    the sheet with a copy of itself is coincident geometry and can eat all the
+    memory)."""
+    try:
+        return str(o.TypeId).startswith("App::")
+    except Exception:
+        return False
+
+
+def _own_product(space, o):
+    """True for an object that was built ALONG this very axis (a body result
+    pulled along a profile of the axis): its faces lie in or against the sheet
+    of the axis, and the boolean section of such coincident geometry can eat all
+    the memory. It is never meaningful to intersect it with its own sheet."""
+    try:
+        prof = getattr(o, "Profile", None)
+        return prof is not None and getattr(prof, "ParentAxis", None) is space.Alignment
+    except Exception:
+        return False
+
+
 def _candidates(space):
     doc = space.Document
     listed = list(space.Objects)
     if listed:
-        return [o for o in listed if hasattr(o, "Shape") and not o.Shape.isNull()]
+        return [o for o in listed if hasattr(o, "Shape") and not o.Shape.isNull()
+                and not _own_product(space, o) and not _is_container(o)]
     out = []
     for o in doc.Objects:
+        if _own_product(space, o) or _is_container(o):
+            continue
         t = getattr(getattr(o, "Proxy", None), "PROXY_TYPE", "")
         if t in ("InfraAlignmentFeature", "ProfileFeature", "ProfileSpaceFeature",
                  "CrossSectionFeature"):
@@ -119,6 +145,16 @@ def _candidates(space):
     return out
 
 
+_CACHE = {}
+
+
+def _hash(shape):
+    try:
+        return int(shape.hashCode())
+    except Exception:
+        return id(shape)
+
+
 def intersections(space):
     """Curves where model objects cut the sheet, in development coordinates:
     [{"object": name, "label": label, "polylines": [[(s, z), ...], ...]}]."""
@@ -128,7 +164,20 @@ def intersections(space):
     cm = CoordinateManager(space.Alignment)
     sheet = space.Shape
     out = []
+    sheet_key = _hash(sheet)
     for o in _candidates(space):
+        # a boolean section is expensive: skip what cannot touch the sheet and
+        # remember results until the object or the sheet changes
+        try:
+            if not sheet.BoundBox.intersect(o.Shape.BoundBox):
+                continue
+        except Exception:
+            pass
+        key = (space.Name, sheet_key, o.Name, _hash(o.Shape), float(space.Deflection))
+        if key in _CACHE:
+            if _CACHE[key]:
+                out.append(_CACHE[key])
+            continue
         try:
             sec = sheet.section(o.Shape)
         except Exception:
@@ -145,6 +194,10 @@ def intersections(space):
                 line.append((float(s), float(p.z)))
             if len(line) >= 2:
                 lines.append(line)
-        if lines:
-            out.append({"object": o.Name, "label": o.Label, "polylines": lines})
+        entry = {"object": o.Name, "label": o.Label, "polylines": lines} if lines else None
+        if len(_CACHE) > 400:
+            _CACHE.clear()
+        _CACHE[key] = entry
+        if entry:
+            out.append(entry)
     return out
