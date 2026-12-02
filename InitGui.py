@@ -87,6 +87,9 @@ class InfrastructureWorkbench(Gui.Workbench):
                                       "Infra_OpenBody",
                                       "Infra_ExtrudeAlongProfile",
                                       "Infra_ArrayAlongPath"])
+        self.appendToolbar("Templates", ["Infra_NewSectionTemplate",
+                                         "Infra_EditSectionTemplate",
+                                         "Infra_SolidFromTemplate"])
 
         self.appendMenu("Infrastructure", [
             "Infra_CreateAlignment_Interactive",
@@ -104,6 +107,10 @@ class InfrastructureWorkbench(Gui.Workbench):
             "Infra_OpenBody",
             "Infra_ExtrudeAlongProfile",
             "Infra_ArrayAlongPath",
+            "Separator",
+            "Infra_NewSectionTemplate",
+            "Infra_EditSectionTemplate",
+            "Infra_SolidFromTemplate",
         ])
 
         views_menu = ["Infrastructure", "Views"]

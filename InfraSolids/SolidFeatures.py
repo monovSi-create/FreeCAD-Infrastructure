@@ -59,6 +59,19 @@ def ensure_assembly_properties(obj):
                         "assembly (name, fill, properties, volume), read-only")
         obj.ShapeInfo = "[]"
         obj.setEditorMode("ShapeInfo", 1)
+    if "Template" not in names:
+        # global: a solid moved into a body (App::Part) keeps its template
+        obj.addProperty("App::PropertyLinkGlobal", "Template", "Assembly",
+                        "Section template (made in the template designer); "
+                        "when set its assembly replaces AssemblyData")
+
+
+def assembly_of(obj):
+    """The assembly a solid is built from: its template's, else its own."""
+    tpl = getattr(obj, "Template", None)
+    if tpl is not None and "AssemblyData" in getattr(tpl, "PropertiesList", []):
+        return _json(tpl.AssemblyData, {})
+    return _json(getattr(obj, "AssemblyData", ""), {})
 
 
 def ensure_gap_property(obj):
@@ -169,7 +182,7 @@ class ProfileSolidFeature:
         ensure_gap_property(obj)
         prof = obj.Profile
         pts = [(v.x, v.y) for v in obj.SectionPoints]
-        assembly = _json(obj.AssemblyData, {})
+        assembly = assembly_of(obj)
         if prof is None or (len(pts) < (2 if obj.BodyKind == "Surface" else 3) and not assembly):
             obj.Shape = Part.Shape()
             obj.Volume3D = 0.0
@@ -182,7 +195,13 @@ class ProfileSolidFeature:
             shape = Part.Shape()
         obj.Shape = shape
         try:
-            obj.Volume3D = abs(float(shape.Volume)) if (not shape.isNull() and obj.BodyKind == "Solid") else 0.0
+            if shape.isNull():
+                obj.Volume3D = 0.0
+            elif assembly:
+                # only the solids: open surfaces of the template add nothing
+                obj.Volume3D = sum(abs(float(x.Volume)) for x in shape.Solids)
+            else:
+                obj.Volume3D = abs(float(shape.Volume)) if obj.BodyKind == "Solid" else 0.0
         except Exception:
             obj.Volume3D = 0.0
 
@@ -264,28 +283,35 @@ def _build_assembly(obj, prof, assembly, pieces):
             run = []                      # [(frame, shape dict)]
             def flush():
                 if len(run) >= 2:
+                    first = run[0][1]
+                    kind = first.get("kind", "Solid")
                     wires = []
                     for f, sh in run:
                         ring = [f.point(n + obj.OffsetN, dz + obj.OffsetZ)
                                 for n, dz in sh["points"]]
-                        wires.append(Part.makePolygon(ring + [ring[0]]))
-                    solid = Part.makeLoft(wires, True, True)
+                        wires.append(Part.makePolygon(ring if kind == "Surface" else ring + [ring[0]]))
+                    solid = Part.makeLoft(wires, kind == "Solid", True)
                     try:
-                        if solid.Volume < 0:
+                        if kind == "Solid" and solid.Volume < 0:
                             solid.reverse()
                     except Exception:
                         pass
                     solids.append(solid)
-                    first = run[0][1]
-                    info.append({"name": name, "fill": first["fill"],
+                    try:
+                        measure = abs(float(solid.Volume)) if kind == "Solid" else 0.0
+                        area = float(solid.Area) if kind != "Solid" else 0.0
+                    except Exception:
+                        measure = area = 0.0
+                    info.append({"name": name, "kind": kind, "fill": first["fill"],
                                  "properties": first["properties"],
                                  "from_s": run[0][0].s + _start(prof),
                                  "to_s": run[-1][0].s + _start(prof),
-                                 "volume": abs(float(solid.Volume))})
+                                 "volume": measure, "area": area})
                 del run[:]
             for f, r in zip(frames, results):
                 sh = next((x for x in r["shapes"] if x["name"] == name), None)
-                if sh is None or (run and len(sh["points"]) != len(run[-1][1]["points"])):
+                if sh is None or (run and (len(sh["points"]) != len(run[-1][1]["points"])
+                                           or sh.get("kind") != run[-1][1].get("kind"))):
                     flush()
                 if sh is not None:
                     run.append((f, sh))
