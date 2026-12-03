@@ -124,6 +124,14 @@ def bim_properties(obj):
         return {}
 
 
+def section_offset(obj):
+    """(n, dz) shift of a solid's section: its own OffsetN / OffsetZ plus
+    CtxN / CtxZ, the insertion of the assemblies it sits in (written by
+    InfraParts/Assemblies.propagate; absent outside assemblies)."""
+    return (float(getattr(obj, "OffsetN", 0.0)) + float(getattr(obj, "CtxN", 0.0)),
+            float(getattr(obj, "OffsetZ", 0.0)) + float(getattr(obj, "CtxZ", 0.0)))
+
+
 def _start(profile):
     try:
         return float(profile.ParentAxis.StartStation)
@@ -232,11 +240,12 @@ class ProfileSolidFeature:
         obj.ShapeInfo = "[]"
         solids = []
         kind = obj.BodyKind
+        on, oz = section_offset(obj)
         for frames in pieces:
             frames = _thin(frames, MAX_SECTIONS)
             wires = []
             for f in frames:
-                ring = [f.point(n + obj.OffsetN, dz + obj.OffsetZ) for n, dz in pts]
+                ring = [f.point(n + on, dz + oz) for n, dz in pts]
                 wires.append(Part.makePolygon(ring if kind == "Surface" else ring + [ring[0]]))
             if len(wires) < 2:
                 continue
@@ -269,6 +278,7 @@ def _build_assembly(obj, prof, assembly, pieces):
     (a rule that changes the topology - an `if`, a loop count - starts a new
     solid). ShapeInfo lists them with fill and properties."""
     overrides = _json(obj.AssemblyOverrides, {})
+    on, oz = section_offset(obj)
     solids, info = [], []
     for frames in pieces:
         frames = _thin(frames, MAX_SECTIONS)
@@ -287,7 +297,7 @@ def _build_assembly(obj, prof, assembly, pieces):
                     kind = first.get("kind", "Solid")
                     wires = []
                     for f, sh in run:
-                        ring = [f.point(n + obj.OffsetN, dz + obj.OffsetZ)
+                        ring = [f.point(n + on, dz + oz)
                                 for n, dz in sh["points"]]
                         wires.append(Part.makePolygon(ring if kind == "Surface" else ring + [ring[0]]))
                     solid = Part.makeLoft(wires, kind == "Solid", True)

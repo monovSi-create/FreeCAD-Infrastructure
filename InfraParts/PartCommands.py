@@ -72,10 +72,55 @@ class Cmd_AddPartElements:
         add_elements(selected_part(), block=blk)
 
 
-PART_COMMANDS = ["Infra_NewPart", "Infra_EditPart", "Infra_AddPartElements"]
+def selected_assembly():
+    from InfraParts import Assemblies as A
+    for o in Gui.Selection.getSelection() if App.ActiveDocument else []:
+        if A.is_assembly(o):
+            return o
+        p = A.parent_of(o)
+        if p is not None:
+            return p
+    return None
+
+
+class Cmd_NewAssembly:
+    def GetResources(self):
+        return {"Pixmap": icon_path("assembly.svg"),
+                "MenuText": "New assembly...",
+                "ToolTip": "A construction of separate bodies with their own materials along "
+                           "a profile: bodies from section templates, elements of blocks, "
+                           "copies of other parts / assemblies, cavities cut by other bodies"}
+
+    def IsActive(self):
+        return App.ActiveDocument is not None
+
+    def Activated(self):
+        from Views.AssemblyDialogs import new_assembly
+        new_assembly()
+
+
+class Cmd_EditAssembly:
+    def GetResources(self):
+        return {"Pixmap": icon_path("assembly.svg"),
+                "MenuText": "Edit assembly...",
+                "ToolTip": "Members, their insertion, replace, cuts and quantities of the "
+                           "selected assembly (or of the assembly of the selected member)"}
+
+    def IsActive(self):
+        return selected_assembly() is not None
+
+    def Activated(self):
+        from Views.AssemblyDialogs import edit_assembly
+        edit_assembly(selected_assembly())
+
+
+PART_COMMANDS = ["Infra_NewPart", "Infra_EditPart", "Infra_AddPartElements",
+                 "Infra_NewAssembly", "Infra_EditAssembly"]
 
 
 def register_commands():
     Gui.addCommand("Infra_NewPart", Cmd_NewPart())
     Gui.addCommand("Infra_EditPart", Cmd_EditPart())
     Gui.addCommand("Infra_AddPartElements", Cmd_AddPartElements())
+    Gui.addCommand("Infra_NewAssembly", Cmd_NewAssembly())
+    Gui.addCommand("Infra_EditAssembly", Cmd_EditAssembly())

@@ -225,8 +225,8 @@ def anchor_position(host, frame, name, prof=None):
     p = r.get("points", {}).get(name)
     if p is None:
         return None
-    return (p[0] + float(getattr(host, "OffsetN", 0.0)),
-            p[1] + float(getattr(host, "OffsetZ", 0.0)))
+    on, oz = SF.section_offset(host)
+    return (p[0] + on, p[1] + oz)
 
 
 # -------------------------------------------------------------------------
@@ -291,6 +291,11 @@ def ensure_array_properties(obj):
             "Which level to use at a vertical jump of a profile")
         obj.Level = ["below", "above"]
         obj.Level = "below"
+    for p in ("CtxN", "CtxZ", "CtxS"):
+        if p not in names:
+            add("App::PropertyFloat", p, "Assembly",
+                "Insertion of the assemblies this sits in (set by the assembly)")
+            obj.setEditorMode(p, 1)
     if "Count" not in names:
         add("App::PropertyInteger", "Count", "Element", "Copies made (read only)")
         obj.setEditorMode("Count", 1)
@@ -322,7 +327,8 @@ def array_stations(obj):
         while a + k * step <= b + 1e-9 and k < MAX_COPIES:
             st.append(a + k * step)
             k += 1
-    return [s + float(obj.OffsetS) for s in st][:MAX_COPIES]
+    shift = float(obj.OffsetS) + float(getattr(obj, "CtxS", 0.0))
+    return [s + shift for s in st][:MAX_COPIES]
 
 
 def array_frames(obj):
@@ -351,6 +357,11 @@ def array_placements(obj):
     missing = 0
     for f in frames:
         n, dz = float(obj.OffsetN), float(obj.OffsetZ)
+        if not (obj.Anchor and obj.Host is not None):
+            # hung on a template point = follows that point (its solid's
+            # offsets); otherwise the assembly insertion applies
+            n += float(getattr(obj, "CtxN", 0.0))
+            dz += float(getattr(obj, "CtxZ", 0.0))
         if obj.Anchor and obj.Host is not None:
             p = anchor_position(obj.Host, f, obj.Anchor, prof)
             if p is None:
@@ -407,20 +418,23 @@ class PartArrayFeature:
 def make_array(part, source, role="Fuse", spacing=5.0, from_station=None,
                to_station=None, stations=None, anchor="", offset_n=0.0,
                offset_z=0.0, offset_s=0.0, rot=(0.0, 0.0, 0.0),
-               owns_source=False, name=None):
-    """Add elements along the path to a part. Default range = the base's."""
+               owns_source=False, name=None, host=None):
+    """Add elements along the path to a part. Default range = the base's.
+    host = the solid giving the template points (default: the part's base,
+    else the part's Host)."""
     doc = part.Document
     obj = doc.addObject("Part::FeaturePython", "PartElements")
     PartArrayFeature(obj)
     _attach_vp(obj, "array")
     obj.Source = source
     obj.OwnsSource = bool(owns_source)
-    obj.Host = part.Base
+    obj.Host = host or host_of(part)
     obj.Path = part.Path
     a, b = part_range(part)
     obj.Role = role
-    if getattr(part.Base, "Orientation", None) in PF.ORIENTATIONS:
-        obj.Orientation = part.Base.Orientation
+    h = obj.Host
+    if getattr(h, "Orientation", None) in PF.ORIENTATIONS:
+        obj.Orientation = h.Orientation
     obj.Spacing = float(spacing)
     obj.FromStation = a if from_station is None else float(from_station)
     obj.ToStation = b if to_station is None else float(to_station)
@@ -460,6 +474,18 @@ def ensure_part_properties(obj):
         if "Path" not in names:
             add("App::PropertyLinkGlobal", "Path", "Part",
                 "Profile / alignment for elements when the base has no profile")
+        if "Host" not in names:
+            add("App::PropertyLinkGlobal", "Host", "Part",
+                "A part without a base: the solid whose template points and range "
+                "its elements use (e.g. the concrete strip the plates sit on)")
+        if "CutBy" not in names:
+            add("App::PropertyLinkListGlobal", "CutBy", "Cuts",
+                "Parts / assemblies that cut cavities into this part")
+        if "CutModes" not in names:
+            add("App::PropertyString", "CutModes", "Cuts",
+                "JSON {object name: Cutters | Shape}: cut by the tool's Cutter "
+                "elements (default) or by its whole shape")
+            obj.CutModes = "{}"
         if "Features" not in names:
             add("App::PropertyLinkListGlobal", "Features", "Part",
                 "Elements along the path (fuse / cut / separate / cutter)")
@@ -492,7 +518,7 @@ def ensure_part_properties(obj):
 
 def part_range(part):
     """(from, to) absolute stations the base covers."""
-    base = part.Base
+    base = host_of(part)
     path = getattr(base, "Profile", None) if base is not None else None
     path = path or part.Path
     if path is None:
@@ -501,6 +527,11 @@ def part_range(part):
     if base is not None and getattr(base, "LimitRange", False):
         return float(base.FromStation), float(base.ToStation)
     return start, start + _length_of(path)
+
+
+def host_of(part):
+    """The solid giving a part its range and template points."""
+    return part.Base if part.Base is not None else getattr(part, "Host", None)
 
 
 def template_params(base):
@@ -644,6 +675,19 @@ class PartFeature:
         else:
             result = base_solids + fuse
         result = list(result) + sep
+        if obj.Detail == "Full" and obj.CutBy and result:
+            tools = []
+            for t in obj.CutBy:
+                tools += tool_shapes(t, cut_mode(obj, t))
+            if tools:
+                try:
+                    cut_res = []
+                    for s in result:
+                        tt = [t for t in tools if _overlap(s, t)]
+                        cut_res += _solids(s.cut(tt)) if tt else [s]
+                    result = cut_res
+                except Exception as e:
+                    problems.append("cut by other bodies failed (%s)" % e)
         shape = Part.makeCompound(result) if result else Part.Shape()
         obj.Shape = shape
         vol = 0.0
@@ -718,8 +762,11 @@ def _attach_vp(obj, kind):
         App.Console.PrintWarning("[Part] view provider: %s\n" % e)
 
 
-def make_part(base=None, name="Part", material="", path=None, owns_base=False):
-    doc = (base or path).Document
+def make_part(base=None, name="Part", material="", path=None, owns_base=False,
+              host=None, doc=None):
+    """A part. Without a base it holds only elements; `host` then gives
+    their range and template points."""
+    doc = doc or (base or host or path).Document
     obj = doc.addObject("Part::FeaturePython", "InfraPart")
     PartFeature(obj)
     _attach_vp(obj, "part")
@@ -730,6 +777,9 @@ def make_part(base=None, name="Part", material="", path=None, owns_base=False):
         obj.PartName = name
         obj.Label = name
         obj.Material = material or ""
+        obj.Host = host
+        if path is None and host is not None and getattr(host, "Profile", None) is None:
+            obj.Path = getattr(host, "Path", None)
     _build_mirrors(obj)
     if base is not None:
         _hide(base)
@@ -817,6 +867,51 @@ def release_part(part):
         remove_array(part, a)
     base = part.Base if part.OwnsBase else None
     return base
+
+
+CUT_MODES = ("Cutters", "Shape")
+
+
+def cut_mode(part, tool):
+    m = _load(getattr(part, "CutModes", ""), {}).get(tool.Name, "Cutters")
+    return m if m in CUT_MODES else "Cutters"
+
+
+def tool_shapes(tool, mode="Cutters"):
+    """Solids that cut with `tool`: a part's Cutter elements (mode Cutters)
+    or its whole shape (Shape); for an assembly those of all its parts."""
+    if is_part(tool):
+        if mode == "Shape":
+            return _solids(tool.Shape)
+        return cutter_shapes(tool)
+    out = []
+    for m in getattr(tool, "Members", []) or []:
+        out += tool_shapes(m, mode)
+    return out
+
+
+def add_cut(part, tool, mode="Cutters"):
+    """`tool` (part or assembly) cuts a cavity into `part`. Refused when it
+    would make a dependency loop (the tool already depends on the part)."""
+    if tool is part or part in tool.OutListRecursive:
+        raise ValueError("%s depends on %s: it cannot cut it" % (tool.Label, part.Label))
+    if not is_part(part):
+        raise ValueError("only a part can be cut")
+    modes = _load(part.CutModes, {})
+    modes[tool.Name] = mode if mode in CUT_MODES else "Cutters"
+    with _Busy(part):
+        part.CutModes = json.dumps(modes, sort_keys=True)
+    if tool not in part.CutBy:
+        part.CutBy = list(part.CutBy) + [tool]
+    part.touch()
+
+
+def remove_cut(part, tool):
+    modes = _load(part.CutModes, {})
+    modes.pop(tool.Name, None)
+    with _Busy(part):
+        part.CutModes = json.dumps(modes, sort_keys=True)
+    part.CutBy = [t for t in part.CutBy if t is not tool]
 
 
 def cutter_shapes(part):

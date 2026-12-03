@@ -98,6 +98,7 @@ class PartViewProvider(_Base):
         act = _action(menu, "Reset parameters to the template",
                       lambda: _run(obj, "Reset part parameters", P.reset_params))
         act.setEnabled(bool(P.base_overrides(obj)))
+        _action(menu, "Cavities (cuts by other bodies)...", lambda: _cuts(obj))
         fast = obj.Detail == "Fast"
         _action(menu, "Full detail (booleans)" if fast else "Fast display (no booleans)",
                 lambda: _set_detail(obj, "Full" if fast else "Fast"))
@@ -106,6 +107,13 @@ class PartViewProvider(_Base):
     def onDelete(self, vobj, subelements):
         obj = vobj.Object
         try:
+            from InfraParts import Assemblies as A
+            asm = A.parent_of(obj)
+            if asm is not None:
+                asm.Members = [m for m in asm.Members if m is not obj]
+            for p in P.parts(obj.Document):
+                if obj in p.CutBy:
+                    P.remove_cut(p, obj)
             base = P.release_part(obj)
             if base is not None:
                 # remove the base after the part is gone
@@ -165,6 +173,45 @@ def _run(obj, title, fn):
 
 def _set_detail(obj, value):
     _run(obj, "Part detail", lambda o: setattr(o, "Detail", value))
+
+
+class AssemblyViewProvider(_Base):
+    ICON = "assembly.svg"
+
+    def getDefaultDisplayMode(self):
+        return ""
+
+    def claimChildren(self):
+        return list(self.Object.Members)
+
+    def doubleClicked(self, vobj):
+        from Views.AssemblyDialogs import edit_assembly
+        edit_assembly(vobj.Object)
+        return True
+
+    def setupContextMenu(self, vobj, menu):
+        _action(menu, "Edit assembly...", lambda: self.doubleClicked(vobj), "assembly.svg")
+        return False
+
+    def onDelete(self, vobj, subelements):
+        obj = vobj.Object
+        try:
+            from InfraParts import Assemblies as A
+            parent = A.parent_of(obj)
+            if parent is not None:
+                parent.Members = [m for m in parent.Members if m is not obj]
+            for p in P.parts(obj.Document):
+                if obj in p.CutBy:
+                    P.remove_cut(p, obj)
+            A.release_assembly(obj)
+        except Exception as e:
+            App.Console.PrintWarning("[Assembly] cleanup: %s\n" % e)
+        return True
+
+
+def _cuts(part):
+    from Views.AssemblyDialogs import edit_cuts
+    edit_cuts(part)
 
 
 def _add_elements(part):

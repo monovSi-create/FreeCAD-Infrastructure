@@ -361,6 +361,11 @@ class PartDialog(QtWidgets.QDialog):
             bf.addRow(row)
             self.step = _len(float(base.Step), 0.25, 1000.0)
             bf.addRow("Section spacing", self.step)
+            self.off_n, self.off_z = _len(float(base.OffsetN)), _len(float(base.OffsetZ))
+            self.off_n.setToolTip("Insertion of the body in the section: across (+ right)")
+            self.off_z.setToolTip("Insertion of the body in the section: up")
+            bf.addRow("Offset across (+ right)", self.off_n)
+            bf.addRow("Offset up", self.off_z)
             lay.addWidget(box)
 
         lay.addWidget(QtWidgets.QLabel("Elements along the path:"))
@@ -454,6 +459,7 @@ class PartDialog(QtWidgets.QDialog):
             base.LimitRange = self.limit.isChecked()
             base.FromStation, base.ToStation = self.s_from.value(), self.s_to.value()
             base.Step = self.step.value()
+            base.OffsetN, base.OffsetZ = self.off_n.value(), self.off_z.value()
 
 
 def edit_part(part):
@@ -469,7 +475,7 @@ def edit_part(part):
 # -------------------------------------------------------------------------
 
 class ElementDialog(QtWidgets.QDialog):
-    def __init__(self, part, array=None, block=None, parent=None):
+    def __init__(self, part, array=None, block=None, parent=None, single=False):
         super().__init__(parent or _main())
         self.part, self.array = part, array
         doc = part.Document
@@ -544,7 +550,7 @@ class ElementDialog(QtWidgets.QDialog):
         self.anchor = QtWidgets.QComboBox()
         self.anchor.setEditable(True)
         self.anchor.addItem(NO_ANCHOR)
-        self.anchor.addItems(P.anchor_points(part.Base))
+        self.anchor.addItems(P.anchor_points(P.host_of(part)))
         self.anchor.setToolTip("Template point the elements hang on: they follow it "
                                "when the template parameters change")
         inf.addRow("Hang on point", self.anchor)
@@ -575,6 +581,9 @@ class ElementDialog(QtWidgets.QDialog):
         self.facing.currentIndexChanged.connect(self._facing)
         for w in (self.rz, self.ry, self.rx):
             w.valueChanged.connect(self._rot_edited)
+        if single and array is None:
+            self.placing.setCurrentText("Stations")
+            self.stations.setText(_fmt(round(0.5 * (a + b), 3)))
         self._mode()
         self._placing()
         self.resize(900, 600)
@@ -730,8 +739,8 @@ class ElementDialog(QtWidgets.QDialog):
         return arr
 
 
-def add_elements(part, block=None, parent=None):
-    dlg = ElementDialog(part, block=block, parent=parent)
+def add_elements(part, block=None, parent=None, single=False):
+    dlg = ElementDialog(part, block=block, parent=parent, single=single)
     if dlg.exec_() != QtWidgets.QDialog.Accepted:
         return None
     arr = _run(part.Document, "Add elements", dlg.apply)
