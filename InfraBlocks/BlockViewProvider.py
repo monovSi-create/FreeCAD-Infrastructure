@@ -44,6 +44,16 @@ class BlockInstanceViewProvider:
     def getIcon(self):
         return icon_path("block_instance.svg")
 
+    # the Part view provider's own display modes (Draft pattern)
+    def getDisplayModes(self, vobj):
+        return []
+
+    def getDefaultDisplayMode(self):
+        return "Flat Lines"
+
+    def setDisplayMode(self, mode):
+        return mode
+
     def updateData(self, obj, prop):
         if prop == "Material":
             col = _material_color(obj.Material)

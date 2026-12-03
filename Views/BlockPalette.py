@@ -85,6 +85,10 @@ class BlockPalette(QtWidgets.QWidget):
         self.b_edit.setToolTip("Edit the chosen block definition (name, unit, "
                                "insertion point, parameters)")
         self.b_edit.clicked.connect(self.edit_definition)
+        self.b_part = QtWidgets.QPushButton(_icon("part_array.svg"), "Add to part...")
+        self.b_part.setToolTip("Place the chosen block along the selected linear part "
+                               "(spacing, insertion point, fuse / cut)")
+        self.b_part.clicked.connect(self.add_to_part)
         self.b_lib = QtWidgets.QPushButton("Library folder...")
         self.b_lib.clicked.connect(self.choose_library)
         self.b_ref = QtWidgets.QPushButton("Refresh")
@@ -93,8 +97,9 @@ class BlockPalette(QtWidgets.QWidget):
         grid.addWidget(self.b_replace, 0, 1)
         grid.addWidget(self.b_make, 1, 0)
         grid.addWidget(self.b_edit, 1, 1)
-        grid.addWidget(self.b_lib, 2, 0)
-        grid.addWidget(self.b_ref, 2, 1)
+        grid.addWidget(self.b_part, 2, 0, 1, 2)
+        grid.addWidget(self.b_lib, 3, 0)
+        grid.addWidget(self.b_ref, 3, 1)
         self.refresh()
 
     # -- content -----------------------------------------------------------
@@ -191,7 +196,7 @@ class BlockPalette(QtWidgets.QWidget):
 
     def _on_current(self, cur, _prev):
         blk = self.chosen()
-        for b in (self.b_insert, self.b_replace, self.b_edit):
+        for b in (self.b_insert, self.b_replace, self.b_edit, self.b_part):
             b.setEnabled(blk is not None)
         if blk is None:
             self.info.setText("<i>Choose a block. Make one from any solid: "
@@ -228,6 +233,20 @@ class BlockPalette(QtWidgets.QWidget):
         import FreeCADGui as Gui
         from Views.BlockDialogs import replace_instances
         replace_instances(Gui.Selection.getSelection(), blk)
+
+    def add_to_part(self):
+        blk = self.chosen()
+        if blk is None:
+            return
+        from InfraParts.PartCommands import selected_part
+        part = selected_part()
+        if part is None:
+            QtWidgets.QMessageBox.information(
+                self, "Add to part", "Select a linear part in the model tree first "
+                "(make one with New linear part...).")
+            return
+        from Views.PartDialogs import add_elements
+        add_elements(part, block=blk)
 
     def make(self):
         import FreeCADGui as Gui

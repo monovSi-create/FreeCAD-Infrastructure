@@ -570,7 +570,11 @@ def _local_shape(src, blk):
     pl = getattr(src, "Placement", None)
     if pl is not None:
         m = m.multiply(pl.inverse().toMatrix())
-    return sh.transformed(m, False, True)
+    # copy=True BAKES the transform into the geometry; with copy=False a pure
+    # translation (a block in metres) only goes into the shape's location,
+    # which the Part feature replaces by its Placement - the insertion
+    # point was lost
+    return sh.transformed(m, True, True)
 
 
 class BlockInstanceFeature:

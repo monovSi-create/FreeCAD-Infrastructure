@@ -68,6 +68,8 @@ class InfrastructureWorkbench(Gui.Workbench):
         reg_solids()
         from InfraBlocks.BlockCommands import register_commands as reg_blocks, BLOCK_COMMANDS
         reg_blocks()
+        from InfraParts.PartCommands import register_commands as reg_parts, PART_COMMANDS
+        reg_parts()
 
         self.appendToolbar("Alignment", [
             "Infra_CreateAlignment_Interactive",
@@ -93,6 +95,7 @@ class InfrastructureWorkbench(Gui.Workbench):
                                          "Infra_EditSectionTemplate",
                                          "Infra_SolidFromTemplate"])
         self.appendToolbar("Blocks", BLOCK_COMMANDS)
+        self.appendToolbar("Parts", PART_COMMANDS)
 
         self.appendMenu("Infrastructure", [
             "Infra_CreateAlignment_Interactive",
@@ -115,7 +118,7 @@ class InfrastructureWorkbench(Gui.Workbench):
             "Infra_EditSectionTemplate",
             "Infra_SolidFromTemplate",
             "Separator",
-        ] + BLOCK_COMMANDS + ["Infra_UpdateBlockInstance"])
+        ] + BLOCK_COMMANDS + ["Infra_UpdateBlockInstance", "Separator"] + PART_COMMANDS)
 
         views_menu = ["Infrastructure", "Views"]
         self.appendMenu(views_menu, MENU_SINGLE)

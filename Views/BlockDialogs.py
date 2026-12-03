@@ -185,10 +185,141 @@ def make_block_ui(obj):
 #  Insert / edit instance
 # -------------------------------------------------------------------------
 
-class InstanceDialog(QtWidgets.QDialog):
-    """inst = None: inserting blk; otherwise editing inst."""
+class ParamTable(QtWidgets.QTableWidget):
+    """Parameters of a block for ONE instance: Parameter | Block | This
+    instance | Changed. inst = None: values for a new instance (keyed by
+    parameter key, make_instance maps them)."""
 
     COL_NAME, COL_DEF, COL_VAL, COL_CHG = range(4)
+
+    def __init__(self, parent=None):
+        super().__init__(0, 4, parent)
+        self.setHorizontalHeaderLabels(["Parameter", "Block", "This instance", "Changed"])
+        self.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        self.verticalHeader().setVisible(False)
+        self._rows = []
+        self.blk = None
+        self.itemChanged.connect(self._on_item)
+
+    def set_block(self, blk, inst=None):
+        self.blockSignals(True)
+        self.setRowCount(0)
+        self._rows = []
+        self.blk = blk
+        if blk is None:
+            self.blockSignals(False)
+            return
+        if inst is not None and inst.Block is blk:
+            pm = B.param_map(inst)
+            ov = B.overrides(inst)
+            by_key = {k: m for m, k in pm.items()}
+        else:
+            inst, ov, by_key = None, {}, {}
+        for p in B.block_params(blk):
+            # new instance: the key (make_instance maps it to its mirror)
+            mirror = by_key.get(p["key"]) or (p["key"] if inst is None else None)
+            if mirror is None:
+                continue        # a new parameter: "Update from block definition" adds it
+            shown = mirror if ":" not in mirror else p["prop"]
+            unit = _unit_of(p["type"], blk)
+            r = self.rowCount()
+            self.insertRow(r)
+            name = QtWidgets.QTableWidgetItem(shown + ("  [%s]" % unit if unit else ""))
+            name.setFlags(QtCore.Qt.ItemIsEnabled)
+            name.setToolTip(p["key"])
+            self.setItem(r, self.COL_NAME, name)
+            d = QtWidgets.QTableWidgetItem(_fmt(p["value"]))
+            d.setFlags(QtCore.Qt.ItemIsEnabled)
+            self.setItem(r, self.COL_DEF, d)
+            cur = ov.get(p["key"], p["value"])
+            v = QtWidgets.QTableWidgetItem()
+            if p["type"] == "App::PropertyBool":
+                v.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsUserCheckable)
+                v.setCheckState(QtCore.Qt.Checked if cur else QtCore.Qt.Unchecked)
+            else:
+                v.setText(_fmt(cur))
+            self.setItem(r, self.COL_VAL, v)
+            c = QtWidgets.QTableWidgetItem()
+            c.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsUserCheckable)
+            c.setCheckState(QtCore.Qt.Checked if p["key"] in ov else QtCore.Qt.Unchecked)
+            self.setItem(r, self.COL_CHG, c)
+            self._rows.append({"mirror": mirror, "param": p, "was": p["key"] in ov})
+        self.blockSignals(False)
+
+    def _on_item(self, item):
+        r = item.row()
+        if item.column() == self.COL_VAL:
+            self.blockSignals(True)
+            self.item(r, self.COL_CHG).setCheckState(QtCore.Qt.Checked)
+            self.blockSignals(False)
+        elif item.column() == self.COL_CHG and item.checkState() != QtCore.Qt.Checked:
+            p = self._rows[r]["param"]
+            self.blockSignals(True)
+            v = self.item(r, self.COL_VAL)
+            if p["type"] == "App::PropertyBool":
+                v.setCheckState(QtCore.Qt.Checked if p["value"] else QtCore.Qt.Unchecked)
+            else:
+                v.setText(_fmt(p["value"]))
+            self.blockSignals(False)
+
+    def reset_all(self):
+        for r in range(self.rowCount()):
+            self.item(r, self.COL_CHG).setCheckState(QtCore.Qt.Unchecked)
+
+    def _value(self, r):
+        p = self._rows[r]["param"]
+        it = self.item(r, self.COL_VAL)
+        t = p["type"]
+        if t == "App::PropertyBool":
+            return it.checkState() == QtCore.Qt.Checked
+        text = it.text().strip()
+        if t == "App::PropertyString":
+            return text
+        num = float(text.replace(",", "."))
+        if t in ("App::PropertyInteger", "App::PropertyIntegerConstraint",
+                 "App::PropertyPercent"):
+            return int(round(num))
+        return num
+
+    def changes(self):
+        """({mirror or key: value} to override, [mirror] to reset). Raises
+        ValueError with the parameter name on a bad number."""
+        sets, resets = {}, []
+        for r, row in enumerate(self._rows):
+            on = self.item(r, self.COL_CHG).checkState() == QtCore.Qt.Checked
+            if on:
+                try:
+                    sets[row["mirror"]] = self._value(r)
+                except ValueError:
+                    raise ValueError(row["mirror"])
+            elif row["was"]:
+                resets.append(row["mirror"])
+        return sets, resets
+
+
+def _fmt(v):
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    if isinstance(v, float):
+        return ("%.6f" % v).rstrip("0").rstrip(".")
+    return str(v)
+
+
+def apply_param_changes(inst, sets, resets):
+    """Write a ParamTable's changes into an existing instance."""
+    if resets:
+        B.reset_overrides(inst, resets)
+    ov = B.overrides(inst)
+    pm = B.param_map(inst)
+    by_key = {k: m for m, k in pm.items()}
+    for m, v in sets.items():
+        m = by_key.get(m, m)
+        if m in pm and (pm[m] not in ov or not B._same(ov[pm[m]], v)):
+            B.set_override(inst, m, v)
+
+
+class InstanceDialog(QtWidgets.QDialog):
+    """inst = None: inserting blk; otherwise editing inst."""
 
     def __init__(self, blk=None, inst=None, parent=None):
         super().__init__(parent or _main())
@@ -228,119 +359,17 @@ class InstanceDialog(QtWidgets.QDialog):
 
         lay.addWidget(QtWidgets.QLabel(
             "Parameters of this instance (the block definition is not changed):"))
-        self.table = QtWidgets.QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Parameter", "Block", "This instance", "Changed"])
-        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
-        self.table.verticalHeader().setVisible(False)
+        self.table = ParamTable()
+        self.table.set_block(blk, inst)
         lay.addWidget(self.table)
-        self._rows = []
-        self._fill()
-        self.table.itemChanged.connect(self._on_item)
         reset = QtWidgets.QPushButton("Reset all to the block")
-        reset.clicked.connect(self._reset_all)
+        reset.clicked.connect(self.table.reset_all)
         lay.addWidget(reset, 0, QtCore.Qt.AlignLeft)
         lay.addWidget(_buttons(self))
         self.resize(620, 520)
 
-    # -- table -------------------------------------------------------------
-    def _fill(self):
-        blk = self.blk
-        params = B.block_params(blk)
-        if self.inst is not None:
-            pm = B.param_map(self.inst)
-            ov = B.overrides(self.inst)
-            by_key = {k: m for m, k in pm.items()}
-        else:
-            ov, by_key = {}, {}
-        self.table.blockSignals(True)
-        for p in params:
-            # inserting: the key (make_instance maps it to its mirror)
-            mirror = by_key.get(p["key"]) or (p["key"] if self.inst is None else None)
-            if mirror is None:
-                continue        # a new parameter: "Update from block definition" adds it
-            shown = mirror if ":" not in mirror else p["prop"]
-            unit = _unit_of(p["type"], blk)
-            r = self.table.rowCount()
-            self.table.insertRow(r)
-            name = QtWidgets.QTableWidgetItem(shown + ("  [%s]" % unit if unit else ""))
-            name.setFlags(QtCore.Qt.ItemIsEnabled)
-            name.setToolTip(p["key"])
-            self.table.setItem(r, self.COL_NAME, name)
-            d = QtWidgets.QTableWidgetItem(self._fmt(p["value"]))
-            d.setFlags(QtCore.Qt.ItemIsEnabled)
-            self.table.setItem(r, self.COL_DEF, d)
-            cur = ov.get(p["key"], p["value"])
-            v = QtWidgets.QTableWidgetItem()
-            if p["type"] == "App::PropertyBool":
-                v.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsUserCheckable)
-                v.setCheckState(QtCore.Qt.Checked if cur else QtCore.Qt.Unchecked)
-            else:
-                v.setText(self._fmt(cur))
-            self.table.setItem(r, self.COL_VAL, v)
-            c = QtWidgets.QTableWidgetItem()
-            c.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsUserCheckable)
-            c.setCheckState(QtCore.Qt.Checked if p["key"] in ov else QtCore.Qt.Unchecked)
-            self.table.setItem(r, self.COL_CHG, c)
-            self._rows.append({"mirror": mirror, "param": p, "was": p["key"] in ov})
-        self.table.blockSignals(False)
-
-    @staticmethod
-    def _fmt(v):
-        if isinstance(v, bool):
-            return "yes" if v else "no"
-        if isinstance(v, float):
-            return ("%.6f" % v).rstrip("0").rstrip(".")
-        return str(v)
-
-    def _on_item(self, item):
-        r = item.row()
-        if item.column() == self.COL_VAL:
-            self.table.blockSignals(True)
-            self.table.item(r, self.COL_CHG).setCheckState(QtCore.Qt.Checked)
-            self.table.blockSignals(False)
-        elif item.column() == self.COL_CHG and item.checkState() != QtCore.Qt.Checked:
-            p = self._rows[r]["param"]
-            self.table.blockSignals(True)
-            v = self.table.item(r, self.COL_VAL)
-            if p["type"] == "App::PropertyBool":
-                v.setCheckState(QtCore.Qt.Checked if p["value"] else QtCore.Qt.Unchecked)
-            else:
-                v.setText(self._fmt(p["value"]))
-            self.table.blockSignals(False)
-
-    def _reset_all(self):
-        for r in range(self.table.rowCount()):
-            self.table.item(r, self.COL_CHG).setCheckState(QtCore.Qt.Unchecked)
-
-    def _value(self, r):
-        p = self._rows[r]["param"]
-        it = self.table.item(r, self.COL_VAL)
-        t = p["type"]
-        if t == "App::PropertyBool":
-            return it.checkState() == QtCore.Qt.Checked
-        text = it.text().strip()
-        if t == "App::PropertyString":
-            return text
-        num = float(text.replace(",", "."))
-        if t in ("App::PropertyInteger", "App::PropertyIntegerConstraint",
-                 "App::PropertyPercent"):
-            return int(round(num))
-        return num
-
     def changes(self):
-        """({mirror: value} to override, [mirror] to reset). Raises
-        ValueError with the parameter name on a bad number."""
-        sets, resets = {}, []
-        for r, row in enumerate(self._rows):
-            on = self.table.item(r, self.COL_CHG).checkState() == QtCore.Qt.Checked
-            if on:
-                try:
-                    sets[row["mirror"]] = self._value(r)
-                except ValueError:
-                    raise ValueError(row["mirror"])
-            elif row["was"]:
-                resets.append(row["mirror"])
-        return sets, resets
+        return self.table.changes()
 
     def placement(self):
         rot = App.Rotation(self.rz.value(), self.ry.value(), self.rx.value())
@@ -362,13 +391,7 @@ class InstanceDialog(QtWidgets.QDialog):
             return B.make_instance(self.blk, doc, placement=self.placement(),
                                    name=name, material=mat, params=sets)
         inst = self.inst
-        if resets:
-            B.reset_overrides(inst, resets)
-        ov = B.overrides(inst)
-        pm = B.param_map(inst)
-        for m, v in sets.items():
-            if m in pm and (pm[m] not in ov or not B._same(ov[pm[m]], v)):
-                B.set_override(inst, m, v)
+        apply_param_changes(inst, sets, resets)
         inst.InstanceName = name
         inst.Material = mat
         inst.Placement = self.placement()

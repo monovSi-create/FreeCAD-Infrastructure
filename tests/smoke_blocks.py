@@ -126,7 +126,14 @@ cands = B.candidate_params(box)
 check(sorted(c["key"] for c in cands if c["default"]) ==
       ["prop:Anchor.Height", "prop:Anchor.Length", "prop:Anchor.Width"],
       "own dimensions offered when there is no VarSet: %s" % [c["key"] for c in cands])
-B.make_block(box, "Anchor", unit="m", material="Steel-Generic")
+B.make_block(box, "Anchor", unit="m", material="Steel-Generic",
+             insert=Vector(0.025, 0.025, 0.6))
+anc = B.make_instance(box, doc, placement=App.Placement(Vector(5, 0, 0), App.Rotation()))
+doc.recompute()
+bb = anc.Shape.BoundBox
+check(close(bb.ZMax, 0.0) and close(bb.XMin, 4.975),
+      "metre block: insertion point kept (pure translation baked): %s" % bb)
+B.delete_instance(anc)
 sh = doc.addObject("Spreadsheet::Sheet", "Sheet")
 sh.set("A1", "1.5")
 sh.setAlias("A1", "Len")
