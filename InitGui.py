@@ -6,6 +6,17 @@ import sys
 import FreeCAD as App
 import FreeCADGui as Gui
 
+# On a hard crash (access violation) write the Python stack of every thread to
+# <user data>/infra_crash_trace.log: FreeCAD's own crash.log shows only the
+# native libraries, not which Python line was running.  The file must stay open.
+try:
+    import faulthandler
+    _FAULT_LOG = open(os.path.join(App.getUserAppDataDir(), "infra_crash_trace.log"),
+                      "w", encoding="utf-8")
+    faulthandler.enable(file=_FAULT_LOG, all_threads=True)
+except Exception:
+    pass
+
 # Safe path detection - __file__ may not be defined in all FreeCAD load contexts
 try:
     INFRA_PATH = os.path.dirname(os.path.abspath(__file__))
