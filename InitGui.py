@@ -222,3 +222,10 @@ class InfrastructureWorkbench(Gui.Workbench):
 
 
 Gui.addWorkbench(InfrastructureWorkbench())
+
+# diagnostics: log deletions of alignments / profiles (InfraModel/DeletionLog.py)
+try:
+    from InfraModel import DeletionLog as _DeletionLog
+    _DeletionLog.attach()
+except Exception as _e:
+    App.Console.PrintWarning("[Infrastructure] deletion log: %s\n" % _e)
