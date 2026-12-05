@@ -221,6 +221,65 @@ try:
 except Exception:
     pass
 
+print("[13] persistent palette (Library)")
+from InfraBlocks import Library as L
+saved_param = App.ParamGet(L.PARAM_PATH).GetString(L.PARAM_KEY, "")
+App.ParamGet(L.PARAM_PATH).SetString(L.PARAM_KEY, "")
+try:
+    lib_path = os.path.join(tempfile.gettempdir(), "smoke_blocks_lib.FCStd")
+    ldoc = App.newDocument("PalLib")
+    _lv, lb = plate_body(ldoc, "L")
+    B.make_block(lb, name="Lib plate", unit="mm", category="Plates")
+    ldoc.recompute()
+    unsaved = App.newDocument("PalUnsaved")
+    _uv, ub = plate_body(unsaved, "U")
+    B.make_block(ub, name="Unsaved plate")
+    unsaved.recompute()
+    try:
+        L.add(ub)
+        check(False, "a block of an unsaved document is refused")
+    except ValueError:
+        pass
+    App.closeDocument(unsaved.Name)
+    ldoc.saveAs(lib_path)
+    lb_name = lb.Name
+    App.closeDocument(ldoc.Name)
+
+    work = App.newDocument("PalWork")
+    App.setActiveDocument(work.Name)
+    check(L.add_file(lib_path) == 1, "add_file adds the block of the file")
+    check(L.add_file(lib_path) == 1 and len(L.load_entries()) == 1, "no duplicate entry")
+    e = L.load_entries()[0]
+    check(e["title"] == "Lib plate" and e["category"] == "Plates"
+          and e["object"] == lb_name, "entry caches title / category")
+    check(App.ActiveDocument is work, "opening the library keeps the active document")
+    # the palette survives closing the file: the entry stays, resolve reopens it
+    for d in list(App.listDocuments().values()):
+        if d.FileName and os.path.normcase(d.FileName) == os.path.normcase(lib_path):
+            App.closeDocument(d.Name)
+    check(len(L.load_entries()) == 1, "entry kept after the file is closed")
+    blk = L.resolve(L.load_entries()[0])
+    check(blk is not None and B.is_block(blk) and blk.Document is not work,
+          "resolve opens the file hidden and finds the block")
+    check(App.ActiveDocument is work, "resolve keeps the active document")
+    inst = B.make_instance(blk, work)
+    work.recompute()
+    check(inst.Block.Document is work and inst.Shape.Volume > 0,
+          "instance from a palette entry (definition imported)")
+    # title / category follow the definition
+    blk.BlockCategory = "Embedded"
+    L.sync_open_documents()
+    check(L.load_entries()[0]["category"] == "Embedded", "category refreshed")
+    check(L.remove(lib_path, lb_name) and not L.load_entries(), "remove entry")
+    L.add(blk)
+    App.closeDocument(blk.Document.Name)
+    os.remove(lib_path)
+    gone = L.prune()
+    check(len(gone) == 1 and not L.load_entries(), "entry of a deleted file pruned")
+    App.closeDocument(work.Name)
+finally:
+    App.ParamGet(L.PARAM_PATH).SetString(L.PARAM_KEY, saved_param)
+
 print()
 if failures:
     print("%d FAILURE(S)" % len(failures))
