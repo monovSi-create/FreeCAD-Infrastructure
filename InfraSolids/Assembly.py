@@ -301,13 +301,15 @@ def evaluate(assembly, context=None, overrides=None):
                     errors.append("parameter %s = %g is above its maximum %g" % (k, env[k], float(hi)))
             except (TypeError, ValueError):
                 errors.append("parameter %s: bad min / max" % k)
-    env.update(context or {})
+    context = dict(context or {})
+    targets = context.pop("targets", None)      # {name: fn(n)} of this station
+    env.update(context)
     if assembly.get("graph") is not None:
         # a node graph template (InfraSolids/Graph.py)
         from InfraSolids import Graph
         result = {"points": {}, "shapes": [], "errors": errors, "sources": {},
                   "links": {}, "env": dict(env), "node_errors": {}}
-        return Graph.run(assembly, env, result)
+        return Graph.run(assembly, env, result, targets)
     run = _Run(env)
     run.errors = errors
     run.steps(assembly.get("steps"))

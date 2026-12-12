@@ -33,6 +33,7 @@ from InfraSolids import Assembly as AS
 from InfraSolids import Graph as G
 from InfraSolids import GraphEdit as GE
 from InfraSolids import Layout
+from InfraSolids import Targets as TG
 from InfraSolids import TemplateEdit as TE
 from Views.NodeCanvas import NodeView
 from Views.TemplateDesigner import TemplateCanvas, _Scene, _fill_color, _fmt, _parse
@@ -43,20 +44,23 @@ _PX = 9.0
 _open = {}
 
 ADD_MENU = (
-    ("Inputs", ("number", "param", "context", "index")),
-    ("Geometry", ("point", "polar", "between", "to_level", "meet", "coords")),
+    ("Inputs", ("number", "param", "context", "index", "target")),
+    ("Geometry", ("point", "polar", "between", "to_level", "meet", "to_surface", "coords")),
     ("Logic", ("math", "switch", "switch_point")),
     ("Result", ("shape", "ring")),
     ("Along the axis", ("layout",)),
 )
 EXAMPLES = (("Reinforced soil wall", "example_mse_wall"),
             ("Tunnel with segmental lining", "example_tunnel"),
-            ("Concrete girder bridge", "example_bridge"))
+            ("Concrete girder bridge", "example_bridge"),
+            ("Road on terrain", "example_road"))
 PREVIEW_LENGTH = 30.0
 GREY_FILL = QColor(120, 120, 120, 55)
 GREY_LINE = QColor(95, 95, 95)
 GREY_POINT = QColor(130, 130, 130)
 MARK = QColor(240, 140, 0)
+GROUND = QColor(150, 100, 40)
+NONE_TEXT = "(value)"
 
 
 def library_folder():
@@ -186,6 +190,11 @@ class NodeDesigner(QtWidgets.QWidget):
         self.result = None
         self.test_length = None         # test mode: length shown along the axis
         self._s_spin = None
+        self.along = None               # name of the profile to test along
+        self.assigned = {}              # target -> (object name, sub)
+        self.target_values = {}         # target -> test value
+        self._sources = None
+        self._fns = {}                  # target -> fn(n) of the last evaluation
         self._drag = None
         self._press = None
         self._filling = False
@@ -309,7 +318,26 @@ class NodeDesigner(QtWidgets.QWidget):
             row.addWidget(b)
         row.addStretch(1)
         gl.addLayout(row)
-        v.addWidget(gp)
+        v.addWidget(gp, 3)
+        gp = QtWidgets.QGroupBox("Targets (objects are chosen per solid)")
+        gl = QtWidgets.QVBoxLayout(gp)
+        self._targets = QtWidgets.QTableWidget(0, 4)
+        self._targets.setHorizontalHeaderLabels(["Name", "Type", "Default", "Description"])
+        self._targets.verticalHeader().setVisible(False)
+        self._targets.horizontalHeader().setStretchLastSection(True)
+        for c, width in enumerate((72, 90, 52)):
+            self._targets.setColumnWidth(c, width)
+        self._targets.itemChanged.connect(self._on_target_edited)
+        gl.addWidget(self._targets)
+        row = QtWidgets.QHBoxLayout()
+        for text, fn in (("Add", lambda: self.add_target()),
+                         ("Delete", lambda: self.delete_target())):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch(1)
+        gl.addLayout(row)
+        v.addWidget(gp, 2)
         return w
 
     def showEvent(self, event):
@@ -368,8 +396,69 @@ class NodeDesigner(QtWidgets.QWidget):
     # ============================================================ evaluate
     def evaluate(self):
         over = self.overrides if self.mode == MODE_TEST else None
-        self.result = AS.evaluate(self.asm, self.context, over)
+        self.result = AS.evaluate(self.asm, self.full_context(), over)
         return self.result
+
+    def base_profile(self):
+        try:
+            o = self.template.Document.getObject(self.along) if self.along else None
+            return o if o is not None and o.ParentAxis is not None else None
+        except (AttributeError, RuntimeError, ReferenceError):
+            return None
+
+    def station_shift(self):
+        base = self.base_profile()
+        return float(getattr(base.ParentAxis, "StartStation", 0.0)) if base else 0.0
+
+    def full_context(self):
+        """The situation at the station, plus the target functions."""
+        ctx = dict(self.context)
+        fns = {}
+        decls = self.asm.get("targets") or {}
+        base = self.base_profile()
+        if base is not None:
+            from InfraSolids import PathFrames as PF
+            from InfraSolids import SolidFeatures as SF
+            from InfraSolids import TargetSources as TS
+            try:
+                frame = PF.profile_frames_at(base, [self.context["s"]])[0]
+                ctx = SF._frame_context(base, frame)
+                if self._sources is None:
+                    doc = self.template.Document
+                    got = {n: (doc.getObject(o), sub) for n, (o, sub) in self.assigned.items()}
+                    self._sources = TS.Sources(got, decls)
+                self._sources.decls = decls
+                fns = self._sources.at(base, frame)
+            except Exception as e:
+                self.set_status("Profile / target: %s" % e)
+        for name, value in self.target_values.items():
+            if name in decls and name not in fns:
+                fns[name] = lambda _n, v=value: v
+        self._fns = fns
+        ctx["targets"] = fns
+        return ctx
+
+    def set_along(self, name):
+        self.along = name or None
+        self.test_length = None
+        self._sources = None
+        base = self.base_profile()
+        if base is not None:
+            self.context["s"] = min(self.context["s"], float(base.ParentAxis.TotalLength))
+        self._build_test()
+        self.refresh()
+
+    def assign_target(self, name, obj_name, sub=""):
+        if obj_name:
+            self.assigned[name] = (obj_name, sub)
+        else:
+            self.assigned.pop(name, None)
+        self._sources = None
+        self.refresh_later()
+
+    def set_target_value(self, name, value):
+        self.target_values[name] = value
+        self.refresh_later()
 
     def refresh(self):
         self._timer.stop()
@@ -380,6 +469,7 @@ class NodeDesigner(QtWidgets.QWidget):
         try:
             if self.mode == MODE_NODES:
                 self._fill_params()
+                self._fill_targets()
                 self._fill_props()
                 self.nodes.show_graph(self.asm, self.scope_name, r.get("node_errors", {}),
                                       self.selected)
@@ -395,6 +485,9 @@ class NodeDesigner(QtWidgets.QWidget):
     def preview_length(self):
         if self.test_length:
             return self.test_length
+        base = self.base_profile()
+        if base is not None:
+            return float(base.ParentAxis.TotalLength)
         try:
             return float((self.asm.get("view") or {}).get("length")) or PREVIEW_LENGTH
         except (TypeError, ValueError):
@@ -411,7 +504,8 @@ class NodeDesigner(QtWidgets.QWidget):
                 continue
             piece = Layout.piece_at(lay, s, 0.0, self.preview_length())
             try:
-                pts = Layout.placed(sh, piece[0] if piece else 0, piece[1] if piece else s)
+                pts = Layout.placed(sh, piece[0] if piece else 0,
+                                    (piece[1] if piece else s) + self.station_shift())
             except AS.ExprError:
                 pts = sh["points"]
             out.append((sh, pts, piece is not None))
@@ -456,6 +550,7 @@ class NodeDesigner(QtWidgets.QWidget):
         if self.draw_points:
             self._act_draw.setChecked(False)
         self.mode = mode
+        self._sources = None            # surfaces may have been edited meanwhile
         self._tabs.blockSignals(True)
         self._tabs.setCurrentIndex(1 if mode == MODE_TEST else 0)
         self._tabs.blockSignals(False)
@@ -704,6 +799,47 @@ class NodeDesigner(QtWidgets.QWidget):
                 return
         self._edit(lambda: TE.delete_param(self.asm, name), "Parameter %s deleted." % name)
 
+    def _fill_targets(self):
+        targets = self.asm.get("targets") or {}
+        self._targets.setRowCount(len(targets))
+        for r, (name, decl) in enumerate(targets.items()):
+            for c, text in ((0, name), (2, _fmt(decl.get("default", 0.0))),
+                            (3, decl.get("desc", ""))):
+                it = QtWidgets.QTableWidgetItem(text)
+                it.setData(Qt.UserRole, name)
+                self._targets.setItem(r, c, it)
+            combo = QtWidgets.QComboBox()
+            combo.addItems(list(TG.TYPES))
+            combo.setCurrentText(decl.get("type", "surface"))
+            combo.activated[str].connect(lambda t, n=name: self._edit(
+                lambda: GE.set_target(self.asm, n, kind=t)))
+            self._targets.setCellWidget(r, 1, combo)
+
+    def _on_target_edited(self, item):
+        if self._filling:
+            return
+        name, col, text = item.data(Qt.UserRole), item.column(), item.text().strip()
+
+        def fn():
+            if col == 0:
+                return GE.rename_target(self.asm, name, text)
+            if col == 2:
+                return GE.set_target(self.asm, name, default=_parse(text) if text else 0.0)
+            return GE.set_target(self.asm, name, desc=text)
+        self._edit(fn, "Target %s changed." % name)
+
+    def add_target(self, name=None, kind="surface", default=-2.0):
+        name = name or TE.unique_name((self.asm.get("targets") or {}).keys(), "t")
+        self._edit(lambda: GE.set_target(self.asm, name, kind, default),
+                   "Target %s added: choose it in a Target or Slope to surface node." % name)
+
+    def delete_target(self, name=None):
+        if name is None:
+            it = self._targets.currentItem()
+            name = it.data(Qt.UserRole) if it is not None else None
+        if name:
+            self._edit(lambda: GE.delete_target(self.asm, name), "Target %s deleted." % name)
+
     # ============================================================ node properties
     def _fill_props(self):
         box = QtWidgets.QWidget()
@@ -772,6 +908,10 @@ class NodeDesigner(QtWidgets.QWidget):
         if "value" in names:
             f.addRow("Value", self._line(G.field(node, "value"),
                                          lambda s: self.set_field(nid, "value", _parse(s) or 0.0)))
+        if "target" in names:
+            f.addRow("Target", self._combo(list(self.asm.get("targets") or {}),
+                                           G.field(node, "target"),
+                                           lambda s: self.set_field(nid, "target", s)))
         if "param" in names:
             f.addRow("Parameter", self._combo(list(self.asm.get("params") or {}), G.field(node, "param"),
                                               lambda s: self.set_field(nid, "param", s)))
@@ -802,6 +942,11 @@ class NodeDesigner(QtWidgets.QWidget):
                 if t == "layout":
                     label = {"length": "piece length, m", "step": "step, m",
                              "first": "first piece at, m", "count": "count (0 = all)"}.get(name, name)
+                if t == "to_surface":
+                    label = {"side": "side (+1 right, -1 left)", "cut": "cut slope",
+                             "fill": "fill slope", "dist": "search up to, m"}.get(name, name)
+                if t == "target":
+                    label = {"dn": "at offset", "dz": "raise by"}.get(name, name)
                 if t == "ring":
                     label = {"a1": "from angle", "a2": "to angle", "r_in": "inner radius",
                              "r_out": "outer radius"}.get(name, label)
@@ -925,6 +1070,7 @@ class NodeDesigner(QtWidgets.QWidget):
             spin.valueChanged.connect(lambda x, n=name: self.set_test_value(n, x))
             self._test_spins[name] = spin
         v.addWidget(gp)
+        self._target_box(v)
         gp = QtWidgets.QGroupBox("Situation at the station")
         f = QtWidgets.QFormLayout(gp)
         for key, label in (("s", "station s, m"), ("grade", "grade, %"), ("z", "elevation z, m")):
@@ -936,6 +1082,9 @@ class NodeDesigner(QtWidgets.QWidget):
             spin.valueChanged.connect(lambda x, k=key: self.set_situation(k, x))
             if key == "s":
                 self._s_spin = spin
+            elif self.base_profile() is not None:
+                spin.setEnabled(False)
+                spin.setToolTip("Taken from the profile")
             f.addRow(label, spin)
         length = NumberSpin()
         length.setDecimals(2)
@@ -961,12 +1110,54 @@ class NodeDesigner(QtWidgets.QWidget):
         self.context[key] = value / 100.0 if key == "grade" else value
         self.refresh_later()
 
+    def _target_box(self, v):
+        from InfraSolids import TargetSources as TS
+        doc = self.template.Document
+        gp = QtWidgets.QGroupBox("Profile and targets")
+        f = QtWidgets.QFormLayout(gp)
+
+        def combo(objects, current, fn, first):
+            c = QtWidgets.QComboBox()
+            c.addItem(first, "")
+            for o in objects:
+                c.addItem(o.Label, o.Name)
+            c.setCurrentIndex(max(c.findData(current or ""), 0))
+            c.activated[int].connect(lambda i, c=c: QtCore.QTimer.singleShot(
+                0, lambda: fn(c.itemData(i))))
+            return c
+        profiles = TS.candidates(doc, "elevation")
+        f.addRow("along profile", combo(profiles, self.along, self.set_along, "(none)"))
+        self._target_combos, self._target_spins = {}, {}
+        for name, decl in (self.asm.get("targets") or {}).items():
+            kind = decl.get("type", "surface")
+            current = self.assigned.get(name, ("", ""))[0]
+            c = combo(TS.candidates(doc, kind), current,
+                      lambda o, n=name: self.assign_target(n, o), NONE_TEXT)
+            c.setToolTip("Object for this target (%s); needs a profile above" % kind)
+            f.addRow("%s (%s)" % (name, kind), c)
+            spin = NumberSpin()
+            spin.setDecimals(3)
+            spin.setRange(-1e6, 1e6)
+            spin.setKeyboardTracking(False)
+            try:
+                default = float(AS.eval_expr(decl.get("default", 0.0), {}))
+            except AS.ExprError:
+                default = 0.0
+            spin.setValue(self.target_values.get(name, default))
+            spin.valueChanged.connect(lambda x, n=name: self.set_target_value(n, x))
+            spin.setToolTip("Test value while no object is chosen (relative to the section origin)")
+            f.addRow("", spin)
+            self._target_combos[name], self._target_spins[name] = c, spin
+        v.addWidget(gp)
+
     def set_preview_length(self, value):
         self.test_length = value
         self.refresh_later()
 
     def reset_test(self):
         self.test_length = None
+        self.along, self.assigned, self.target_values = None, {}, {}
+        self._sources = None
         self.overrides = {}
         self.context = {"s": 0.0, "grade": 0.0, "z": 0.0}
         self._build_test()
@@ -1079,6 +1270,7 @@ class NodeDesigner(QtWidgets.QWidget):
             item = sc.addPath(path, pen, brush)
             if k in mark_shapes:
                 item.setZValue(3)       # over the neighbours it shares edges with
+        self._draw_targets(sc, grey)
         for name, (n, dz) in r["points"].items():
             marked = name in mark_pts
             color = MARK if marked else (GREY_POINT if grey else QColor(30, 100, 210))
@@ -1093,6 +1285,56 @@ class NodeDesigner(QtWidgets.QWidget):
                 t.setTransform(QtGui.QTransform().translate(5, -14))
                 t.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
                 t.setZValue(6)
+
+    def _draw_targets(self, sc, grey):
+        """The ground line / level / axis of every target at this station."""
+        decls = self.asm.get("targets") or {}
+        if not decls:
+            return
+        rect = self._bounds()
+        lo, hi = rect.left() - 0.3 * rect.width(), rect.right() + 0.3 * rect.width()
+        for name, decl in decls.items():
+            fn = self._fns.get(name)
+            if fn is None:
+                try:
+                    value = float(AS.eval_expr(decl.get("default", 0.0), self.result["env"]))
+                except AS.ExprError:
+                    continue
+                fn = lambda _n, v=value: v
+            pen = QPen(QColor(150, 150, 150) if grey else GROUND, 1.6)
+            pen.setCosmetic(True)
+            pen.setStyle(Qt.DashLine)
+            path = QtGui.QPainterPath()
+            at = None
+            if decl.get("type") == "offset":
+                n = fn(0.0)
+                if n is None:
+                    continue
+                path.moveTo(self._xy(n, -rect.top()))
+                path.lineTo(self._xy(n, -rect.bottom()))
+                at = self._xy(n, -rect.top())
+            else:
+                down = False
+                for k in range(201):
+                    n = lo + (hi - lo) * k / 200.0
+                    z = fn(n)
+                    if z is None:
+                        down = False
+                        continue
+                    if down:
+                        path.lineTo(self._xy(n, z))
+                    else:
+                        path.moveTo(self._xy(n, z))
+                        down = True
+                        at = at or self._xy(n, z)
+            if at is None:
+                continue
+            sc.addPath(path, pen)
+            t = sc.addSimpleText(name, QFont("Arial", 8))
+            t.setBrush(QBrush(pen.color()))
+            t.setPos(at)
+            t.setTransform(QtGui.QTransform().translate(4, 2))
+            t.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
 
     def _bounds(self):
         pts = list(self.result["points"].values()) if self.result else []

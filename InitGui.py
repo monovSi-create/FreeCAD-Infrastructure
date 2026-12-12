@@ -104,7 +104,8 @@ class InfrastructureWorkbench(Gui.Workbench):
                                       "Infra_ArrayAlongPath"])
         self.appendToolbar("Templates", ["Infra_NewSectionTemplate",
                                          "Infra_EditSectionTemplate",
-                                         "Infra_SolidFromTemplate"])
+                                         "Infra_SolidFromTemplate",
+                                         "Infra_SetTargets"])
         self.appendToolbar("Blocks", BLOCK_COMMANDS)
         self.appendToolbar("Parts", PART_COMMANDS)
 
@@ -128,6 +129,7 @@ class InfrastructureWorkbench(Gui.Workbench):
             "Infra_NewSectionTemplate",
             "Infra_EditSectionTemplate",
             "Infra_SolidFromTemplate",
+            "Infra_SetTargets",
             "Separator",
         ] + BLOCK_COMMANDS + ["Infra_UpdateBlockInstance", "Separator"] + PART_COMMANDS)
 

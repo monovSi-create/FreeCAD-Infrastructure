@@ -459,6 +459,7 @@ class Cmd_SolidFromTemplate:
         finally:
             doc.commitTransaction()
         _show_in_tree(obj)
+        edit_targets(obj)
         info = json.loads(obj.ShapeInfo or "[]")
         if not info:
             QtWidgets.QMessageBox.warning(
@@ -469,7 +470,114 @@ class Cmd_SolidFromTemplate:
                                  % (obj.Label, len(info), float(obj.Volume3D)))
 
 
+class _TargetsDialog(QtWidgets.QDialog):
+    """Objects for the targets of a solid's template."""
+
+    def __init__(self, solid, parent=None):
+        super().__init__(parent)
+        from InfraSolids import SolidFeatures as SF
+        from InfraSolids import TargetSources as TS
+        self.solid = solid
+        self.setWindowTitle("Targets of %s" % solid.Label)
+        form = QtWidgets.QFormLayout(self)
+        current = SF.target_assignments(solid)
+        picked = []                     # faces selected in the 3D view
+        for sel in Gui.Selection.getSelectionEx():
+            picked += [(sel.Object, s) for s in sel.SubElementNames if s.startswith("Face")]
+        self.combos = {}
+        for name, decl in (SF.assembly_of(solid).get("targets") or {}).items():
+            kind = decl.get("type", "surface")
+            combo = QtWidgets.QComboBox()
+            items = [None]
+            combo.addItem("(none: template default %s)" % decl.get("default", 0.0))
+            found = TS.candidates(solid.Document, kind, solid)
+            for o in found:
+                items.append((o, ""))
+                combo.addItem(o.Label)
+            have = current.get(name)
+            extra = [p for p in picked if kind == "surface" and p[0] in found]
+            if have and have[1] and have not in extra:
+                extra.append(have)
+            for o, sub in extra:
+                items.append((o, sub))
+                combo.addItem("%s : %s" % (o.Label, sub))
+            if have and have in items:
+                combo.setCurrentIndex(items.index(have))
+            label = "%s (%s)" % (name, kind)
+            if decl.get("desc"):
+                label += " - %s" % decl["desc"]
+            form.addRow(label, combo)
+            self.combos[name] = (combo, items)
+        hint = QtWidgets.QLabel("A surface is a mesh or a shape; to use one face, select "
+                                "it in the 3D view before opening this window.")
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        box = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        box.accepted.connect(self.accept)
+        box.rejected.connect(self.reject)
+        form.addRow(box)
+
+    def assignments(self):
+        return {name: items[combo.currentIndex()]
+                for name, (combo, items) in self.combos.items()}
+
+
+def edit_targets(solid):
+    """Ask for the objects of the targets and rebuild the solid."""
+    from InfraSolids import SolidFeatures as SF
+    if not SF.assembly_of(solid).get("targets"):
+        return False
+    dlg = _TargetsDialog(solid)
+    if dlg.exec_() != QtWidgets.QDialog.Accepted:
+        return False
+    doc = solid.Document
+    doc.openTransaction("Set targets")
+    try:
+        SF.ensure_target_properties(solid)
+        SF.set_targets(solid, dlg.assignments())
+        doc.recompute()
+    except ValueError as e:
+        QtWidgets.QMessageBox.warning(None, "Targets", str(e))
+    finally:
+        doc.commitTransaction()
+    if solid.BuildProblems:
+        QtWidgets.QMessageBox.warning(None, "Targets", "Built with problems:\n"
+                                      + "\n".join(solid.BuildProblems[:8]))
+    return True
+
+
+def _selected_template_solid():
+    for o in Gui.Selection.getSelection():
+        o = getattr(o, "Base", None) if _type(o) == "InfraPartFeature" else o
+        if o is not None and "Template" in getattr(o, "PropertiesList", []):
+            return o
+    return None
+
+
+class Cmd_SetTargets:
+    def GetResources(self):
+        return {
+            "Pixmap": os.path.join(_icons_dir(), "section_template.svg"),
+            "MenuText": "Set Targets...",
+            "ToolTip": ("Choose the profiles, alignments and surfaces the template "
+                        "of the selected solid follows"),
+        }
+
+    def IsActive(self):
+        return App.ActiveDocument is not None and _selected_template_solid() is not None
+
+    def Activated(self):
+        solid = _selected_template_solid()
+        if solid is not None and not edit_targets(solid):
+            from InfraSolids import SolidFeatures as SF
+            if not SF.assembly_of(solid).get("targets"):
+                QtWidgets.QMessageBox.information(
+                    None, "Targets", "The template of this solid declares no targets.")
+
+
 def register_commands():
+    Gui.addCommand("Infra_SetTargets", Cmd_SetTargets())
     Gui.addCommand("Infra_CreateBody", Cmd_CreateBody())
     Gui.addCommand("Infra_OpenBody", Cmd_OpenBody())
     Gui.addCommand("Infra_ExtrudeAlongProfile", Cmd_ExtrudeAlongProfile())

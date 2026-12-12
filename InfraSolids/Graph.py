@@ -26,6 +26,7 @@
 # shapes made in a repeated group get the pass number (or use {i} in the name).
 
 from InfraSolids import Assembly as AS
+from InfraSolids import Targets as TG
 
 MAX_DEPTH = 8
 MAX_PASSES = 500
@@ -62,6 +63,12 @@ NODE_TYPES = {
                             _inp("p3", POINT, None), _inp("p4", POINT, None)],
              [("p", POINT)], [("name", "X")]),
     "coords": ("Coordinates", [_inp("p", POINT, None)], [("n", NUM), ("dz", NUM)], []),
+    "target": ("Target", [_inp("dn"), _inp("dz")], [("v", NUM), ("p", POINT)],
+               [("name", "G"), ("target", "")]),
+    "to_surface": ("Slope to surface", [_inp("from", POINT, None), _inp("side", NUM, 1.0),
+                                        _inp("cut", NUM, 1.0), _inp("fill", NUM, 0.667),
+                                        _inp("dist", NUM, 100.0)], [("p", POINT)],
+                   [("name", "T"), ("target", "")]),
     "switch_point": ("If / else point", [_inp("cond", NUM, 1.0), _inp("a", POINT, None),
                                          _inp("b", POINT, None)], [("p", POINT)], []),
     "shape": ("Contour", [], [], [("name", "Body"), ("kind", "Solid"), ("fill", ""),
@@ -244,6 +251,10 @@ class _Frame:
             return {"p": self.input(node, "a" if cond else "b", POINT, None)}
         if t in ("point", "polar", "between", "to_level", "meet"):
             return {"p": self.point(node)}
+        if t == "target":
+            return self.target(node)
+        if t == "to_surface":
+            return {"p": self.to_surface(node)}
         if t == "coords":
             n, z = self.input(node, "p", POINT, None)
             return {"n": n, "dz": z}
@@ -302,6 +313,9 @@ class _Frame:
                 raise GraphError("the lines are parallel")
             k = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / den
             pt = (a[0] + r[0] * k, a[1] + r[1] * k)
+        return self.add_point(node, pt, src)
+
+    def add_point(self, node, pt, src=None):
         pt = (float(pt[0]), float(pt[1]))
         name = self.run.name(self, node, self.run.points)
         self.run.points[name] = pt
@@ -317,6 +331,47 @@ class _Frame:
         """[(scope, node id)] from the root graph down to the node: what a
         selection of any of these nodes must highlight."""
         return self.chain + [(self.gname, node["id"])]
+
+    def target_fn(self, node, kinds):
+        """(declaration type, fn(n) -> relative value) of the node's target."""
+        name = field(node, "target")
+        decl = (self.run.asm.get("targets") or {}).get(name)
+        if decl is None:
+            raise GraphError("choose a target (declared in the Targets table)")
+        if decl.get("type") not in kinds:
+            raise GraphError("target %s is not %s" % (name, " / ".join(kinds)))
+        fn = self.run.targets.get(name)
+        if fn is None:                          # no object assigned
+            value = AS.eval_expr(decl.get("default", 0.0), self.env)
+
+            def fn(_n, value=value):
+                return value
+
+        def read(n):
+            v = fn(n)
+            if v is None:
+                raise GraphError("target %s: nothing at this station (offset %g)" % (name, n))
+            return v
+        return decl["type"], read
+
+    def target(self, node):
+        kind, read = self.target_fn(node, TG.TYPES)
+        dn = self.input(node, "dn", NUM, 0.0)
+        dz = self.input(node, "dz", NUM, 0.0)
+        v = read(dn)
+        p = self.add_point(node, (v, dz) if kind == "offset" else (dn, v + dz))
+        return {"v": v, "p": p}
+
+    def to_surface(self, node):
+        _kind, read = self.target_fn(node, ("surface", "elevation"))
+        src = self.wires.get((node["id"], "from"))
+        start = self.input(node, "from", POINT, None, required=False) or (0.0, 0.0)
+        got = TG.daylight(read, start[0], start[1], self.input(node, "side", NUM, 1.0),
+                          self.input(node, "cut", NUM, 1.0), self.input(node, "fill", NUM, 0.667),
+                          max(0.0, min(self.input(node, "dist", NUM, 100.0), 1000.0)))
+        if got is None:
+            raise GraphError("the slope does not meet the target")
+        return self.add_point(node, got, src)
 
     def path_key(self):
         return (tuple(self.path), self.suffix)
@@ -485,13 +540,15 @@ class _Frame:
         """Build every node that makes something, in the order of the list."""
         for node in self.graph.get("nodes", []):
             if node["type"] in ("point", "polar", "between", "to_level", "meet",
-                                "shape", "ring", "layout", "group", "rules"):
+                                "target", "to_surface", "shape", "ring", "layout",
+                                "group", "rules"):
                 self.outputs(node)
 
 
 class _Run:
-    def __init__(self, asm, env, result):
+    def __init__(self, asm, env, result, targets=None):
         self.asm = asm
+        self.targets = targets or {}
         self.points = result["points"]
         self.shapes = result["shapes"]
         self.errors = result["errors"]
@@ -524,11 +581,11 @@ class _Run:
                 "made_by": frame.made_by(node), "path": None, "loop": bool(frame.path)}
 
 
-def run(assembly, env, result):
+def run(assembly, env, result, targets=None):
     """Fill `result` (points, shapes, errors, sources, links, node_errors)
     from the graph of the template. env = parameters + station context."""
     result.setdefault("node_errors", {})
-    r = _Run(assembly, env, result)
+    r = _Run(assembly, env, result, targets)
     env = dict(env)
     env.setdefault("i", 0)
     env.setdefault("n", 1)

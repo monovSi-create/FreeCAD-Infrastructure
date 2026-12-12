@@ -221,6 +221,8 @@ def anchor_position(host, frame, name, prof=None):
     ov = _load(getattr(host, "AssemblyOverrides", ""), {})
     ctx = SF._frame_context(prof, frame) if prof is not None else \
         {"s": frame.s, "grade": 0.0, "z": frame.z}
+    if prof is not None and "TargetData" in host.PropertiesList:
+        ctx["targets"] = SF.target_sources(host).at(prof, frame, *SF.section_offset(host))
     r = AS.evaluate(asm, ctx, ov)
     p = r.get("points", {}).get(name)
     if p is None:

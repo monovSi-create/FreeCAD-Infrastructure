@@ -32,6 +32,7 @@ COLOR_HEAD = {
     "to_level": QColor(60, 105, 170), "meet": QColor(60, 105, 170),
     "coords": QColor(125, 120, 80), "shape": QColor(150, 80, 110), "group": QColor(110, 75, 160),
     "ring": QColor(150, 80, 110), "layout": QColor(175, 85, 30),
+    "target": QColor(135, 100, 55), "to_surface": QColor(135, 100, 55),
     "group_in": QColor(70, 70, 70), "group_out": QColor(70, 70, 70), "rules": QColor(100, 100, 100),
 }
 COLOR_SELECT = QColor(240, 140, 0)
@@ -248,6 +249,8 @@ class NodeView(QtWidgets.QGraphicsView):
             return _value_text(G.field(node, "value"))
         if t == "param":
             return str(G.field(node, "param"))
+        if t in ("target", "to_surface"):
+            return "target: %s" % (G.field(node, "target") or "(choose)")
         if t == "layout":
             values = node.get("values", {})
             return "length %s, step %s" % (_value_text(values.get("length", 0)),

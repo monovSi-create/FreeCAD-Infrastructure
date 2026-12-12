@@ -16,10 +16,11 @@ import re
 
 from InfraSolids import Graph as G
 from InfraSolids import TemplateEdit as TE
+from InfraSolids import Targets as TG
 
 EditError = TE.EditError
 
-POINT_TYPES = ("point", "polar", "between", "to_level", "meet")
+POINT_TYPES = ("point", "polar", "between", "to_level", "meet", "target", "to_surface")
 FIXED = ("group_in", "group_out")
 
 
@@ -86,11 +87,16 @@ def add_node(asm, scope, ntype, pos=(0.0, 0.0), values=None, fields=None):
     g = G.scope_of(a, scope)
     f = {name: default for name, default in G.NODE_TYPES[ntype][3]}
     f.update(fields or {})
-    base = {"point": "P", "polar": "P", "between": "M", "to_level": "T", "meet": "X"}.get(ntype)
+    base = {"point": "P", "polar": "P", "between": "M", "to_level": "T", "meet": "X",
+            "target": "G", "to_surface": "T"}.get(ntype)
     if base and not (fields or {}).get("name"):
         f["name"] = unique_name(g, base)
     if ntype in ("shape", "ring") and not (fields or {}).get("name"):
         f["name"] = unique_name(g, "Body" if ntype == "shape" else "Ring")
+    if ntype in ("target", "to_surface") and not f.get("target"):
+        kinds = TG.TYPES if ntype == "target" else ("surface", "elevation")
+        f["target"] = next((n for n, d in (a.get("targets") or {}).items()
+                            if d.get("type") in kinds), "")
     if ntype == "param" and not f.get("param") and a.get("params"):
         f["param"] = next(iter(a["params"]))
     nid = new_id(a)
@@ -346,7 +352,9 @@ def export_group(asm, gname):
             continue
         out[name] = copy.deepcopy(asm["groups"][name])
         todo += [n["fields"].get("group") for n in out[name]["nodes"] if n["type"] == "group"]
-    return {"root": gname, "groups": out}
+    used = {n["fields"].get("target") for g in out.values() for n in g["nodes"]}
+    targets = {k: v for k, v in (asm.get("targets") or {}).items() if k in used}
+    return {"root": gname, "groups": out, "targets": targets}
 
 
 def import_group(asm, data):
@@ -384,6 +392,8 @@ def import_group(asm, data):
         names[name] = new
         return new
 
+    for name, decl in (data.get("targets") or {}).items():
+        a.setdefault("targets", {}).setdefault(name, copy.deepcopy(decl))
     return a, bring(data["root"])
 
 
@@ -427,6 +437,49 @@ def library(folder):
         except Exception:
             continue
     return out
+
+
+# -------------------------------------------------------------------------
+#  Targets (names only: objects are assigned per solid)
+# -------------------------------------------------------------------------
+
+def set_target(asm, name, kind=None, default=None, desc=None):
+    """Add a target or change its type / default / description."""
+    a = copy.deepcopy(asm)
+    targets = a.setdefault("targets", {})
+    if name not in targets:
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name or ""):
+            raise EditError("a target name is latin letters, digits and _")
+        targets[name] = {"type": "surface", "default": 0.0, "desc": ""}
+    if kind is not None:
+        if kind not in TG.TYPES:
+            raise EditError("unknown target type %s" % kind)
+        targets[name]["type"] = kind
+    if default is not None:
+        targets[name]["default"] = check_expr(default)
+    if desc is not None:
+        targets[name]["desc"] = desc
+    return a
+
+
+def rename_target(asm, old, new):
+    a = copy.deepcopy(asm)
+    if old == new:
+        return a
+    if new in a.get("targets", {}) or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", new or ""):
+        raise EditError("the target name %s is taken or not allowed" % new)
+    a["targets"] = {new if k == old else k: v for k, v in a["targets"].items()}
+    for _s, g in _all_graphs(a):
+        for n in g["nodes"]:
+            if n.get("fields", {}).get("target") == old:
+                n["fields"]["target"] = new
+    return a
+
+
+def delete_target(asm, name):
+    a = copy.deepcopy(asm)
+    a.get("targets", {}).pop(name, None)
+    return a
 
 
 # -------------------------------------------------------------------------
@@ -716,7 +769,7 @@ def example_bridge():
         "girder_h": _param(1.2, 0.8, 2.0, "girder depth"),
         "web": _param(0.3, 0.2, 0.6, "girder width"),
         "cap_h": _param(0.9, 0.6, 1.5, "pier cap depth"),
-        "pier_h": _param(6.0, 2.0, 20.0, "pier height"),
+        "bury": _param(0.5, 0.0, 2.0, "pier depth below the ground"),
         "pier_w": _param(4.0, 2.0, 7.0, "pier width"),
         "pier_l": _param(1.2, 0.8, 2.5, "pier size along the axis"),
     }
@@ -766,26 +819,74 @@ def example_bridge():
              ["n20", "layout", "n26", "along"], ["n20", "layout", "n28", "spans"],
              ["n27", "p", "n28", "top"]]
     top = "-(deck_t + girder_h)"
-    blocks = (("Cap", "deck_w - 1", top, "cap_h", 40),
-              ("Pier", "pier_w", "%s - cap_h" % top, "pier_h", 80))
-    for title, width, level, depth, base in blocks:
-        ids = ["n%d" % (base + k) for k in range(5)]
-        y = 460 + (base - 40) * 6
-        nodes += [
-            _node_record(ids[0], "point", 0 + 260, y, {"dn": "-(%s) / 2" % width, "dz": level},
-                         name="%s1" % title),
-            _node_record(ids[1], "point", 490, y, {"dn": width}, name="%s2" % title),
-            _node_record(ids[2], "point", 720, y, {"dz": "-%s" % depth}, name="%s3" % title),
-            _node_record(ids[3], "point", 490, y + 130, {"dz": "-%s" % depth},
-                         name="%s4" % title),
-            _node_record(ids[4], "shape", 950, y, name=title, kind="Solid", fill="Concrete",
-                         properties=""),
-        ]
-        wires += [[ids[0], "p", ids[1], "from"], [ids[1], "p", ids[2], "from"],
-                  [ids[0], "p", ids[3], "from"],
-                  [ids[0], "p", ids[4], "p1"], [ids[1], "p", ids[4], "p2"],
-                  [ids[2], "p", ids[4], "p3"], [ids[3], "p", ids[4], "p4"],
-                  ["n21", "layout", ids[4], "along"]]
+    base = "%s - cap_h" % top
+    nodes += [
+        _node_record("n40", "point", 260, 460, {"dn": "-(deck_w - 1) / 2", "dz": top},
+                     name="Cap1"),
+        _node_record("n41", "point", 490, 460, {"dn": "deck_w - 1"}, name="Cap2"),
+        _node_record("n42", "point", 720, 460, {"dz": "-cap_h"}, name="Cap3"),
+        _node_record("n43", "point", 490, 590, {"dz": "-cap_h"}, name="Cap4"),
+        _node_record("n44", "shape", 950, 460, name="Cap", kind="Solid", fill="Concrete",
+                     properties=""),
+        _node_record("n80", "point", 260, 760, {"dn": "-pier_w / 2", "dz": base}, name="Pier1"),
+        _node_record("n81", "point", 490, 760, {"dn": "pier_w"}, name="Pier2"),
+        _node_record("n82", "target", 720, 760, {"dn": "pier_w / 2", "dz": "-bury"},
+                     name="Pier3", target="ground"),
+        _node_record("n83", "target", 490, 900, {"dn": "-pier_w / 2", "dz": "-bury"},
+                     name="Pier4", target="ground"),
+        _node_record("n84", "shape", 950, 760, name="Pier", kind="Solid", fill="Concrete",
+                     properties=""),
+    ]
+    wires += [["n40", "p", "n41", "from"], ["n41", "p", "n42", "from"],
+              ["n40", "p", "n43", "from"],
+              ["n40", "p", "n44", "p1"], ["n41", "p", "n44", "p2"],
+              ["n42", "p", "n44", "p3"], ["n43", "p", "n44", "p4"],
+              ["n80", "p", "n81", "from"],
+              ["n80", "p", "n84", "p1"], ["n81", "p", "n84", "p2"],
+              ["n82", "p", "n84", "p3"], ["n83", "p", "n84", "p4"],
+              ["n21", "layout", "n44", "along"], ["n21", "layout", "n84", "along"]]
+    a["targets"] = {"ground": {"type": "surface", "default": -7.85,
+                               "desc": "ground under the piers"}}
     a["graph"]["nodes"], a["graph"]["wires"] = nodes, wires
     a["view"] = {"length": 72.0}
+    return a
+
+
+def example_road():
+    """A road on terrain: pavement, and side slopes that meet the ground
+    surface - in cut they rise, in fill they fall."""
+    a = new_template()
+    a["params"] = {
+        "width": _param(8.0, 5.0, 24.0, "road width"),
+        "crossfall": _param(0.02, 0.0, 0.08, "crossfall from the centre"),
+        "pave": _param(0.3, 0.1, 0.8, "pavement thickness"),
+        "cut": _param(1.0, 0.3, 2.0, "cut slope, height per metre"),
+        "fill": _param(0.667, 0.3, 1.0, "fill slope, height per metre"),
+    }
+    a["targets"] = {"ground": {"type": "surface", "default": -2.0, "desc": "existing ground"}}
+    drop = "-width / 2 * crossfall"
+    nodes = [
+        _node_record("n1", "point", 0, 150, name="CL"),
+        _node_record("n2", "point", 230, 0, {"dn": "-width / 2", "dz": drop}, name="L"),
+        _node_record("n3", "point", 230, 300, {"dn": "width / 2", "dz": drop}, name="R"),
+        _node_record("n4", "to_surface", 480, 0, {"side": -1, "cut": "cut", "fill": "fill"},
+                     name="TL", target="ground"),
+        _node_record("n5", "to_surface", 480, 300, {"side": 1, "cut": "cut", "fill": "fill"},
+                     name="TR", target="ground"),
+        _node_record("n6", "point", 480, 150, {"dz": "-pave"}, name="CB"),
+        _node_record("n7", "point", 480, 450, {"dz": "-pave"}, name="RB"),
+        _node_record("n8", "point", 480, -150, {"dz": "-pave"}, name="LB"),
+        _node_record("n9", "shape", 760, 150, name="Pavement", kind="Solid", fill="Asphalt",
+                     properties=""),
+        _node_record("n10", "shape", 760, 420, name="Slopes", kind="Surface", fill="Soil",
+                     properties=""),
+    ]
+    wires = [["n1", "p", "n2", "from"], ["n1", "p", "n3", "from"],
+             ["n2", "p", "n4", "from"], ["n3", "p", "n5", "from"],
+             ["n1", "p", "n6", "from"], ["n3", "p", "n7", "from"], ["n2", "p", "n8", "from"],
+             ["n2", "p", "n9", "p1"], ["n1", "p", "n9", "p2"], ["n3", "p", "n9", "p3"],
+             ["n7", "p", "n9", "p4"], ["n6", "p", "n9", "p5"], ["n8", "p", "n9", "p6"],
+             ["n4", "p", "n10", "p1"], ["n2", "p", "n10", "p2"], ["n1", "p", "n10", "p3"],
+             ["n3", "p", "n10", "p4"], ["n5", "p", "n10", "p5"]]
+    a["graph"]["nodes"], a["graph"]["wires"] = nodes, wires
     return a

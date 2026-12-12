@@ -447,6 +447,186 @@ d.dirty = False             # or closing asks "save?" and nobody answers
 d.close()
 App.closeDocument(doc.Name)
 
+print("[11] targets: ground mesh / face, profile and alignment, slopes to ground")
+import Mesh
+import Part
+from InfraSolids import Targets as TG
+from InfraSolids import TargetSources as TS
+from InfraSolids.SolidFeatures import set_targets, target_assignments
+
+surf = TG.TriangleSurface([(0, 0, 1), (10, 0, 2), (10, 10, 2), (0, 10, 1)], [(0, 1, 2), (0, 2, 3)])
+check(abs(surf.z_at(5, 5) - 1.5) < 1e-9 and surf.z_at(20, 5) is None, "surface elevation")
+check(TG.line_offset((0, 0), (0, -1), [(-5, -3), (5, -3)]) == 3.0, "offset to a line")
+got = TG.daylight(lambda n: -2.0, 4.0, 0.0, 1, 1.0, 0.5)
+check(abs(got[0] - 8.0) < 1e-6 and abs(got[1] + 2.0) < 1e-6, "fill slope meets the ground")
+got = TG.daylight(lambda n: 3.0, -4.0, 0.0, -1, 1.0, 0.5)
+check(abs(got[0] + 7.0) < 1e-6, "cut slope meets the ground")
+check(TG.daylight(lambda n: None, 0, 0, 1, 1, 1) is None, "no ground, no point")
+
+a = GE.new_template()
+a = GE.set_target(a, "g", "surface", -3.0)
+a, tid = GE.add_node(a, None, "target", values={"dn": 2.0})
+r = AS.evaluate(a, {"s": 0.0})
+check(r["points"]["G1"] == (2.0, -3.0), "unassigned target = its default")
+r = AS.evaluate(a, {"s": 0.0, "targets": {"g": lambda n: n * 2}})
+check(r["points"]["G1"] == (2.0, 4.0) and "targets" not in r["env"], "assigned target")
+r = AS.evaluate(a, {"s": 0.0, "targets": {"g": lambda n: None}})
+check(r["errors"] and not r["points"], "nothing under the point is reported")
+a = GE.rename_target(a, "g", "ground")
+check(AS.evaluate(a, {})["points"]["G1"] == (2.0, -3.0), "rename keeps the nodes connected")
+a = GE.delete_target(a, "ground")
+check(AS.evaluate(a, {})["errors"], "deleted target is reported")
+
+for builder in (GE.example_road, GE.example_bridge):
+    bad = [c for c in TE.run_cases(builder(), TE.get_cases(builder())) if c["problems"]]
+    check(not bad, "%s at the parameter limits" % builder.__name__)
+
+doc = App.newDocument("Targets")
+ax = make_infra_alignment("A", "Alignment")
+ax.Points = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
+doc.recompute()
+prof = make_profile(ax, "P")
+prof.PVIPoints = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
+doc.recompute()
+
+
+def ground_mesh(z0, z1, name):
+    """z0 at x = 0, z1 at x = 100, wide in y."""
+    q = [(-10, -50, z0 - 0.1 * (z1 - z0)), (110, -50, z1 + 0.1 * (z1 - z0)),
+         (110, 50, z1 + 0.1 * (z1 - z0)), (-10, 50, z0 - 0.1 * (z1 - z0))]
+    q = [App.Vector(*p) for p in q]
+    m = doc.addObject("Mesh::Feature", name)
+    m.Mesh = Mesh.Mesh([q[0], q[1], q[2], q[0], q[2], q[3]])
+    return m
+
+
+mesh = ground_mesh(-9.0, -14.0, "Ground")       # falls 5 m per 100 m
+check(TS.candidates(doc, "surface") == [mesh], "surface candidates")
+check(TS.candidates(doc, "elevation") == [prof] and TS.candidates(doc, "offset") == [ax],
+      "profile and alignment candidates")
+
+tpl = STW.make_template(doc, assembly=GE.example_bridge(), label="Bridge")
+so = make_profile_solid(prof, [])
+so.Template = tpl
+so.LimitRange, so.FromStation, so.ToStation = True, 0.0, 72.0
+set_targets(so, {"ground": (mesh, "")})
+doc.recompute()
+
+
+def pier_bottoms():
+    info = json.loads(so.ShapeInfo)
+    return [round(so.Shape.Solids[k].BoundBox.ZMin, 2)
+            for k, i in enumerate(info) if i["name"] == "Pier"]
+
+
+# pier centres at x = 0.3, 24, 48, 71.7; the lowest corner = downhill end - bury
+want = [round(-9.0 - 0.05 * x - 0.5, 2) for x in (0.6, 24.6, 48.6, 72.0)]
+check(pier_bottoms() == want, "piers reach the sloping ground %s %s" % (pier_bottoms(), want))
+check(not so.BuildProblems and all(s.isValid() for s in so.Shape.Solids), "valid solids")
+mesh2 = ground_mesh(-20.0, -20.0, "Deep")
+mesh.Mesh = mesh2.Mesh
+doc.recompute()
+check(pier_bottoms() == [-20.5] * 4, "a changed surface rebuilds the solid")
+
+plane = doc.addObject("Part::Feature", "Face")
+plane.Shape = Part.makePlane(200, 100, App.Vector(-50, -50, -12.0))
+set_targets(so, {"ground": (plane, "Face1")})
+doc.recompute()
+check(pier_bottoms() == [-12.5] * 4, "a face of a solid as the surface")
+try:
+    set_targets(so, {"ground": (so, "")})
+    check(False, "the solid cannot target itself")
+except ValueError:
+    check(True, "the solid cannot target itself")
+
+sname = so.Name
+path = os.path.join(tempfile.mkdtemp(), "targets.FCStd")
+doc.saveAs(path)
+App.closeDocument(doc.Name)
+doc = App.openDocument(path)
+so = doc.getObject(sname)
+so.touch()
+doc.recompute()
+check(target_assignments(so)["ground"][0].Name == "Face" and pier_bottoms() == [-12.5] * 4,
+      "save + reopen keeps the targets")
+doc.removeObject("Face")
+so.touch()
+doc.recompute()
+check(pier_bottoms() == [-8.35] * 4, "deleted target object = default again")
+prof = so.Profile
+ax = prof.ParentAxis
+
+# a road on a terrain: slopes follow the mesh
+mesh = ground_mesh(-2.0, -4.0, "Terrain")
+road = make_profile_solid(prof, [])
+road.Template = STW.make_template(doc, assembly=GE.example_road(), label="Road")
+road.Step = 25.0
+set_targets(road, {"ground": (mesh, "")})
+doc.recompute()
+info = json.loads(road.ShapeInfo)
+box = [road.Shape.childShapes()[k].BoundBox for k, i in enumerate(info) if i["name"] == "Slopes"][0]
+check(abs(box.ZMin + 4.0) < 0.05 and box.YMax > 9.0, "fill slopes follow the ground (%.2f %.2f)"
+      % (box.ZMin, box.YMax))
+
+# a profile and an alignment as targets
+low = make_profile(ax, "Low")
+low.PVIPoints = [App.Vector(0, -5, 0), App.Vector(100, -7, 0)]
+side = make_infra_alignment("Side", "Alignment")
+side.Points = [App.Vector(0, -6, 0), App.Vector(100, -6, 0)]     # 6 m to the right
+doc.recompute()
+t = GE.new_template()
+t = GE.set_target(t, "bottom", "elevation", -1.0)
+t = GE.set_target(t, "edge", "offset", 3.0)
+t, c = GE.add_node(t, None, "point")
+t, e = GE.add_node(t, None, "target", fields={"target": "edge"})
+t, b = GE.add_node(t, None, "target", values={"dn": 0.0}, fields={"target": "bottom"})
+t, sh = GE.add_node(t, None, "shape")
+for k, n in enumerate((c, e, b)):
+    t = GE.connect(t, None, n, "p", sh, "p%d" % (k + 1))
+wall = make_profile_solid(prof, [])
+wall.Template = STW.make_template(doc, assembly=t, label="Tri")
+set_targets(wall, {"bottom": (low, ""), "edge": (side, "")})
+doc.recompute()
+bb = wall.Shape.BoundBox
+check(abs(bb.ZMin + 7.0) < 0.01 and abs(bb.YMin + 6.0) < 0.01,
+      "follows the profile and the alignment (%.2f %.2f)" % (bb.ZMin, bb.YMin))
+
+mesh = ground_mesh(-2.0, -12.0, "Slope")
+d = NodeDesigner(STW.make_template(doc, label="UiT"))
+d.resize(1400, 800)
+d.show()
+d.push(GE.example_road())
+d.refresh()
+d.toggle_mode()
+d.set_target_value("ground", -4.0)
+d.refresh()
+check(abs(d.result["points"]["TL"][1] + 4.0) < 1e-6, "test value of a target")
+d.set_along(prof.Name)
+d.assign_target("ground", mesh.Name)
+d.set_station(10.0)
+d.refresh()
+near = d.result["points"]["TL"][1]
+d.set_station(80.0)
+d.refresh()
+check(d.result["points"]["TL"][1] < near - 6.0, "the section follows the ground along the axis")
+check(d.preview_length() == 100.0 and set(d._target_combos) == {"ground"},
+      "length of the profile; a combo per target")
+d.toggle_mode()
+d.refresh()
+check(d.result["points"]["TL"][1] < near - 6.0, "nodes mode shows the same section")
+check(d._targets.rowCount() == 1, "targets table")
+d.add_target("extra", "offset", 3.0)
+d.refresh()
+check(d._targets.rowCount() == 2 and d.asm["targets"]["extra"]["type"] == "offset",
+      "add a target")
+d.delete_target("extra")
+d.toggle_mode()
+d.reset_test()
+check(abs(d.result["points"]["TL"][1] + 2.0) < 1e-6, "reset: back to the defaults")
+d.dirty = False
+d.close()
+App.closeDocument(doc.Name)
+
 print()
 if failures:
     print("%d FAILURE(S)" % len(failures))

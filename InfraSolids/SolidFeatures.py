@@ -31,6 +31,7 @@ from FreeCAD import Vector
 from InfraSolids import PathFrames as PF
 from InfraSolids import Assembly as AS
 from InfraSolids import Layout
+from InfraSolids import TargetSources as TS
 
 MAX_SECTIONS = 2000
 MAX_COPIES = 5000
@@ -73,6 +74,53 @@ def assembly_of(obj):
     if tpl is not None and "AssemblyData" in getattr(tpl, "PropertiesList", []):
         return _json(tpl.AssemblyData, {})
     return _json(getattr(obj, "AssemblyData", ""), {})
+
+
+def ensure_target_properties(obj):
+    if "TargetData" not in obj.PropertiesList:
+        obj.addProperty("App::PropertyString", "TargetData", "Targets",
+                        "JSON {template target: {obj, sub}}")
+        obj.TargetData = "{}"
+        obj.addProperty("App::PropertyLinkListGlobal", "TargetLinks", "Targets",
+                        "Objects assigned to the targets (recompute dependency)")
+        obj.addProperty("App::PropertyStringList", "BuildProblems", "Targets",
+                        "Problems met while building (read-only)")
+        obj.setEditorMode("BuildProblems", 1)
+
+
+def target_assignments(obj):
+    """{target: (object, sub)} of a solid; deleted objects are left out."""
+    out = {}
+    if "TargetData" not in getattr(obj, "PropertiesList", []):
+        return out
+    for name, rec in _json(obj.TargetData, {}).items():
+        o = obj.Document.getObject(rec.get("obj", "")) if isinstance(rec, dict) else None
+        if o is not None:
+            out[name] = (o, rec.get("sub", ""))
+    return out
+
+
+def set_targets(obj, assignments):
+    """assignments {target: (object, sub) or None}; replaces them all.
+    An object built from this solid is refused (dependency loop)."""
+    ensure_target_properties(obj)
+    data, links = {}, []
+    for name, got in assignments.items():
+        if not got or got[0] is None:
+            continue
+        o, sub = got
+        if o == obj or obj in o.OutListRecursive:
+            raise ValueError("%s depends on this solid and cannot be its target" % o.Label)
+        data[name] = {"obj": o.Name, "sub": sub or ""}
+        if o not in links:
+            links.append(o)
+    obj.TargetLinks = links
+    obj.TargetData = json.dumps(data)
+
+
+def target_sources(obj):
+    decls = assembly_of(obj).get("targets") or {}
+    return TS.Sources(target_assignments(obj), decls)
 
 
 def ensure_gap_property(obj):
@@ -183,8 +231,10 @@ class ProfileSolidFeature:
         ensure_assembly_properties(obj)
         ensure_gap_property(obj)
         ensure_kind_property(obj)
+        ensure_target_properties(obj)
 
     def execute(self, obj):
+        ensure_target_properties(obj)
         ensure_kind_property(obj)
         ensure_bim_properties(obj)
         ensure_assembly_properties(obj)
@@ -281,6 +331,17 @@ def _build_assembly(obj, prof, assembly, pieces):
     overrides = _json(obj.AssemblyOverrides, {})
     on, oz = section_offset(obj)
     solids, info = [], []
+    sources = target_sources(obj)
+    problems = []
+
+    def evaluate(f):
+        context = _frame_context(prof, f)
+        context["targets"] = sources.at(prof, f, on, oz)
+        r = AS.evaluate(assembly, context, overrides)
+        for e in r["errors"]:
+            if e not in problems and len(problems) < 30:
+                problems.append(e)
+        return r
     st = _start(prof)
     ends = [f.s for frames in pieces for f in (frames[0], frames[-1])]
     lo, hi = (min(ends), max(ends)) if ends else (0.0, 0.0)
@@ -331,8 +392,7 @@ def _build_assembly(obj, prof, assembly, pieces):
 
     for frames in pieces:
         frames = _thin(frames, MAX_SECTIONS)
-        results = [AS.evaluate(assembly, _frame_context(prof, f), overrides)
-                   for f in frames]
+        results = [evaluate(f) for f in frames]
         names = {}                    # name -> layout of its first contour
         for r in results:
             for sh in r["shapes"]:
@@ -356,14 +416,16 @@ def _build_assembly(obj, prof, assembly, pieces):
                         ends_of.append((own, results[0 if own is frames[0] else -1]))
                     else:
                         f = PF.profile_frames_at(prof, [s], obj.Orientation)[0]
-                        ends_of.append((f, AS.evaluate(assembly, _frame_context(prof, f),
-                                                       overrides)))
+                        ends_of.append((f, evaluate(f)))
                 inside = [(f, r) for f, r in zip(frames, results)
                           if a + 1e-6 < f.s < b - 1e-6]
                 build_run(name, [ends_of[0]] + inside + [ends_of[1]], piece=k,
                           angle=Layout.roll_angle(layout, k, a + st),
                           pivot=layout.get("pivot") or (0.0, 0.0))
     obj.ShapeInfo = json.dumps(info)
+    obj.BuildProblems = problems
+    if problems:
+        App.Console.PrintWarning("[ProfileSolid] %s: %s\n" % (obj.Label, "; ".join(problems[:5])))
     if not solids:
         return Part.Shape()
     return solids[0] if len(solids) == 1 else Part.makeCompound(solids)
