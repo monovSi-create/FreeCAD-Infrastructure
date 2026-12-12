@@ -627,6 +627,173 @@ d.dirty = False
 d.close()
 App.closeDocument(doc.Name)
 
+print("[12] lists")
+
+
+def ev(a, **ctx):
+    return AS.evaluate(a, dict(s=0.0, grade=0.0, z=0.0, **ctx))
+
+
+def chain(nodes, wires=()):
+    a = GE.new_template()
+    ids = []
+    for ntype, values, fields in nodes:
+        a, nid = GE.add_node(a, None, ntype, values=values, fields=fields)
+        ids.append(nid)
+    for i, o, j, p in wires:
+        a = GE.connect(a, None, ids[i], o, ids[j], p)
+    return a, ids
+
+
+a, ids = chain([("series", {"start": 1, "step": 2, "count": 4}, None),
+                ("map", {}, {"expr": "x * x"}),
+                ("points_xy", {"dz": 3}, None),
+                ("count", {}, None),
+                ("item", {"index": -1}, None),
+                ("shape", {}, {"name": "Poly", "kind": "Surface"})],
+               [(0, "list", 1, "list"), (1, "list", 2, "dn"), (2, "list", 3, "list"),
+                (2, "list", 4, "list"), (2, "list", 5, "p1")])
+r = ev(a)
+check(not r["errors"], "list nodes evaluate %s" % r["errors"])
+check(r["shapes"][0]["points"] == [(1.0, 3.0), (9.0, 3.0), (25.0, 3.0), (49.0, 3.0)],
+      "series -> formula -> points -> contour")
+check(r["shapes"][0]["point_names"][0] in r["points"], "list points are named points")
+a, ids = chain([("points_arc", {"r": 2.0, "a1": 0, "a2": 360, "count": 4}, None),
+                ("points_row", {"dn": 1.0, "count": 3}, None),
+                ("join", {}, None),
+                ("move", {"dn": 10.0}, {"mirror": "yes"}),
+                ("points_formula", {"count": 3}, {"fdn": "i", "fdz": "i * i"})],
+               [(0, "list", 2, "p1"), (1, "list", 2, "p2"), (2, "list", 3, "list")])
+r = ev(a)
+pts = [v for k, v in r["points"].items() if k.startswith("V")]
+check(len(pts) == 7 and abs(pts[0][0] - 8.0) < 1e-9, "circle + row joined, mirrored and moved")
+check([v for k, v in r["points"].items() if k.startswith("F")] == [(0, 0), (1, 1), (2, 4)],
+      "points by formula")
+a, ids = chain([("points_row", {"count": 100000}, None)])
+check(ev(a)["errors"], "a runaway list is refused")
+a, ids = chain([("point", {}, None), ("points_row", {}, None)])
+try:
+    GE.connect(a, None, ids[1], "list", ids[0], "from")
+    check(False, "a list cannot feed a single point")
+except GE.EditError:
+    check(True, "a list cannot feed a single point")
+ex = GE.example_mse_wall()
+ex, sid = GE.add_node(ex, None, "shape", fields={"name": "Face", "kind": "Surface"})
+ex = GE.connect(ex, None, "n21", "top_all", sid, "p1")
+r = ev(ex)
+face = [s for s in r["shapes"] if s["name"] == "Face"]
+check(face and len(face[0]["points"]) == 5, "a repeated node gives the list of all passes")
+
+print("[13] block elements")
+from InfraBlocks import Blocks as B
+from InfraSolids import Elements as EL
+ex = GE.example_anchors("Bolt")
+r = ev(ex)
+check(not r["errors"] and len(r["elements"]) == 1 and len(r["elements"][0]["points"]) == 4,
+      "a row of 4 bolts")
+check([p[1] for p in L.positions(r["elements"][0]["layout"], 0.0, 8.0)] == [1, 3, 5, 7],
+      "rows every 2 m")
+
+doc = App.newDocument("Elements")
+ax = make_infra_alignment("A", "Alignment")
+ax.Points = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
+doc.recompute()
+prof = make_profile(ax, "P")
+prof.PVIPoints = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
+doc.recompute()
+cyl = doc.addObject("Part::Cylinder", "Cyl")
+cyl.Radius, cyl.Height = 50.0, 600.0            # mm, stands up from the insertion point
+B.make_block(cyl, "Bolt", material="Steel-Generic", unit="mm")
+doc.recompute()
+so = make_profile_solid(prof, [])
+so.Template = STW.make_template(doc, assembly=ex, label="Footing")
+so.LimitRange, so.FromStation, so.ToStation = True, 0.0, 8.0
+doc.recompute()
+info = json.loads(so.ShapeInfo)
+bolts = [i for i in info if i["kind"] == "Element"]
+one = math.pi * 0.05 ** 2 * 0.6
+foot = [i for i in info if i["name"] == "Footing"][0]
+check(len(bolts) == 16 and abs(bolts[0]["volume"] - one) < 1e-6, "4 bolts x 4 rows")
+# each bolt is 0.4 below the top, 0.2 above it
+inside = math.pi * 0.05 ** 2 * 0.4
+check(abs(foot["volume"] - (1.6 * 1.0 * 8.0 - 16 * inside)) < 1e-4,
+      "the bolts cut their holes (%.5f)" % foot["volume"])
+check([o.Name for o in so.BlockLinks] == ["Cyl"] and not so.BuildProblems,
+      "the solid depends on the block")
+
+
+def bolt_boxes():
+    return [so.Shape.childShapes()[k].BoundBox for k, i in enumerate(json.loads(so.ShapeInfo))
+            if i["kind"] == "Element"]
+
+
+b = bolt_boxes()[0]
+check(abs(b.ZMin + 0.4) < 1e-6 and abs(b.ZMax - 0.2) < 1e-6 and abs(b.Center.x - 1.0) < 1e-6,
+      "a bolt stands at its point and station")
+cyl.Height = 900.0
+doc.recompute()
+check(abs(bolt_boxes()[0].ZMax - 0.5) < 1e-6, "editing the block rebuilds the solid")
+
+turned = GE.example_anchors("Bolt")
+node = [n for n in turned["graph"]["nodes"] if n["type"] == "element"][0]
+node["values"]["angle"] = -90.0            # lay them down, to the right
+node["fields"]["role"] = "Separate"
+so.Template.AssemblyData = json.dumps(turned)
+doc.recompute()
+b = bolt_boxes()[0]
+check(abs(b.YLength - 0.9) < 1e-6 and abs(b.ZLength - 0.1) < 1e-6 and b.YMin < b.YMax
+      and abs(b.YMax - 0.55) < 1e-6,
+      "turned clockwise in the view: points to the right (%.3f %.3f)" % (b.YMin, b.YMax))
+foot = [i for i in json.loads(so.ShapeInfo) if i["name"] == "Footing"][0]
+check(abs(foot["volume"] - 12.8) < 1e-6, "role Separate cuts nothing")
+
+missing = GE.example_anchors("No such block")
+so.Template.AssemblyData = json.dumps(missing)
+doc.recompute()
+check(any("No such block" in p for p in so.BuildProblems) and len(so.Shape.Solids) >= 1,
+      "a missing block is reported, the rest is built")
+
+so.Template.AssemblyData = json.dumps(ex)
+doc.recompute()
+sname = so.Name
+path = os.path.join(tempfile.mkdtemp(), "elements.FCStd")
+doc.saveAs(path)
+App.closeDocument(doc.Name)
+doc = App.openDocument(path)
+so = doc.getObject(sname)
+so.touch()
+doc.recompute()
+check(len([i for i in json.loads(so.ShapeInfo) if i["kind"] == "Element"]) == 16,
+      "save + reopen")
+
+d = NodeDesigner(STW.make_template(doc, label="UiE"))
+d.resize(1400, 800)
+d.show()
+d.load_example("example_anchors")
+settle()
+node = [n for n in d.asm["graph"]["nodes"] if n["type"] == "element"][0]
+check(EL.find_block(doc, "Demo bolt") is not None and len(d.placed_elements()) == 4,
+      "the example makes its demo block")
+d.selected = [node["id"]]
+d.refresh()
+check(d._marked_elements() == {"Bolts"}, "the element node highlights its blocks")
+check("Bolt" in [c[1] for c in d.block_choices()], "blocks of the document are offered")
+d.choose_block(node["id"], "Bolt")
+d.refresh()
+check(d.result["elements"][0]["block"] == "Bolt" and d._problems.item(0).text() == "No problems.",
+      "another block chosen")
+d.toggle_mode()
+d.set_station(3.0)
+d.refresh()
+check(all(e[4] for e in d.placed_elements()) and "Bolts" in [r[0] for r in d.strip.rows],
+      "bolts are at station 3")
+d.set_station(2.0)
+d.refresh()
+check(not any(e[4] for e in d.placed_elements()), "and not between the rows")
+d.dirty = False
+d.close()
+App.closeDocument(doc.Name)
+
 print()
 if failures:
     print("%d FAILURE(S)" % len(failures))

@@ -23,7 +23,8 @@ ROW = 17.0
 RADIUS = 5.0
 
 COLOR_PORT = {G.POINT: QColor(40, 110, 220), G.NUM: QColor(80, 140, 90),
-              G.LAYOUT: QColor(190, 90, 30)}
+              G.LAYOUT: QColor(190, 90, 30), G.POINTS: QColor(125, 60, 200),
+              G.NUMS: QColor(20, 140, 150)}
 COLOR_HEAD = {
     "number": QColor(120, 140, 120), "param": QColor(90, 130, 95), "context": QColor(90, 130, 95),
     "index": QColor(90, 130, 95), "math": QColor(125, 120, 80), "switch": QColor(150, 110, 60),
@@ -33,6 +34,7 @@ COLOR_HEAD = {
     "coords": QColor(125, 120, 80), "shape": QColor(150, 80, 110), "group": QColor(110, 75, 160),
     "ring": QColor(150, 80, 110), "layout": QColor(175, 85, 30),
     "target": QColor(135, 100, 55), "to_surface": QColor(135, 100, 55),
+    "element": QColor(55, 90, 90),
     "group_in": QColor(70, 70, 70), "group_out": QColor(70, 70, 70), "rules": QColor(100, 100, 100),
 }
 COLOR_SELECT = QColor(240, 140, 0)
@@ -111,7 +113,9 @@ class NodeItem(QtWidgets.QGraphicsItem):
         painter.setBrush(QColor(255, 255, 255, 228))
         painter.drawRoundedRect(body, 6, 6)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(COLOR_HEAD.get(self.ntype, QColor(100, 100, 100)))
+        painter.setBrush(COLOR_HEAD.get(self.ntype, QColor(95, 70, 150) if self.ntype.startswith(
+            ("points_", "series", "map", "move", "join", "item", "count"))
+            else QColor(100, 100, 100)))
         painter.drawRoundedRect(QRectF(1, 1, WIDTH - 2, HEAD - 2), 5, 5)
         painter.setPen(Qt.white)
         painter.setFont(_font(8.5, True))
@@ -243,8 +247,12 @@ class NodeView(QtWidgets.QGraphicsView):
     @staticmethod
     def _subtitle(node):
         t = node["type"]
-        if t == "math":
+        if t in ("math", "map"):
             return "= %s" % G.field(node, "expr")
+        if t == "element":
+            return "%s (%s)" % (G.field(node, "block") or "choose a block", G.field(node, "role"))
+        if t == "points_formula":
+            return "dn = %s; dz = %s" % (G.field(node, "fdn"), G.field(node, "fdz"))
         if t == "number":
             return _value_text(G.field(node, "value"))
         if t == "param":

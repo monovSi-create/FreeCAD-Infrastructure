@@ -33,7 +33,13 @@ MAX_PASSES = 500
 MAX_EVALS = 20000
 
 NUM, POINT, LAYOUT = "num", "point", "layout"
-TYPE_NAMES = {NUM: "number", POINT: "point", LAYOUT: "layout"}
+NUMS, POINTS = "nums", "points"         # lists
+LIST_OF = {NUM: NUMS, POINT: POINTS}
+TYPE_NAMES = {NUM: "number", POINT: "point", LAYOUT: "layout",
+              NUMS: "list of numbers", POINTS: "list of points"}
+ROLES = ("Separate", "Cut", "Both")
+FACINGS = ("Up", "Down", "Left", "Right", "Along", "Back")
+MAX_ITEMS = 5000
 ARC_STEP = 5.0          # degrees per chord of a ring segment
 
 
@@ -71,6 +77,32 @@ NODE_TYPES = {
                    [("name", "T"), ("target", "")]),
     "switch_point": ("If / else point", [_inp("cond", NUM, 1.0), _inp("a", POINT, None),
                                          _inp("b", POINT, None)], [("p", POINT)], []),
+    "series": ("Number series", [_inp("start"), _inp("step", NUM, 1.0), _inp("count", NUM, 5.0)],
+               [("list", NUMS)], []),
+    "map": ("Formula for a list", [_inp("list", NUMS, None), _inp("a"), _inp("b")],
+            [("list", NUMS)], [("expr", "x * 2")]),
+    "points_row": ("Row of points", [_inp("from", POINT, None), _inp("dn", NUM, 1.0), _inp("dz"),
+                                     _inp("count", NUM, 5.0)], [("list", POINTS)], [("name", "Q")]),
+    "points_arc": ("Points on a circle", [_inp("center", POINT, None), _inp("r", NUM, 1.0),
+                                          _inp("a1"), _inp("a2", NUM, 180.0),
+                                          _inp("count", NUM, 7.0)],
+                   [("list", POINTS)], [("name", "C")]),
+    "points_formula": ("Points by formula", [_inp("from", POINT, None), _inp("count", NUM, 11.0),
+                                             _inp("a"), _inp("b")], [("list", POINTS)],
+                       [("name", "F"), ("fdn", "i * 0.5"), ("fdz", "0")]),
+    "points_xy": ("Points from numbers", [_inp("from", POINT, None), _inp("dn", NUMS, None),
+                                          _inp("dz", NUMS, None)], [("list", POINTS)],
+                  [("name", "N")]),
+    "move": ("Move / mirror points", [_inp("list", POINTS, None), _inp("dn"), _inp("dz"),
+                                      _inp("angle"), _inp("pivot", POINT, None)],
+             [("list", POINTS)], [("name", "V"), ("mirror", "no")]),
+    "join": ("Join lists", [], [("list", POINTS)], []),
+    "item": ("Item of a list", [_inp("list", POINTS, None), _inp("index")], [("p", POINT)], []),
+    "count": ("Length of a list", [_inp("list", POINTS, None)], [("v", NUM)], []),
+    "element": ("Block element", [_inp("at", POINTS, None), _inp("angle"), _inp("yaw"),
+                                  _inp("shift"), _inp("center", POINT, None),
+                                  _inp("on", NUM, 1.0), _inp("along", LAYOUT, None)],
+                [], [("name", "E"), ("block", ""), ("role", "Separate"), ("facing", "Up")]),
     "shape": ("Contour", [], [], [("name", "Body"), ("kind", "Solid"), ("fill", ""),
                                   ("properties", "")]),
     "ring": ("Ring segment", [_inp("center", POINT, None), _inp("r_in", NUM, 2.7),
@@ -130,15 +162,23 @@ def ports(asm, node, scope=None):
             return [_inp("count", NUM, 1)], []
         ins = [_inp(i["name"], i["type"], i.get("default", 0.0 if i["type"] == NUM else None))
                for i in g.get("inputs", [])]
-        return ins + [_inp("count", NUM, 1)], [(o["name"], o["type"]) for o in g.get("outputs", [])]
+        outs = [(o["name"], o["type"]) for o in g.get("outputs", [])]
+        if "count" in node.get("values", {}) or \
+                wire_into(scope_of(asm, scope), node["id"], "count") is not None:
+            # a repeated node also gives the list of every pass
+            outs += [(name + "_all", LIST_OF[typ]) for name, typ in list(outs) if typ in LIST_OF]
+        return ins + [_inp("count", NUM, 1)], outs
     if t in ("group_in", "group_out"):
         g = (asm.get("groups") or {}).get(scope) or {}
         if t == "group_in":
             return [], [(i["name"], i["type"]) for i in g.get("inputs", [])]
         return [_inp(o["name"], o["type"], None) for o in g.get("outputs", [])], []
+    if t == "join":
+        graph = scope_of(asm, scope)
+        return [_inp(p, POINTS, None) for p in shape_ports(graph, node)], [("list", POINTS)]
     if t == "shape":
         graph = scope_of(asm, scope)
-        ins = [_inp(p, POINT, None) for p in shape_ports(graph, node)]
+        ins = [_inp(p, POINTS, None) for p in shape_ports(graph, node)]
         return ins + [_inp("on", NUM, 1.0), _inp("along", LAYOUT, None)], []
     spec = NODE_TYPES.get(t)
     if spec is None:
@@ -186,8 +226,12 @@ class _Frame:
             v = out.get(w[1]) if out is not None else None
             if v is None:
                 raise GraphError("")        # the cause is already reported
+            if typ in (NUMS, POINTS) and not isinstance(v, list):
+                v = [v]                     # a single value is a list of one
             return v
         v = node.get("values", {}).get(name, default)
+        if typ == NUMS:
+            return [AS.eval_expr(v, self.env)] if v is not None else None
         if typ != NUM:
             if v is None and required:
                 raise GraphError("input '%s' is not connected" % name)
@@ -251,6 +295,12 @@ class _Frame:
             return {"p": self.input(node, "a" if cond else "b", POINT, None)}
         if t in ("point", "polar", "between", "to_level", "meet"):
             return {"p": self.point(node)}
+        if t in ("series", "map", "points_row", "points_arc", "points_formula",
+                 "points_xy", "move", "join", "item", "count"):
+            return getattr(self, "list_" + t)(node)
+        if t == "element":
+            self.element(node)
+            return {}
         if t == "target":
             return self.target(node)
         if t == "to_surface":
@@ -332,6 +382,174 @@ class _Frame:
         selection of any of these nodes must highlight."""
         return self.chain + [(self.gname, node["id"])]
 
+    # -- lists -----------------------------------------------------------
+    def size(self, node, name, default):
+        n = int(round(self.input(node, name, NUM, default)))
+        if n > MAX_ITEMS:
+            raise GraphError("a list of %d items is over %d" % (n, MAX_ITEMS))
+        return max(0, n)
+
+    def add_points(self, node, pts, src=None):
+        """A list of points: each is a named point of the section."""
+        names, out = [], []
+        base = str(field(node, "name") or "Q")
+        for i, pt in enumerate(pts):
+            env = dict(self.env)
+            env["i"] = i
+            pt = (float(pt[0]), float(pt[1]))
+            name = AS._name(base, env) if "{" in base else "%s%s_%d" % (base, self.suffix, i + 1)
+            k = 2
+            stem = name
+            while name in self.run.points:
+                name = "%s_%d" % (stem, k)
+                k += 1
+            self.run.points[name] = pt
+            self.run.sources[name] = self.run.source(self, node)
+            names.append(name)
+            out.append(pt)
+        self.run.point_of[(self.path_key(), node["id"], "list")] = names
+        return {"list": out}
+
+    def origin(self, node, name="from"):
+        return self.input(node, name, POINT, None, required=False) or (0.0, 0.0)
+
+    def list_series(self, node):
+        start = self.input(node, "start", NUM, 0.0)
+        step = self.input(node, "step", NUM, 1.0)
+        return {"list": [start + step * i for i in range(self.size(node, "count", 5.0))]}
+
+    def list_map(self, node):
+        values = self.input(node, "list", NUMS, None)
+        env = dict(self.env)
+        env["a"] = self.input(node, "a", NUM, 0.0)
+        env["b"] = self.input(node, "b", NUM, 0.0)
+        out = []
+        for i, x in enumerate(values):
+            env["x"], env["i"], env["n"] = x, i, len(values)
+            out.append(AS.eval_expr(field(node, "expr"), env))
+        return {"list": out}
+
+    def list_points_row(self, node):
+        n0, z0 = self.origin(node)
+        dn = self.input(node, "dn", NUM, 1.0)
+        dz = self.input(node, "dz", NUM, 0.0)
+        return self.add_points(node, [(n0 + dn * i, z0 + dz * i)
+                                      for i in range(self.size(node, "count", 5.0))])
+
+    def list_points_arc(self, node):
+        cn, cz = self.origin(node, "center")
+        r = self.input(node, "r", NUM, 1.0)
+        a1 = self.input(node, "a1", NUM, 0.0)
+        a2 = self.input(node, "a2", NUM, 180.0)
+        n = self.size(node, "count", 7.0)
+        full = abs(abs(a2 - a1) - 360.0) < 1e-6
+        step = (a2 - a1) / (n if full else max(n - 1, 1))
+        angles = [AS.math.radians(a1 + step * i) for i in range(n)]
+        return self.add_points(node, [(cn + r * AS.math.cos(a), cz + r * AS.math.sin(a))
+                                      for a in angles])
+
+    def list_points_formula(self, node):
+        n0, z0 = self.origin(node)
+        count = self.size(node, "count", 11.0)
+        env = dict(self.env)
+        env["a"] = self.input(node, "a", NUM, 0.0)
+        env["b"] = self.input(node, "b", NUM, 0.0)
+        out = []
+        for i in range(count):
+            env["i"], env["n"] = i, count
+            out.append((n0 + AS.eval_expr(field(node, "fdn"), env),
+                        z0 + AS.eval_expr(field(node, "fdz"), env)))
+        return self.add_points(node, out)
+
+    def list_points_xy(self, node):
+        n0, z0 = self.origin(node)
+        xs = self.input(node, "dn", NUMS, None, required=False) or [0.0]
+        ys = self.input(node, "dz", NUMS, None, required=False) or [0.0]
+        count = max(len(xs), len(ys))
+        if min(len(xs), len(ys)) not in (1, count):
+            raise GraphError("the lists have %d and %d items" % (len(xs), len(ys)))
+        return self.add_points(node, [(n0 + xs[i % len(xs)], z0 + ys[i % len(ys)])
+                                      for i in range(count)])
+
+    def list_move(self, node):
+        pts = self.input(node, "list", POINTS, None)
+        dn = self.input(node, "dn", NUM, 0.0)
+        dz = self.input(node, "dz", NUM, 0.0)
+        a = AS.math.radians(self.input(node, "angle", NUM, 0.0))
+        pn, pz = self.origin(node, "pivot")
+        mirror = field(node, "mirror") == "yes"
+        out = []
+        for n, z in pts:
+            x, y = n - pn, z - pz
+            if mirror:                  # to the other side of the pivot
+                x = -x
+            x, y = x * AS.math.cos(a) - y * AS.math.sin(a), x * AS.math.sin(a) + y * AS.math.cos(a)
+            out.append((pn + x + dn, pz + y + dz))
+        return self.add_points(node, out)
+
+    def list_join(self, node):
+        wired = sorted((int(p[1:]), p) for (nid, p) in self.wires
+                       if nid == node["id"] and p[1:].isdigit())
+        out, names = [], []
+        for _k, port in wired:
+            got = self.input(node, port, POINTS, None)
+            out += got
+            names += self.names_of(node, port, len(got))
+        if len(out) > MAX_ITEMS:
+            raise GraphError("a list of %d items is over %d" % (len(out), MAX_ITEMS))
+        self.run.point_of[(self.path_key(), node["id"], "list")] = names
+        return {"list": out}
+
+    def names_of(self, node, port, count):
+        """Point names behind a wired port ('' where there is none)."""
+        src = self.wires.get((node["id"], port))
+        got = self.run.point_of.get((self.path_key(),) + src) if src else None
+        if isinstance(got, list):
+            return list(got)
+        return [got or ""] * count
+
+    def list_item(self, node):
+        pts = self.input(node, "list", POINTS, None)
+        k = int(round(self.input(node, "index", NUM, 0.0)))
+        if not -len(pts) <= k < len(pts):
+            raise GraphError("item %d of a list of %d (the first is 0)" % (k, len(pts)))
+        names = self.names_of(node, "list", len(pts))
+        if names[k]:
+            self.run.point_of[(self.path_key(), node["id"], "p")] = names[k]
+        return {"p": pts[k]}
+
+    def list_count(self, node):
+        return {"v": float(len(self.input(node, "list", POINTS, None)))}
+
+    # -- blocks ----------------------------------------------------------
+    def element(self, node):
+        if not self.input(node, "on", NUM, 1.0):
+            return
+        block = field(node, "block")
+        if not block:
+            raise GraphError("choose a block")
+        role = field(node, "role")
+        if role not in ROLES:
+            raise GraphError("unknown role '%s'" % role)
+        pts = self.input(node, "at", POINTS, None, required=False) or [(0.0, 0.0)]
+        angle = self.input(node, "angle", NUM, 0.0)
+        center = self.input(node, "center", POINT, None, required=False)
+        angles = []
+        for n, z in pts:
+            if center is None:
+                angles.append(angle)
+            else:                       # the block's up points away from the centre
+                angles.append(angle - 90.0 + AS.math.degrees(
+                    AS.math.atan2(z - center[1], n - center[0])))
+        name = self.run.name(self, node, {e["name"] for e in self.run.elements})
+        self.run.elements.append({
+            "name": name, "block": str(block), "role": role,
+            "facing": field(node, "facing") or "Up", "points": list(pts), "angles": angles,
+            "yaw": self.input(node, "yaw", NUM, 0.0),
+            "shift": self.input(node, "shift", NUM, 0.0),
+            "layout": self.input(node, "along", LAYOUT, None, required=False),
+            "node": self.top or node["id"], "made_by": self.made_by(node)})
+
     def target_fn(self, node, kinds):
         """(declaration type, fn(n) -> relative value) of the node's target."""
         name = field(node, "target")
@@ -386,9 +604,9 @@ class _Frame:
                        if nid == node["id"] and p[1:].isdigit())
         pts, names = [], []
         for _k, port in wired:
-            src = self.wires[(node["id"], port)]
-            pts.append(self.input(node, port, POINT, None))
-            names.append(self.run.point_of.get((self.path_key(),) + src, ""))
+            got = self.input(node, port, POINTS, None)
+            pts += got
+            names += self.names_of(node, port, len(got))
         need = 2 if kind == "Surface" else 3
         if len(pts) < need:
             raise GraphError("a %s needs at least %d points" % (kind.lower(), need))
@@ -467,6 +685,7 @@ class _Frame:
             raise GraphError("groups nested too deep (a group inside itself?)")
         ins, outs = ports(self.run.asm, node)
         values = {}
+        lists = {}
         for name, typ, default in ins:
             if name == "count":
                 continue
@@ -494,6 +713,8 @@ class _Frame:
                 w = self.wires.get((node["id"], name))
                 if typ == POINT and w is not None:
                     ref = self.run.point_of.get((self.path_key(),) + w)
+                    if isinstance(ref, list):
+                        ref = None
                     for inner in sub.by_id.values():
                         if inner["type"] == "group_in" and ref is not None:
                             self.run.point_of[(sub.path_key(), inner["id"], name)] = ref
@@ -501,7 +722,8 @@ class _Frame:
             result = {}
             outnode = next((n for n in sub.by_id.values() if n["type"] == "group_out"), None)
             for name, typ in outs:
-                if outnode is None:
+                if outnode is None or typ in (NUMS, POINTS) and name.endswith("_all") \
+                        and (outnode["id"], name) not in sub.wires:
                     continue
                 if (outnode["id"], name) in sub.wires:
                     try:
@@ -514,6 +736,21 @@ class _Frame:
             for inp, out in carry.items():
                 if result.get(out) is not None:
                     values[inp] = result[out]
+            for name, typ in outs:          # what every pass gave, as a list
+                base = name[:-4]
+                if name.endswith("_all") and base in result and result[base] is not None:
+                    got = result[base]
+                    lists.setdefault(name, []).extend(got if isinstance(got, list) else [got])
+                    if typ == POINTS:
+                        ref = self.run.point_of.get((self.path_key(), node["id"], base))
+                        names = lists.setdefault(name + "#", [])
+                        names.extend(ref if isinstance(ref, list) else [ref or ""])
+        for name, typ in outs:
+            if name.endswith("_all"):
+                result[name] = lists.get(name, [])
+                if typ == POINTS:
+                    self.run.point_of[(self.path_key(), node["id"], name)] = \
+                        lists.get(name + "#", [])
         return result
 
     def rules(self, node):
@@ -541,7 +778,8 @@ class _Frame:
         for node in self.graph.get("nodes", []):
             if node["type"] in ("point", "polar", "between", "to_level", "meet",
                                 "target", "to_surface", "shape", "ring", "layout",
-                                "group", "rules"):
+                                "group", "rules", "element", "points_row", "points_arc",
+                                "points_formula", "points_xy", "move", "join", "series", "map"):
                 self.outputs(node)
 
 
@@ -556,6 +794,7 @@ class _Run:
         self.links = result["links"]
         self.node_errors = result["node_errors"]
         self.shape_names = set()
+        self.elements = result.setdefault("elements", [])
         self.point_of = {}          # (frame key, node id) -> point name
         self.count = 0
 

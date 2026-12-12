@@ -56,6 +56,29 @@ def spans(layout, lo, hi):
     return out
 
 
+def positions(layout, lo, hi):
+    """[(k, station)] where an element stands: the middle of every piece
+    (length 0: exactly at first + k * step), inside [lo, hi]. Without a layout
+    one element at the start."""
+    if not layout:
+        return [(0, lo)]
+    length = float(layout.get("length") or 0.0)
+    step = float(layout.get("step") or 0.0)
+    first = float(layout.get("first") or 0.0) + length / 2.0
+    count = int(layout.get("count") or 0)
+    if step <= EPS:
+        return [(0, lo + first)] if lo - EPS <= lo + first <= hi + EPS else []
+    out = []
+    k = max(0, int(math.ceil((-first - EPS) / step)))
+    while len(out) < MAX_PIECES and (count <= 0 or k < count):
+        s = lo + first + k * step
+        if s > hi + EPS:
+            break
+        out.append((k, s))
+        k += 1
+    return out
+
+
 def piece_at(layout, s, lo, hi):
     """(k, from, to) of the piece that covers station s, or None (a joint)."""
     for k, a, b in spans(layout, lo, hi):

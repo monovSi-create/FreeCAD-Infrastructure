@@ -68,6 +68,13 @@ class SectionTemplateFeature:
     def onDocumentRestored(self, obj):
         ensure_properties(obj)
 
+    def onChanged(self, obj, prop):
+        if prop != "AssemblyData" or "Restore" in obj.State:
+            return
+        from InfraSolids import Elements as EL
+        for solid in users(obj):
+            EL.sync_block_links(solid)
+
     def __getstate__(self):
         return {"type": self.PROXY_TYPE}
 

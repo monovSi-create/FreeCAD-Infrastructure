@@ -49,11 +49,16 @@ ADD_MENU = (
     ("Logic", ("math", "switch", "switch_point")),
     ("Result", ("shape", "ring")),
     ("Along the axis", ("layout",)),
+    ("Lists", ("points_row", "points_arc", "points_formula", "points_xy", "series", "map",
+               "move", "join", "item", "count")),
+    ("Blocks", ("element",)),
 )
+DEMO_BLOCK = "Demo bolt"
 EXAMPLES = (("Reinforced soil wall", "example_mse_wall"),
             ("Tunnel with segmental lining", "example_tunnel"),
             ("Concrete girder bridge", "example_bridge"),
-            ("Road on terrain", "example_road"))
+            ("Road on terrain", "example_road"),
+            ("Footing with anchor bolts", "example_anchors"))
 PREVIEW_LENGTH = 30.0
 GREY_FILL = QColor(120, 120, 120, 55)
 GREY_LINE = QColor(95, 95, 95)
@@ -86,17 +91,24 @@ class LayoutStrip(QtWidgets.QWidget):
         self.station = 0.0
         self.setCursor(Qt.PointingHandCursor)
 
-    def set_data(self, shapes, length, station):
+    def set_data(self, shapes, elements, length, station):
         groups = {}
-        for sh in shapes:
-            lay = sh.get("layout")
-            key = json.dumps([lay.get(k) for k in ("length", "step", "first", "count")]) if lay else ""
-            groups.setdefault(key, (lay, []))[1].append(sh["name"])
+        for item, is_element in [(sh, False) for sh in shapes] + [(e, True) for e in elements]:
+            lay = item.get("layout")
+            key = json.dumps([lay.get(k) for k in ("length", "step", "first", "count")]
+                             + [is_element]) if lay else json.dumps(is_element)
+            groups.setdefault(key, (lay, [], is_element))[1].append(item["name"])
         self.length, self.station = max(length, 0.1), station
         self.rows = []
-        for lay, names in groups.values():
+        for lay, names, is_element in groups.values():
             label = names[0] if len(names) == 1 else "%s +%d" % (names[0], len(names) - 1)
-            self.rows.append((label, Layout.spans(lay, 0.0, self.length), not lay))
+            if is_element:          # ticks where the blocks stand
+                half = self.length * 0.004
+                spans = [(k, s - half, s + half)
+                         for k, s in Layout.positions(lay, 0.0, self.length)]
+            else:
+                spans = Layout.spans(lay, 0.0, self.length)
+            self.rows.append((label, spans, not lay and not is_element))
         self.update()
 
     def wanted_height(self):
@@ -195,6 +207,7 @@ class NodeDesigner(QtWidgets.QWidget):
         self.target_values = {}         # target -> test value
         self._sources = None
         self._fns = {}                  # target -> fn(n) of the last evaluation
+        self._blocks = {}               # block name -> local shape or None
         self._drag = None
         self._press = None
         self._filling = False
@@ -511,11 +524,98 @@ class NodeDesigner(QtWidgets.QWidget):
             out.append((sh, pts, piece is not None))
         return out
 
+    def laid_out(self):
+        r = self.result or {}
+        return any(x.get("layout") for x in r.get("shapes", []) + r.get("elements", []))
+
+    def block_shape(self, name):
+        if name not in self._blocks:
+            from InfraSolids import Elements as EL
+            blk = EL.find_block(self.template.Document, name)
+            self._blocks[name] = None if blk is None else EL.block_shape(blk)
+        return self._blocks[name]
+
+    def placed_elements(self):
+        """[(element, n, dz, angle, present at this station)]."""
+        out = []
+        s = self.context["s"]
+        for el in self.result.get("elements", []):
+            lay = el.get("layout")
+            k, here, present = 0, s, True
+            if lay:
+                got = Layout.positions(lay, 0.0, self.preview_length())
+                reach = max(float(lay.get("length") or 0.0) / 2.0, 0.25)
+                near = min(got, key=lambda p: abs(p[1] - s)) if got else None
+                present = near is not None and abs(near[1] - s) <= reach + 1e-9
+                if near is not None:
+                    k, here = near
+            try:
+                roll = Layout.roll_angle(lay, k, here + self.station_shift()) if lay else 0.0
+            except AS.ExprError:
+                roll = 0.0
+            pivot = (lay.get("pivot") if lay else None) or (0.0, 0.0)
+            for (n, dz), angle in zip(Layout.rotate(el["points"], roll, pivot), el["angles"]):
+                out.append((el, n, dz, angle + roll, present))
+        return out
+
+    def block_choices(self):
+        """[(label, name, palette entry or None)]: blocks of the document, then
+        the palette blocks that are not in it yet."""
+        from InfraBlocks import Blocks as B
+        from InfraBlocks import Library as L
+        out = [(B.block_title(d), B.block_title(d), None)
+               for d in B.definitions(self.template.Document)]
+        have = {c[1] for c in out}
+        for e in L.load_entries():
+            title = e.get("title") or e.get("object")
+            if title not in have:
+                out.append(("%s  (palette)" % title, title, e))
+        return out
+
+    def choose_block(self, nid, name, entry=None):
+        """Put a block into a node; a palette block is copied into the document."""
+        if entry is not None:
+            from InfraBlocks import Blocks as B
+            from InfraBlocks import Library as L
+            doc = self.template.Document
+            try:
+                blk = L.resolve(entry)
+                if blk is None:
+                    raise ValueError("the palette file no longer has this block")
+                doc.openTransaction("Import block")
+                name = B.block_title(B.import_definition(blk, doc))
+                doc.commitTransaction()
+            except Exception as e:
+                self.set_status("Block: %s" % e)
+                return False
+        self._blocks = {}
+        return self.set_field(nid, "block", name)
+
+    def demo_block(self):
+        """A bolt for the example: a 40 mm rod standing 600 mm up."""
+        from InfraSolids import Elements as EL
+        from InfraBlocks import Blocks as B
+        doc = self.template.Document
+        if EL.find_block(doc, DEMO_BLOCK) is None:
+            doc.openTransaction("Demo block")
+            rod = doc.addObject("Part::Cylinder", "DemoBolt")
+            rod.Radius, rod.Height = 20.0, 600.0
+            rod.Label = DEMO_BLOCK
+            B.make_block(rod, DEMO_BLOCK, material="Steel-Generic", unit="mm")
+            doc.recompute()
+            try:
+                rod.ViewObject.Visibility = False
+            except Exception:
+                pass
+            doc.commitTransaction()
+        self._blocks = {}
+
     def _update_strip(self):
         shapes = self.result["shapes"]
-        show = self.mode == MODE_TEST and any(sh.get("layout") for sh in shapes)
+        show = self.mode == MODE_TEST and self.laid_out()
         if show:
-            self.strip.set_data(shapes, self.preview_length(), self.context["s"])
+            self.strip.set_data(shapes, self.result.get("elements", []),
+                                self.preview_length(), self.context["s"])
             self._stage.place_strip()
         self.strip.setVisible(show)
 
@@ -527,7 +627,7 @@ class NodeDesigner(QtWidgets.QWidget):
         groups = self.asm.get("groups", {})
         path = [self.template.Label] + [groups[g].get("title", g) for g in self.scope]
         text = "  >  ".join(path) + ("   (not saved)" if self.dirty else "")
-        if any(sh.get("layout") for sh in (self.result or {}).get("shapes", [])):
+        if self.laid_out():
             # dashed contours are the ones that have no piece at this station
             text += "      section at station %g m" % self.context["s"]
         self._crumb.setText(text)
@@ -682,6 +782,8 @@ class NodeDesigner(QtWidgets.QWidget):
                 return
         self.scope, self.selected = [], []
         self.test_length = None
+        if builder == "example_anchors":
+            self.demo_block()
         self.push(getattr(GE, builder)(), "Example loaded. Double click a custom node to see "
                                           "inside; Tab = test the construction.")
         QtCore.QTimer.singleShot(30, self.fit_all)
@@ -896,6 +998,43 @@ class NodeDesigner(QtWidgets.QWidget):
             f.addRow("Name", self._line(G.field(node, "name"),
                                         lambda s: self.set_field(nid, "name", s),
                                         "Name of the point / contour; elements can hang on a point by it"))
+        if "block" in names:
+            choices = self.block_choices()
+            combo = QtWidgets.QComboBox()
+            combo.addItem("(choose)")
+            for label, name, _e in choices:
+                combo.addItem(label)
+            current = G.field(node, "block")
+            found = [i for i, c in enumerate(choices) if c[1] == current]
+            if found:
+                combo.setCurrentIndex(found[0] + 1)
+            elif current:
+                combo.addItem("%s  (missing)" % current)
+                combo.setCurrentIndex(combo.count() - 1)
+
+            def picked(i, choices=choices):
+                if 0 < i <= len(choices):
+                    c = choices[i - 1]
+                    QtCore.QTimer.singleShot(0, lambda: self.choose_block(nid, c[1], c[2]))
+            combo.activated[int].connect(picked)
+            f.addRow("Block", combo)
+            f.addRow("Role", self._combo(list(G.ROLES), G.field(node, "role"),
+                                         lambda s: self.set_field(nid, "role", s)))
+            f.addRow("Its Z points", self._combo(list(G.FACINGS), G.field(node, "facing"),
+                                                 lambda s: self.set_field(nid, "facing", s)))
+            if not choices:
+                hint = QtWidgets.QLabel("No blocks yet: make one with 'Make block' or add it "
+                                        "to the palette.")
+                hint.setWordWrap(True)
+                v.addWidget(hint)
+        if "fdn" in names:
+            for key, label in (("fdn", "dn(i) ="), ("fdz", "dz(i) =")):
+                f.addRow(label, self._line(G.field(node, key),
+                                           lambda s, k=key: self.set_field(nid, k, s or "0"),
+                                           "Point number i from 0, n points; a, b, parameters"))
+        if "mirror" in names:
+            f.addRow("Mirror", self._combo(["no", "yes"], G.field(node, "mirror"),
+                                           lambda s: self.set_field(nid, "mirror", s)))
         if "roll" in names:
             f.addRow("Roll, deg", self._line(G.field(node, "roll"),
                                              lambda s: self.set_field(nid, "roll", s or "0"),
@@ -933,11 +1072,11 @@ class NodeDesigner(QtWidgets.QWidget):
                 label = QtWidgets.QLabel("<i>from %s</i>" % (NodeView._title(self.asm, src)
                                                              if src else "?"))
                 f.addRow(name, label)
-            elif typ == G.NUM:
+            elif typ in (G.NUM, G.NUMS):
                 e = self._line(node.get("values", {}).get(name),
                                lambda s, p=name: self.set_input(nid, p, s),
                                "Number or expression of parameters")
-                e.setPlaceholderText(_fmt(default))
+                e.setPlaceholderText(_fmt(default) if default is not None else "")
                 label = {"on": "on (condition)", "count": "count (repeat)"}.get(name, name)
                 if t == "layout":
                     label = {"length": "piece length, m", "step": "step, m",
@@ -953,7 +1092,7 @@ class NodeDesigner(QtWidgets.QWidget):
                 f.addRow(label, e)
             elif name == "along":
                 f.addRow("along", QtWidgets.QLabel("<i>continuous</i>"))
-            elif t != "shape":
+            elif t not in ("shape", "join"):
                 f.addRow(name, QtWidgets.QLabel("<i>not connected</i>"))
         if t == "group":
             self._group_form(v, node, gname)
@@ -1012,7 +1151,8 @@ class NodeDesigner(QtWidgets.QWidget):
         name = QtWidgets.QLineEdit()
         name.setPlaceholderText("name")
         kind = QtWidgets.QComboBox()
-        kind.addItems([G.TYPE_NAMES[t] for t in (G.NUM, G.POINT, G.LAYOUT)])
+        types = (G.NUM, G.POINT, G.LAYOUT, G.NUMS, G.POINTS)
+        kind.addItems([G.TYPE_NAMES[t] for t in types])
         row.addWidget(name, 1)
         row.addWidget(kind)
         v.addLayout(row)
@@ -1021,7 +1161,7 @@ class NodeDesigner(QtWidgets.QWidget):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(lambda _c=False, s=side: self.add_port(
                 s, name.text().strip(),
-                (G.NUM, G.POINT, G.LAYOUT)[kind.currentIndex()]))
+                types[kind.currentIndex()]))
             row.addWidget(b)
         v.addLayout(row)
         return box
@@ -1190,13 +1330,24 @@ class NodeDesigner(QtWidgets.QWidget):
             for c, text in enumerate((sh["name"], sh.get("fill", ""), size,
                                       Layout.describe(sh.get("layout")))):
                 table.setItem(row, c, QtWidgets.QTableWidgetItem(text))
+        for el in r.get("elements", []):
+            row = table.rowCount()
+            table.insertRow(row)
+            for c, text in enumerate((el["name"], el["block"], "%d pcs" % len(el["points"]),
+                                      Layout.describe(el.get("layout")))):
+                table.setItem(row, c, QtWidgets.QTableWidgetItem(text))
         self._props_scroll.setWidget(table)
 
     # ============================================================ problems
     def _fill_problems(self):
         self._problems.clear()
         r = self.result
-        for p in AS.check_result(r):
+        missing = ["block '%s' is not in the document" % el["block"]
+                   for el in r.get("elements", []) if self.block_shape(el["block"]) is None]
+        probs = AS.check_result(r)
+        if r.get("elements"):           # blocks alone are something to build
+            probs = [p for p in probs if "nothing" not in p.lower() or r["shapes"]]
+        for p in probs + sorted(set(missing)):
             it = QtWidgets.QListWidgetItem(p)
             it.setForeground(QBrush(QColor(210, 30, 30)))
             nid = next((k for k, m in r.get("node_errors", {}).items() if m == p), None)
@@ -1214,6 +1365,14 @@ class NodeDesigner(QtWidgets.QWidget):
     # ============================================================ drawing
     def _xy(self, n, dz):
         return QPointF(n, -dz)
+
+    def _marked_elements(self):
+        chosen = {(self.scope_name, nid) for nid in self.selected}
+        if self.mode != MODE_NODES:
+            return set()
+        return {e["name"] for e in self.result.get("elements", [])
+                if not chosen.isdisjoint(e["made_by"])
+                or not chosen.isdisjoint((e.get("layout") or {}).get("made_by") or ())}
 
     def _highlighted(self):
         """(point names, shape indices) made by the selected nodes."""
@@ -1271,6 +1430,7 @@ class NodeDesigner(QtWidgets.QWidget):
             if k in mark_shapes:
                 item.setZValue(3)       # over the neighbours it shares edges with
         self._draw_targets(sc, grey)
+        self._draw_elements(sc, grey)
         for name, (n, dz) in r["points"].items():
             marked = name in mark_pts
             color = MARK if marked else (GREY_POINT if grey else QColor(30, 100, 210))
@@ -1285,6 +1445,34 @@ class NodeDesigner(QtWidgets.QWidget):
                 t.setTransform(QtGui.QTransform().translate(5, -14))
                 t.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
                 t.setZValue(6)
+
+    def _draw_elements(self, sc, grey):
+        from InfraSolids import Elements as EL
+        marked = self._marked_elements()
+        for el, n, dz, angle, present in self.placed_elements():
+            shape = self.block_shape(el["block"])
+            color = MARK if el["name"] in marked else (
+                GREY_LINE if grey else QColor(30, 110, 110))
+            pen = QPen(color, 2.2 if el["name"] in marked else 1.4)
+            pen.setCosmetic(True)
+            if not present:
+                pen.setStyle(Qt.DashLine)
+            path = QtGui.QPainterPath()
+            outline = [] if shape is None or shape.isNull() else \
+                EL.section_outline(shape, angle, el["yaw"], el["facing"])
+            if outline:
+                path.moveTo(self._xy(n + outline[0][0], dz + outline[0][1]))
+                for a, b in outline[1:]:
+                    path.lineTo(self._xy(n + a, dz + b))
+                path.closeSubpath()
+            fill = QColor(color)
+            fill.setAlpha(90 if present else 0)
+            item = sc.addPath(path, pen, QBrush(fill))
+            item.setZValue(4)
+            dot = sc.addEllipse(-2.5, -2.5, 5, 5, QPen(color), QBrush(Qt.NoBrush))
+            dot.setPos(self._xy(n, dz))
+            dot.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+            dot.setZValue(6)
 
     def _draw_targets(self, sc, grey):
         """The ground line / level / axis of every target at this station."""
@@ -1412,7 +1600,8 @@ class NodeDesigner(QtWidgets.QWidget):
         """A Point node at (n, dz), hanging on the selected point."""
         anchor = self.sel_point
         src = self.result["sources"].get(anchor) if anchor else None
-        hang = bool(src) and src.get("group") is None and not src.get("loop")
+        hang = bool(src) and src.get("group") is None and not src.get("loop") \
+            and G.node_by_id(self.asm["graph"], src["node"])["type"] in GE.POINT_TYPES
         values = {"dn": n, "dz": dz}
         pos = [0.0, 0.0]
         if hang:

@@ -93,6 +93,10 @@ def add_node(asm, scope, ntype, pos=(0.0, 0.0), values=None, fields=None):
         f["name"] = unique_name(g, base)
     if ntype in ("shape", "ring") and not (fields or {}).get("name"):
         f["name"] = unique_name(g, "Body" if ntype == "shape" else "Ring")
+    base_name = {"points_row": "Q", "points_arc": "C", "points_formula": "F",
+                 "points_xy": "N", "move": "V", "element": "E"}.get(ntype)
+    if base_name and not (fields or {}).get("name"):
+        f["name"] = unique_name(g, base_name)
     if ntype in ("target", "to_surface") and not f.get("target"):
         kinds = TG.TYPES if ntype == "target" else ("surface", "elevation")
         f["target"] = next((n for n, d in (a.get("targets") or {}).items()
@@ -141,7 +145,7 @@ def connect(asm, scope, src, out, dst, inp):
     g = G.scope_of(a, scope)
     t_out = port_type(a, scope, src, out, True)
     t_in = port_type(a, scope, dst, inp, False)
-    if t_out != t_in:
+    if t_out != t_in and G.LIST_OF.get(t_out) != t_in:
         raise EditError("a %s cannot feed a %s input" % (G.TYPE_NAMES[t_out], G.TYPE_NAMES[t_in]))
     if _reaches(g, dst, src):
         raise EditError("that wire would close a loop (use a repeated group)")
@@ -181,7 +185,7 @@ def set_value(asm, scope, nid, port, value):
 def set_field(asm, scope, nid, name, value):
     a = copy.deepcopy(asm)
     n = _node(a, scope, nid)
-    if name in ("expr", "value", "roll"):
+    if name in ("expr", "value", "roll", "fdn", "fdz"):
         check_expr(value)
     n.setdefault("fields", {})[name] = value
     return a
@@ -494,7 +498,7 @@ def _map_strings(asm, fn):
                 if isinstance(v, str):
                     values[k] = fn(v)
             f = n.get("fields", {})
-            for k in ("expr", "value", "roll"):
+            for k in ("expr", "value", "roll", "fdn", "fdz"):
                 if isinstance(f.get(k), str):
                     f[k] = fn(f[k])
 
@@ -524,7 +528,8 @@ def param_users(asm, name):
     for _s, g in _all_graphs(asm):
         for n in g["nodes"]:
             texts = [v for v in n.get("values", {}).values() if isinstance(v, str)]
-            texts += [n.get("fields", {}).get(k) for k in ("expr", "value", "roll")]
+            texts += [n.get("fields", {}).get(k)
+                      for k in ("expr", "value", "roll", "fdn", "fdz")]
             if n.get("fields", {}).get("param") == name or any(
                     isinstance(t, str) and name in TE.names_in(t) for t in texts):
                 n_users += 1
@@ -889,4 +894,39 @@ def example_road():
              ["n4", "p", "n10", "p1"], ["n2", "p", "n10", "p2"], ["n1", "p", "n10", "p3"],
              ["n3", "p", "n10", "p4"], ["n5", "p", "n10", "p5"]]
     a["graph"]["nodes"], a["graph"]["wires"] = nodes, wires
+    return a
+
+
+def example_anchors(block="Demo bolt"):
+    """A strip footing with rows of anchor bolts: a list of points feeds a
+    block element, repeated along the axis; the bolts cut their holes."""
+    a = new_template()
+    a["params"] = {
+        "width": _param(1.6, 0.8, 4.0, "footing width"),
+        "height": _param(1.0, 0.5, 2.0, "footing height"),
+        "bolts": _param(4, 2, 8, "bolts across"),
+        "edge": _param(0.25, 0.1, 0.6, "from the bolt row to the edge"),
+        "spacing": _param(2.0, 0.5, 6.0, "distance between bolt rows"),
+    }
+    a["graph"]["nodes"] = [
+        _node_record("n1", "point", 0, 0, {"dn": "-width / 2"}, name="A"),
+        _node_record("n2", "point", 230, 0, {"dn": "width"}, name="B"),
+        _node_record("n3", "point", 460, 0, {"dz": "-height"}, name="C"),
+        _node_record("n4", "point", 230, 140, {"dz": "-height"}, name="D"),
+        _node_record("n5", "shape", 700, 0, name="Footing", kind="Solid", fill="Concrete",
+                     properties=""),
+        _node_record("n6", "points_row", 230, 300,
+                     {"dn": "(width - 2 * edge) / (bolts - 1)", "count": "bolts"}, name="Q"),
+        _node_record("n7", "point", 0, 300, {"dn": "-width / 2 + edge", "dz": -0.4}, name="O"),
+        _node_record("n8", "layout", 230, 500, {"step": "spacing", "first": "spacing / 2"},
+                     roll="0"),
+        _node_record("n9", "element", 500, 340, name="Bolts", block=block, role="Both",
+                     facing="Up"),
+    ]
+    a["graph"]["wires"] = [
+        ["n1", "p", "n2", "from"], ["n2", "p", "n3", "from"], ["n1", "p", "n4", "from"],
+        ["n1", "p", "n5", "p1"], ["n2", "p", "n5", "p2"], ["n3", "p", "n5", "p3"],
+        ["n4", "p", "n5", "p4"], ["n7", "p", "n6", "from"], ["n6", "list", "n9", "at"],
+        ["n8", "layout", "n9", "along"]]
+    a["view"] = {"length": 8.0}
     return a

@@ -30,6 +30,7 @@ from FreeCAD import Vector
 
 from InfraSolids import PathFrames as PF
 from InfraSolids import Assembly as AS
+from InfraSolids import Elements as EL
 from InfraSolids import Layout
 from InfraSolids import TargetSources as TS
 
@@ -311,6 +312,11 @@ class ProfileSolidFeature:
             return Part.Shape()
         return solids[0] if len(solids) == 1 else Part.makeCompound(solids)
 
+    def onChanged(self, obj, prop):
+        # a solid depends on the block definitions its template places
+        if prop in ("Template", "AssemblyData") and "Restore" not in obj.State:
+            EL.sync_block_links(obj)
+
     def __getstate__(self):
         return {"type": self.PROXY_TYPE}
 
@@ -390,9 +396,15 @@ def _build_assembly(obj, prof, assembly, pieces):
                 run.append((f, sh, Layout.rotate(sh["points"], angle, pivot)))
         loft(name, run, piece)
 
+    elements = {}                   # block element name -> its layout
+    used = []                       # the thinned pieces of the path
     for frames in pieces:
         frames = _thin(frames, MAX_SECTIONS)
+        used.append(frames)
         results = [evaluate(f) for f in frames]
+        for r in results:
+            for el in r.get("elements", []):
+                elements.setdefault(el["name"], el["layout"])
         names = {}                    # name -> layout of its first contour
         for r in results:
             for sh in r["shapes"]:
@@ -422,6 +434,14 @@ def _build_assembly(obj, prof, assembly, pieces):
                 build_run(name, [ends_of[0]] + inside + [ends_of[1]], piece=k,
                           angle=Layout.roll_angle(layout, k, a + st),
                           pivot=layout.get("pivot") or (0.0, 0.0))
+    copies = EL.build(obj, prof, elements, evaluate, lo, hi, used, st, on, oz, problems)
+    tools = [c for c, role, _i in copies if role in ("Cut", "Both")]
+    if tools:
+        EL.cut(solids, info, tools, problems)
+    for copy, role, item in copies:
+        if role in ("Separate", "Both"):
+            solids.append(copy)
+            info.append(item)
     obj.ShapeInfo = json.dumps(info)
     obj.BuildProblems = problems
     if problems:
