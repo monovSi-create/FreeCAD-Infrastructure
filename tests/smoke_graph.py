@@ -4,6 +4,7 @@
 # templates, and a solid built from a graph template.
 import copy
 import json
+import math
 import os
 import shutil
 import sys
@@ -17,6 +18,7 @@ import FreeCAD as App
 from InfraSolids import Assembly as AS
 from InfraSolids import Graph as G
 from InfraSolids import GraphEdit as GE
+from InfraSolids import TemplateEdit as TE
 
 failures = []
 
@@ -335,6 +337,113 @@ d.refresh()
 check(len(d.asm["groups"]) == 2 and not d.result["errors"], "make a custom node")
 d.save()
 check(not d.dirty and "Toe point" in tpl.AssemblyData, "save")
+d.close()
+App.closeDocument(doc.Name)
+
+print("[10] longitudinal layout: pieces, roll, ring segments, solids")
+from InfraSolids import Layout as L
+lay = {"length": 1.4, "step": 1.5, "first": 0.0, "count": 0, "roll": "30 if k % 2 else 0",
+       "pivot": (0.0, 0.0), "env": {}}
+got = L.spans(lay, 0.0, 4.0)
+check([g[0] for g in got] == [0, 1, 2] and abs(got[2][2] - 4.0) < 1e-9, "pieces cut at the end")
+check(L.piece_at(lay, 1.45, 0.0, 4.0) is None and L.piece_at(lay, 1.6, 0.0, 4.0)[0] == 1,
+      "a joint has no piece")
+check(L.spans(None, 2.0, 5.0) == [(0, 2.0, 5.0)], "no layout = continuous")
+half = dict(lay, length=1.0, step=10.0, first=-0.5)
+check([(round(a, 2), round(b, 2)) for _k, a, b in L.spans(half, 0.0, 20.0)]
+      == [(0.0, 0.5), (9.5, 10.5), (19.5, 20.0)], "pieces centred on the joints")
+check(L.roll_angle(lay, 0) == 0.0 and L.roll_angle(lay, 1) == 30.0, "roll by piece number")
+p = L.rotate([(1.0, 0.0)], 90.0)[0]
+check(abs(p[0]) < 1e-9 and abs(p[1] - 1.0) < 1e-9, "rotation is counter-clockwise")
+a = GE.new_template()
+a, rid = GE.add_node(a, None, "ring", values={"r_in": 2.0, "r_out": 3.0, "a2": 90.0})
+r = AS.evaluate(a, {"s": 0.0, "grade": 0.0, "z": 0.0})
+area = abs(AS.polygon_area(r["shapes"][0]["points"]))
+check(abs(area - math.pi * 5 / 4) < 0.02, "a ring segment has the area of a quarter ring")
+a, rid = GE.add_node(a, None, "ring", values={"r_in": 3.0, "r_out": 2.0})
+check(AS.evaluate(a, {})["node_errors"], "wrong radii are reported")
+a = GE.new_template()
+a, nid = GE.add_node(a, None, "point", values={"dn": "sqrt(-1)"})
+check(AS.evaluate(a, {})["errors"], "a math error is a message, not a crash")
+
+for builder in (GE.example_tunnel, GE.example_bridge):
+    ex = builder()
+    r = AS.evaluate(ex, {"s": 0.0, "grade": 0.0, "z": 0.0})
+    check(not AS.check_result(r), "%s builds" % builder.__name__)
+    bad = [c for c in TE.run_cases(ex, TE.get_cases(ex)) if c["problems"]]
+    check(not bad, "%s at the parameter limits" % builder.__name__)
+
+from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
+from InfraProfile.ProfileFeature import make_profile
+from InfraSolids.SolidFeatures import make_profile_solid
+doc = App.newDocument("Layouts")
+ax = make_infra_alignment("A", "Alignment")
+ax.Points = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
+ax.StartStation = 100.0
+doc.recompute()
+prof = make_profile(ax, "P")
+prof.PVIPoints = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
+doc.recompute()
+
+
+def built(assembly, to):
+    tpl = STW.make_template(doc, assembly=assembly, label="X")
+    so = make_profile_solid(prof, [])
+    so.Template = tpl
+    so.LimitRange, so.FromStation, so.ToStation = True, 100.0, 100.0 + to
+    doc.recompute()
+    return so, json.loads(so.ShapeInfo)
+
+
+so, info = built(GE.example_bridge(), 72.0)
+names = [i["name"] for i in info]
+check(names.count("Deck") == 3 and names.count("Girder2") == 3 and names.count("Pier") == 4,
+      "bridge: 3 spans, a pier at every joint")
+deck = [i for i in info if i["name"] == "Deck"]
+check(all(abs(i["volume"] - 10 * 0.25 * 23.96) < 0.01 for i in deck), "deck slab volume")
+piers = [i for i in info if i["name"] == "Pier"]
+check(abs(piers[0]["volume"] - 24.0 * 0.6) < 0.01 and abs(piers[1]["volume"] - 24.0 * 1.2) < 0.01,
+      "end piers are cut by the range")
+check(all(s.isValid() for s in so.Shape.Solids), "bridge solids are valid")
+
+so, info = built(GE.example_tunnel(), 6.0)
+segs = [i for i in info if i["name"] == "Segment1"]
+check(len(segs) == 4 and [i["piece"] for i in segs] == [0, 1, 2, 3], "tunnel: 4 rings")
+check(len(so.Shape.Solids) == 4 * 6 + 1, "segments and the slab")
+
+
+def centre_of(name, piece):
+    k = [i for i, x in enumerate(info) if x["name"] == name and x.get("piece") == piece][0]
+    c = so.Shape.Solids[k].CenterOfMass
+    return math.degrees(math.atan2(c.z - 1.8, -c.y))
+
+
+turn = (centre_of("Segment1", 1) - centre_of("Segment1", 0)) % 360.0
+check(abs(turn - 30.0) < 0.1, "every other ring is turned by 30 degrees (%.2f)" % turn)
+check(abs(centre_of("Segment1", 2) - centre_of("Segment1", 0)) < 0.1, "the third ring is not")
+App.closeDocument(doc.Name)
+
+doc = App.newDocument("LayoutUI")
+d = NodeDesigner(STW.make_template(doc, label="Ring"))
+d.resize(1400, 800)
+d.show()
+d.push(GE.example_tunnel())
+d.selected = ["n21"]
+d.refresh()
+check(len(d._highlighted()[1]) == 6, "the layout node highlights the segments it lays out")
+check(d.strip.isHidden(), "no strip in the nodes mode")
+d.toggle_mode()
+settle()
+check(not d.strip.isHidden() and len(d.strip.rows) == 2, "test mode: strip of the layouts")
+d.set_station(1.495)
+d.refresh()
+present = [ok for sh, _p, ok in d.placed_shapes() if sh["name"].startswith("Segment")]
+check(present and not any(present), "in a joint the segments are absent")
+d.set_station(1.6)
+d.refresh()
+seg = [(sh["points"], p) for sh, p, ok in d.placed_shapes() if sh["name"] == "Segment1" and ok]
+check(seg and abs(seg[0][0][0][0] - seg[0][1][0][0]) > 0.5, "ring 1 is shown turned")
+d.dirty = False             # or closing asks "save?" and nobody answers
 d.close()
 App.closeDocument(doc.Name)
 

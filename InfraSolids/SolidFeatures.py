@@ -30,6 +30,7 @@ from FreeCAD import Vector
 
 from InfraSolids import PathFrames as PF
 from InfraSolids import Assembly as AS
+from InfraSolids import Layout
 
 MAX_SECTIONS = 2000
 MAX_COPIES = 5000
@@ -280,52 +281,88 @@ def _build_assembly(obj, prof, assembly, pieces):
     overrides = _json(obj.AssemblyOverrides, {})
     on, oz = section_offset(obj)
     solids, info = [], []
+    st = _start(prof)
+    ends = [f.s for frames in pieces for f in (frames[0], frames[-1])]
+    lo, hi = (min(ends), max(ends)) if ends else (0.0, 0.0)
+
+    def loft(name, run, piece=None):
+        """run: [(frame, shape dict, points)] of one solid."""
+        if len(run) < 2:
+            return
+        first = run[0][1]
+        kind = first.get("kind", "Solid")
+        wires = []
+        for f, _sh, pts in run:
+            ring = [f.point(n + on, dz + oz) for n, dz in pts]
+            wires.append(Part.makePolygon(ring if kind == "Surface" else ring + [ring[0]]))
+        solid = Part.makeLoft(wires, kind == "Solid", True)
+        try:
+            if kind == "Solid" and solid.Volume < 0:
+                solid.reverse()
+        except Exception:
+            pass
+        solids.append(solid)
+        try:
+            measure = abs(float(solid.Volume)) if kind == "Solid" else 0.0
+            area = float(solid.Area) if kind != "Solid" else 0.0
+        except Exception:
+            measure = area = 0.0
+        item = {"name": name, "kind": kind, "fill": first["fill"],
+                "properties": first["properties"],
+                "from_s": run[0][0].s + st, "to_s": run[-1][0].s + st,
+                "volume": measure, "area": area}
+        if piece is not None:
+            item["piece"] = piece
+        info.append(item)
+
+    def build_run(name, pairs, piece=None, angle=0.0, pivot=(0.0, 0.0)):
+        """pairs: [(frame, result)]; a change of the vertex count or a frame
+        without the shape ends the solid."""
+        run = []
+        for f, r in pairs:
+            sh = next((x for x in r["shapes"] if x["name"] == name), None)
+            if sh is None or (run and (len(sh["points"]) != len(run[-1][1]["points"])
+                                       or sh.get("kind") != run[-1][1].get("kind"))):
+                loft(name, run, piece)
+                run = []
+            if sh is not None:
+                run.append((f, sh, Layout.rotate(sh["points"], angle, pivot)))
+        loft(name, run, piece)
+
     for frames in pieces:
         frames = _thin(frames, MAX_SECTIONS)
         results = [AS.evaluate(assembly, _frame_context(prof, f), overrides)
                    for f in frames]
-        names = []
+        names = {}                    # name -> layout of its first contour
         for r in results:
             for sh in r["shapes"]:
                 if sh["name"] not in names:
-                    names.append(sh["name"])
-        for name in names:
-            run = []                      # [(frame, shape dict)]
-            def flush():
-                if len(run) >= 2:
-                    first = run[0][1]
-                    kind = first.get("kind", "Solid")
-                    wires = []
-                    for f, sh in run:
-                        ring = [f.point(n + on, dz + oz)
-                                for n, dz in sh["points"]]
-                        wires.append(Part.makePolygon(ring if kind == "Surface" else ring + [ring[0]]))
-                    solid = Part.makeLoft(wires, kind == "Solid", True)
-                    try:
-                        if kind == "Solid" and solid.Volume < 0:
-                            solid.reverse()
-                    except Exception:
-                        pass
-                    solids.append(solid)
-                    try:
-                        measure = abs(float(solid.Volume)) if kind == "Solid" else 0.0
-                        area = float(solid.Area) if kind != "Solid" else 0.0
-                    except Exception:
-                        measure = area = 0.0
-                    info.append({"name": name, "kind": kind, "fill": first["fill"],
-                                 "properties": first["properties"],
-                                 "from_s": run[0][0].s + _start(prof),
-                                 "to_s": run[-1][0].s + _start(prof),
-                                 "volume": measure, "area": area})
-                del run[:]
-            for f, r in zip(frames, results):
-                sh = next((x for x in r["shapes"] if x["name"] == name), None)
-                if sh is None or (run and (len(sh["points"]) != len(run[-1][1]["points"])
-                                           or sh.get("kind") != run[-1][1].get("kind"))):
-                    flush()
-                if sh is not None:
-                    run.append((f, sh))
-            flush()
+                    names[sh["name"]] = sh.get("layout")
+        for name, layout in names.items():
+            if not layout:
+                build_run(name, list(zip(frames, results)))
+                continue
+            if prof.ProfileKind != "Function":
+                raise ValueError("pieces along the axis need a Function profile")
+            a0, b0 = frames[0].s, frames[-1].s
+            for k, a, b in Layout.spans(layout, lo, hi):
+                a, b = max(a, a0), min(b, b0)
+                if b - a <= Layout.EPS:
+                    continue
+                # the ends of the piece, and every sample of the path between
+                ends_of = []
+                for s, own in ((a, frames[0]), (b, frames[-1])):
+                    if abs(s - own.s) < 1e-9:
+                        ends_of.append((own, results[0 if own is frames[0] else -1]))
+                    else:
+                        f = PF.profile_frames_at(prof, [s], obj.Orientation)[0]
+                        ends_of.append((f, AS.evaluate(assembly, _frame_context(prof, f),
+                                                       overrides)))
+                inside = [(f, r) for f, r in zip(frames, results)
+                          if a + 1e-6 < f.s < b - 1e-6]
+                build_run(name, [ends_of[0]] + inside + [ends_of[1]], piece=k,
+                          angle=Layout.roll_angle(layout, k, a + st),
+                          pivot=layout.get("pivot") or (0.0, 0.0))
     obj.ShapeInfo = json.dumps(info)
     if not solids:
         return Part.Shape()

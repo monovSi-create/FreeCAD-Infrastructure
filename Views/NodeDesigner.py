@@ -32,6 +32,7 @@ from PySide2.QtGui import QPen, QBrush, QColor, QFont
 from InfraSolids import Assembly as AS
 from InfraSolids import Graph as G
 from InfraSolids import GraphEdit as GE
+from InfraSolids import Layout
 from InfraSolids import TemplateEdit as TE
 from Views.NodeCanvas import NodeView
 from Views.TemplateDesigner import TemplateCanvas, _Scene, _fill_color, _fmt, _parse
@@ -45,8 +46,13 @@ ADD_MENU = (
     ("Inputs", ("number", "param", "context", "index")),
     ("Geometry", ("point", "polar", "between", "to_level", "meet", "coords")),
     ("Logic", ("math", "switch", "switch_point")),
-    ("Result", ("shape",)),
+    ("Result", ("shape", "ring")),
+    ("Along the axis", ("layout",)),
 )
+EXAMPLES = (("Reinforced soil wall", "example_mse_wall"),
+            ("Tunnel with segmental lining", "example_tunnel"),
+            ("Concrete girder bridge", "example_bridge"))
+PREVIEW_LENGTH = 30.0
 GREY_FILL = QColor(120, 120, 120, 55)
 GREY_LINE = QColor(95, 95, 95)
 GREY_POINT = QColor(130, 130, 130)
@@ -61,19 +67,100 @@ class GeometryCanvas(TemplateCanvas):
     pass
 
 
+class LayoutStrip(QtWidgets.QWidget):
+    """Test mode: what lies where along the axis, one row per layout; a click
+    moves the station."""
+
+    ROW = 15
+    LEFT = 110
+
+    def __init__(self, designer, parent=None):
+        super().__init__(parent)
+        self.designer = designer
+        self.rows = []              # [(label, [(k, from, to)], continuous)]
+        self.length = PREVIEW_LENGTH
+        self.station = 0.0
+        self.setCursor(Qt.PointingHandCursor)
+
+    def set_data(self, shapes, length, station):
+        groups = {}
+        for sh in shapes:
+            lay = sh.get("layout")
+            key = json.dumps([lay.get(k) for k in ("length", "step", "first", "count")]) if lay else ""
+            groups.setdefault(key, (lay, []))[1].append(sh["name"])
+        self.length, self.station = max(length, 0.1), station
+        self.rows = []
+        for lay, names in groups.values():
+            label = names[0] if len(names) == 1 else "%s +%d" % (names[0], len(names) - 1)
+            self.rows.append((label, Layout.spans(lay, 0.0, self.length), not lay))
+        self.update()
+
+    def wanted_height(self):
+        return self.ROW * len(self.rows) + 18
+
+    def _x(self, s):
+        return self.LEFT + (self.width() - self.LEFT - 10) * s / self.length
+
+    def paintEvent(self, event):
+        p = QtGui.QPainter(self)
+        p.fillRect(self.rect(), QColor(255, 255, 255, 232))
+        p.setPen(QColor(150, 150, 150))
+        p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        p.setFont(QFont("Arial", 8))
+        for row, (label, spans, continuous) in enumerate(self.rows):
+            y = 3 + row * self.ROW
+            p.setPen(QColor(40, 40, 40))
+            p.drawText(QRectF(6, y, self.LEFT - 10, self.ROW), Qt.AlignVCenter,
+                       p.fontMetrics().elidedText(label, Qt.ElideRight, self.LEFT - 10))
+            color = QColor(120, 150, 190) if continuous else QColor(190, 120, 60)
+            for k, a, b in spans:
+                r = QRectF(self._x(a), y + 2, max(self._x(b) - self._x(a) - 1, 1.0), self.ROW - 4)
+                p.fillRect(r, color.darker(112) if k % 2 else color)
+        y = 3 + len(self.rows) * self.ROW
+        p.setPen(QColor(90, 90, 90))
+        p.drawText(QRectF(self.LEFT, y, 60, 14), Qt.AlignLeft, "0")
+        p.drawText(QRectF(self.width() - 90, y, 80, 14), Qt.AlignRight, "%g m" % self.length)
+        p.setPen(QPen(QColor(220, 30, 30), 1.5))
+        x = self._x(min(max(self.station, 0.0), self.length))
+        p.drawLine(QPointF(x, 1), QPointF(x, y))
+        p.end()
+
+    def _pick(self, event):
+        span = self.width() - self.LEFT - 10
+        if span > 0:
+            s = (event.pos().x() - self.LEFT) * self.length / span
+            self.designer.set_station(round(min(max(s, 0.0), self.length), 2))
+
+    def mousePressEvent(self, event):
+        self._pick(event)
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() & Qt.LeftButton:
+            self._pick(event)
+
+
 class _Stage(QtWidgets.QWidget):
     """The section with the node canvas over it (same rectangle)."""
 
-    def __init__(self, canvas, nodes):
+    def __init__(self, canvas, nodes, strip):
         super().__init__()
         canvas.setParent(self)
         nodes.setParent(self)
-        self.canvas, self.nodes = canvas, nodes
+        strip.setParent(self)
+        self.canvas, self.nodes, self.strip = canvas, nodes, strip
         nodes.raise_()
+        strip.raise_()
+        strip.hide()
+
+    def place_strip(self):
+        # over the canvas, so that the section view keeps its size
+        h = self.strip.wanted_height()
+        self.strip.setGeometry(40, self.height() - h - 26, self.width() - 80, h)
 
     def resizeEvent(self, event):
         self.canvas.setGeometry(self.rect())
         self.nodes.setGeometry(self.rect())
+        self.place_strip()
         super().resizeEvent(event)
 
 
@@ -97,6 +184,8 @@ class NodeDesigner(QtWidgets.QWidget):
         self.overrides = {}             # test mode parameter values
         self.context = {"s": 0.0, "grade": 0.0, "z": 0.0}
         self.result = None
+        self.test_length = None         # test mode: length shown along the axis
+        self._s_spin = None
         self._drag = None
         self._press = None
         self._filling = False
@@ -173,7 +262,8 @@ class NodeDesigner(QtWidgets.QWidget):
         self._scene = _Scene(self)
         self.canvas = GeometryCanvas(self._scene, self)
         self.nodes = NodeView(self)
-        self._stage = _Stage(self.canvas, self.nodes)
+        self.strip = LayoutStrip(self)
+        self._stage = _Stage(self.canvas, self.nodes, self.strip)
         split.addWidget(self._stage)
         right = QtWidgets.QWidget()
         rv = QtWidgets.QVBoxLayout(right)
@@ -298,13 +388,55 @@ class NodeDesigner(QtWidgets.QWidget):
         finally:
             self._filling = False
         self._fill_problems()
+        self._update_strip()
         self._update_bar()
         self.redraw()
+
+    def preview_length(self):
+        if self.test_length:
+            return self.test_length
+        try:
+            return float((self.asm.get("view") or {}).get("length")) or PREVIEW_LENGTH
+        except (TypeError, ValueError):
+            return PREVIEW_LENGTH
+
+    def placed_shapes(self):
+        """[(shape, points at the current station, present there)]."""
+        out = []
+        s = self.context["s"]
+        for sh in self.result["shapes"]:
+            lay = sh.get("layout")
+            if not lay:
+                out.append((sh, sh["points"], True))
+                continue
+            piece = Layout.piece_at(lay, s, 0.0, self.preview_length())
+            try:
+                pts = Layout.placed(sh, piece[0] if piece else 0, piece[1] if piece else s)
+            except AS.ExprError:
+                pts = sh["points"]
+            out.append((sh, pts, piece is not None))
+        return out
+
+    def _update_strip(self):
+        shapes = self.result["shapes"]
+        show = self.mode == MODE_TEST and any(sh.get("layout") for sh in shapes)
+        if show:
+            self.strip.set_data(shapes, self.preview_length(), self.context["s"])
+            self._stage.place_strip()
+        self.strip.setVisible(show)
+
+    def set_station(self, s):
+        if self._s_spin is not None:
+            self._s_spin.setValue(s)
 
     def _update_bar(self):
         groups = self.asm.get("groups", {})
         path = [self.template.Label] + [groups[g].get("title", g) for g in self.scope]
-        self._crumb.setText("  >  ".join(path) + ("   (not saved)" if self.dirty else ""))
+        text = "  >  ".join(path) + ("   (not saved)" if self.dirty else "")
+        if any(sh.get("layout") for sh in (self.result or {}).get("shapes", [])):
+            # dashed contours are the ones that have no piece at this station
+            text += "      section at station %g m" % self.context["s"]
+        self._crumb.setText(text)
         nodes_mode = self.mode == MODE_NODES
         self._up.setVisible(nodes_mode and bool(self.scope))
         self._add_button.setEnabled(nodes_mode and not self.draw_points)
@@ -447,15 +579,16 @@ class NodeDesigner(QtWidgets.QWidget):
             return box["id"]
         return None
 
-    def load_example(self):
+    def load_example(self, builder="example_mse_wall"):
         if self.asm["graph"]["nodes"]:
             ans = QtWidgets.QMessageBox.question(
                 self, "Example", "Replace the current template with the example? (Undo brings it back)")
             if ans != QtWidgets.QMessageBox.Yes:
                 return
         self.scope, self.selected = [], []
-        self.push(GE.example_mse_wall(), "Example: reinforced soil wall. Double click "
-                                         "'Backfill layer' to see the layer; Tab = test it.")
+        self.test_length = None
+        self.push(getattr(GE, builder)(), "Example loaded. Double click a custom node to see "
+                                          "inside; Tab = test the construction.")
         QtCore.QTimer.singleShot(30, self.fit_all)
 
     def make_custom(self, title=None):
@@ -503,7 +636,9 @@ class NodeDesigner(QtWidgets.QWidget):
                 own.addAction(g.get("title", gname), lambda n=gname: self.add_library(
                     GE.export_group(self.asm, n), pos))
         menu.addSeparator()
-        menu.addAction("Example: reinforced soil wall", self.load_example)
+        examples = menu.addMenu("Examples")
+        for title, builder in EXAMPLES:
+            examples.addAction(title, lambda b=builder: self.load_example(b))
 
     def on_canvas_menu(self, scene_pos, global_pos):
         menu = QtWidgets.QMenu(self)
@@ -625,6 +760,11 @@ class NodeDesigner(QtWidgets.QWidget):
             f.addRow("Name", self._line(G.field(node, "name"),
                                         lambda s: self.set_field(nid, "name", s),
                                         "Name of the point / contour; elements can hang on a point by it"))
+        if "roll" in names:
+            f.addRow("Roll, deg", self._line(G.field(node, "roll"),
+                                             lambda s: self.set_field(nid, "roll", s or "0"),
+                                             "Turn of a piece about the axis; k = piece number "
+                                             "from 0, e.g. 30 if k % 2 else 0"))
         if "expr" in names:
             f.addRow("Formula", self._line(G.field(node, "expr"),
                                            lambda s: self.set_field(nid, "expr", s),
@@ -659,7 +799,15 @@ class NodeDesigner(QtWidgets.QWidget):
                                "Number or expression of parameters")
                 e.setPlaceholderText(_fmt(default))
                 label = {"on": "on (condition)", "count": "count (repeat)"}.get(name, name)
+                if t == "layout":
+                    label = {"length": "piece length, m", "step": "step, m",
+                             "first": "first piece at, m", "count": "count (0 = all)"}.get(name, name)
+                if t == "ring":
+                    label = {"a1": "from angle", "a2": "to angle", "r_in": "inner radius",
+                             "r_out": "outer radius"}.get(name, label)
                 f.addRow(label, e)
+            elif name == "along":
+                f.addRow("along", QtWidgets.QLabel("<i>continuous</i>"))
             elif t != "shape":
                 f.addRow(name, QtWidgets.QLabel("<i>not connected</i>"))
         if t == "group":
@@ -708,7 +856,7 @@ class NodeDesigner(QtWidgets.QWidget):
             for p in g[side]:
                 row = QtWidgets.QHBoxLayout()
                 row.addWidget(QtWidgets.QLabel("%s: %s (%s)" % (
-                    label, p["name"], "point" if p["type"] == G.POINT else "number")), 1)
+                    label, p["name"], G.TYPE_NAMES.get(p["type"], p["type"]))), 1)
                 b = QtWidgets.QPushButton("x")
                 b.setFixedWidth(22)
                 b.clicked.connect(lambda _c=False, s=side, n=p["name"]: self._edit(
@@ -719,7 +867,7 @@ class NodeDesigner(QtWidgets.QWidget):
         name = QtWidgets.QLineEdit()
         name.setPlaceholderText("name")
         kind = QtWidgets.QComboBox()
-        kind.addItems(["number", "point"])
+        kind.addItems([G.TYPE_NAMES[t] for t in (G.NUM, G.POINT, G.LAYOUT)])
         row.addWidget(name, 1)
         row.addWidget(kind)
         v.addLayout(row)
@@ -727,7 +875,8 @@ class NodeDesigner(QtWidgets.QWidget):
         for side, text in (("inputs", "Add input"), ("outputs", "Add output")):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(lambda _c=False, s=side: self.add_port(
-                s, name.text().strip(), G.POINT if kind.currentText() == "point" else G.NUM))
+                s, name.text().strip(),
+                (G.NUM, G.POINT, G.LAYOUT)[kind.currentIndex()]))
             row.addWidget(b)
         v.addLayout(row)
         return box
@@ -785,7 +934,16 @@ class NodeDesigner(QtWidgets.QWidget):
             spin.setKeyboardTracking(False)
             spin.setValue(self.context[key] * (100.0 if key == "grade" else 1.0))
             spin.valueChanged.connect(lambda x, k=key: self.set_situation(k, x))
+            if key == "s":
+                self._s_spin = spin
             f.addRow(label, spin)
+        length = NumberSpin()
+        length.setDecimals(2)
+        length.setRange(0.5, 1e5)
+        length.setKeyboardTracking(False)
+        length.setValue(self.preview_length())
+        length.valueChanged.connect(self.set_preview_length)
+        f.addRow("length shown, m", length)
         v.addWidget(gp)
         for text, fn in (("Reset to the template", self.reset_test),
                          ("Check all parameter limits", self.check_behaviour)):
@@ -803,7 +961,12 @@ class NodeDesigner(QtWidgets.QWidget):
         self.context[key] = value / 100.0 if key == "grade" else value
         self.refresh_later()
 
+    def set_preview_length(self, value):
+        self.test_length = value
+        self.refresh_later()
+
     def reset_test(self):
+        self.test_length = None
         self.overrides = {}
         self.context = {"s": 0.0, "grade": 0.0, "z": 0.0}
         self._build_test()
@@ -822,8 +985,8 @@ class NodeDesigner(QtWidgets.QWidget):
 
     def _fill_results(self):
         r = self.result
-        table = QtWidgets.QTableWidget(len(r["shapes"]), 3)
-        table.setHorizontalHeaderLabels(["Contour", "Material", "Area / length"])
+        table = QtWidgets.QTableWidget(len(r["shapes"]), 4)
+        table.setHorizontalHeaderLabels(["Contour", "Material", "Area / length", "Along"])
         table.verticalHeader().setVisible(False)
         table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
@@ -833,7 +996,8 @@ class NodeDesigner(QtWidgets.QWidget):
                 size = "%.2f m" % sum(TE.distance(a, b) for a, b in zip(pts, pts[1:]))
             else:
                 size = "%.2f m2" % abs(AS.polygon_area(pts))
-            for c, text in enumerate((sh["name"], sh.get("fill", ""), size)):
+            for c, text in enumerate((sh["name"], sh.get("fill", ""), size,
+                                      Layout.describe(sh.get("layout")))):
                 table.setItem(row, c, QtWidgets.QTableWidgetItem(text))
         self._props_scroll.setWidget(table)
 
@@ -870,7 +1034,8 @@ class NodeDesigner(QtWidgets.QWidget):
         def mine(item):
             return not chosen.isdisjoint(item.get("made_by") or ())
         pts = {n for n, s in r["sources"].items() if mine(s)}
-        shapes = {k for k, sh in enumerate(r["shapes"]) if mine(sh)}
+        shapes = {k for k, sh in enumerate(r["shapes"])
+                  if mine(sh) or mine(sh.get("layout") or {})}
         for k in shapes:
             pts.update(n for n in r["shapes"][k].get("point_names", []) if n in r["points"])
         if self.sel_point:
@@ -885,9 +1050,9 @@ class NodeDesigner(QtWidgets.QWidget):
             return
         grey = self.mode == MODE_NODES
         mark_pts, mark_shapes = self._highlighted()
-        for k, sh in enumerate(r["shapes"]):
+        for k, (sh, placed, present) in enumerate(self.placed_shapes()):
             path = QtGui.QPainterPath()
-            pts = [self._xy(*p) for p in sh["points"]]
+            pts = [self._xy(*p) for p in placed]
             path.moveTo(pts[0])
             for p in pts[1:]:
                 path.lineTo(p)
@@ -905,6 +1070,10 @@ class NodeDesigner(QtWidgets.QWidget):
                 pen = QPen(color.darker(170), 1.8 if not surface else 2.6)
                 brush = QBrush(color)
             pen.setCosmetic(True)
+            if not present:             # a joint / between pieces at this station
+                pen.setStyle(Qt.DashLine)
+                pen.setColor(MARK if k in mark_shapes else QColor(170, 170, 170))
+                brush = QBrush(Qt.NoBrush)
             if surface or (sh["kind"] == "Shell" and k not in mark_shapes):
                 brush = QBrush(Qt.NoBrush)
             item = sc.addPath(path, pen, brush)

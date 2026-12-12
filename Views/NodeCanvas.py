@@ -22,7 +22,8 @@ HEAD = 22.0
 ROW = 17.0
 RADIUS = 5.0
 
-COLOR_PORT = {G.POINT: QColor(40, 110, 220), G.NUM: QColor(80, 140, 90)}
+COLOR_PORT = {G.POINT: QColor(40, 110, 220), G.NUM: QColor(80, 140, 90),
+              G.LAYOUT: QColor(190, 90, 30)}
 COLOR_HEAD = {
     "number": QColor(120, 140, 120), "param": QColor(90, 130, 95), "context": QColor(90, 130, 95),
     "index": QColor(90, 130, 95), "math": QColor(125, 120, 80), "switch": QColor(150, 110, 60),
@@ -30,6 +31,7 @@ COLOR_HEAD = {
     "polar": QColor(60, 105, 170), "between": QColor(60, 105, 170),
     "to_level": QColor(60, 105, 170), "meet": QColor(60, 105, 170),
     "coords": QColor(125, 120, 80), "shape": QColor(150, 80, 110), "group": QColor(110, 75, 160),
+    "ring": QColor(150, 80, 110), "layout": QColor(175, 85, 30),
     "group_in": QColor(70, 70, 70), "group_out": QColor(70, 70, 70), "rules": QColor(100, 100, 100),
 }
 COLOR_SELECT = QColor(240, 140, 0)
@@ -246,7 +248,11 @@ class NodeView(QtWidgets.QGraphicsView):
             return _value_text(G.field(node, "value"))
         if t == "param":
             return str(G.field(node, "param"))
-        if t == "shape":
+        if t == "layout":
+            values = node.get("values", {})
+            return "length %s, step %s" % (_value_text(values.get("length", 0)),
+                                           _value_text(values.get("step", 0)))
+        if t in ("shape", "ring"):
             kind, fill = G.field(node, "kind"), G.field(node, "fill")
             return "%s %s" % (kind, fill)
         if t == "group":

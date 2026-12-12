@@ -89,8 +89,8 @@ def add_node(asm, scope, ntype, pos=(0.0, 0.0), values=None, fields=None):
     base = {"point": "P", "polar": "P", "between": "M", "to_level": "T", "meet": "X"}.get(ntype)
     if base and not (fields or {}).get("name"):
         f["name"] = unique_name(g, base)
-    if ntype == "shape" and not (fields or {}).get("name"):
-        f["name"] = unique_name(g, "Body")
+    if ntype in ("shape", "ring") and not (fields or {}).get("name"):
+        f["name"] = unique_name(g, "Body" if ntype == "shape" else "Ring")
     if ntype == "param" and not f.get("param") and a.get("params"):
         f["param"] = next(iter(a["params"]))
     nid = new_id(a)
@@ -136,8 +136,7 @@ def connect(asm, scope, src, out, dst, inp):
     t_out = port_type(a, scope, src, out, True)
     t_in = port_type(a, scope, dst, inp, False)
     if t_out != t_in:
-        raise EditError("a %s cannot feed a %s input" % (
-            "point" if t_out == G.POINT else "number", "point" if t_in == G.POINT else "number"))
+        raise EditError("a %s cannot feed a %s input" % (G.TYPE_NAMES[t_out], G.TYPE_NAMES[t_in]))
     if _reaches(g, dst, src):
         raise EditError("that wire would close a loop (use a repeated group)")
     g["wires"] = [w for w in g["wires"] if not (w[2] == dst and w[3] == inp)]
@@ -176,7 +175,7 @@ def set_value(asm, scope, nid, port, value):
 def set_field(asm, scope, nid, name, value):
     a = copy.deepcopy(asm)
     n = _node(a, scope, nid)
-    if n["type"] in ("math", "number") and name in ("expr", "value"):
+    if name in ("expr", "value", "roll"):
         check_expr(value)
     n.setdefault("fields", {})[name] = value
     return a
@@ -442,7 +441,7 @@ def _map_strings(asm, fn):
                 if isinstance(v, str):
                     values[k] = fn(v)
             f = n.get("fields", {})
-            for k in ("expr", "value"):
+            for k in ("expr", "value", "roll"):
                 if isinstance(f.get(k), str):
                     f[k] = fn(f[k])
 
@@ -472,7 +471,7 @@ def param_users(asm, name):
     for _s, g in _all_graphs(asm):
         for n in g["nodes"]:
             texts = [v for v in n.get("values", {}).values() if isinstance(v, str)]
-            texts += [n.get("fields", {}).get(k) for k in ("expr", "value")]
+            texts += [n.get("fields", {}).get(k) for k in ("expr", "value", "roll")]
             if n.get("fields", {}).get("param") == name or any(
                     isinstance(t, str) and name in TE.names_in(t) for t in texts):
                 n_users += 1
@@ -638,4 +637,155 @@ def example_mse_wall():
              group="G1", carry={"base": "top"}),
     ]
     a["graph"]["wires"] = [["n20", "p", "n21", "base"]]
+    return a
+
+def _node_record(nid, ntype, x, y, values=None, **fields):
+    return {"id": nid, "type": ntype, "pos": [float(x), float(y)],
+            "values": values or {}, "fields": fields}
+
+
+def _param(value, lo, hi, desc):
+    return {"value": value, "min": lo, "max": hi, "desc": desc}
+
+
+def example_tunnel():
+    """Precast segmental lining: rings of segments (a custom node repeated
+    around the circle), every other ring turned; an invert slab runs
+    continuously."""
+    a = new_template()
+    a["params"] = {
+        "R": _param(2.7, 2.5, 4.0, "inner radius"),
+        "t": _param(0.3, 0.2, 0.6, "segment thickness"),
+        "segments": _param(6, 4, 9, "segments in a ring"),
+        "ring_w": _param(1.5, 1.0, 2.0, "ring width"),
+        "joint": _param(0.02, 0.0, 0.1, "joint between rings"),
+        "turn": _param(30.0, 0.0, 60.0, "turn of every other ring, degrees"),
+        "axis_h": _param(1.8, 1.0, 2.0, "tunnel centre above the track level"),
+    }
+    inner = [
+        _node_record("n1", "group_in", 0, 0),
+        _node_record("n2", "ring", 260, 0,
+                     {"r_in": "r_in", "r_out": "r_out", "a1": "90 + i * span + gap / 2",
+                      "a2": "90 + (i + 1) * span - gap / 2"},
+                     name="Segment", kind="Solid", fill="Concrete", properties=""),
+    ]
+    wires = [["n1", "center", "n2", "center"], ["n1", "rings", "n2", "along"]]
+    a["groups"]["G1"] = {
+        "title": "Lining segment",
+        "inputs": [{"name": "center", "type": G.POINT}, {"name": "r_in", "type": G.NUM},
+                   {"name": "r_out", "type": G.NUM}, {"name": "span", "type": G.NUM},
+                   {"name": "gap", "type": G.NUM}, {"name": "rings", "type": G.LAYOUT}],
+        "outputs": [], "nodes": inner, "wires": wires}
+    low = "sqrt(max(R ** 2 - axis_h ** 2, 0.01)) - 0.02"
+    deep = "sqrt(max(R ** 2 - (axis_h + 0.35) ** 2, 0.01))"
+    a["graph"]["nodes"] = [
+        _node_record("n20", "point", 0, 0, {"dz": "axis_h"}, name="C"),
+        _node_record("n21", "layout", 230, 0,
+                     {"length": "ring_w - joint", "step": "ring_w"},
+                     roll="turn if k % 2 else 0"),
+        _node_record("n22", "group", 460, 0,
+                     {"r_in": "R", "r_out": "R + t", "span": "360 / segments", "gap": 0.6,
+                      "count": "segments"}, group="G1", carry={}),
+        _node_record("n23", "point", 0, 260, {"dn": "-(%s)" % low}, name="S1"),
+        _node_record("n24", "point", 0, 420, {"dn": low}, name="S2"),
+        _node_record("n25", "point", 230, 420, {"dn": deep, "dz": -0.35}, name="S3"),
+        _node_record("n26", "point", 230, 260, {"dn": "-(%s)" % deep, "dz": -0.35}, name="S4"),
+        _node_record("n27", "shape", 460, 340, name="Slab", kind="Solid", fill="Concrete",
+                     properties=""),
+    ]
+    a["graph"]["wires"] = [["n20", "p", "n21", "pivot"], ["n20", "p", "n22", "center"],
+                           ["n21", "layout", "n22", "rings"],
+                           ["n23", "p", "n27", "p1"], ["n24", "p", "n27", "p2"],
+                           ["n25", "p", "n27", "p3"], ["n26", "p", "n27", "p4"]]
+    a["view"] = {"length": 9.0}
+    return a
+
+
+def example_bridge():
+    """Reinforced concrete girder bridge: the deck and the girders in spans
+    with joints, a pier cap and a wall pier under every joint. The profile is
+    the road surface."""
+    a = new_template()
+    a["params"] = {
+        "span": _param(24.0, 12.0, 42.0, "span length"),
+        "joint": _param(0.04, 0.0, 0.2, "expansion joint"),
+        "deck_w": _param(10.0, 7.0, 16.0, "deck width"),
+        "deck_t": _param(0.25, 0.18, 0.4, "deck thickness"),
+        "girders": _param(4, 2, 6, "number of girders"),
+        "girder_s": _param(2.6, 1.8, 3.0, "girder spacing"),
+        "girder_h": _param(1.2, 0.8, 2.0, "girder depth"),
+        "web": _param(0.3, 0.2, 0.6, "girder width"),
+        "cap_h": _param(0.9, 0.6, 1.5, "pier cap depth"),
+        "pier_h": _param(6.0, 2.0, 20.0, "pier height"),
+        "pier_w": _param(4.0, 2.0, 7.0, "pier width"),
+        "pier_l": _param(1.2, 0.8, 2.5, "pier size along the axis"),
+    }
+    inner = [
+        _node_record("n1", "group_in", 0, 120),
+        _node_record("n2", "point", 230, 0, {"dn": "-w / 2"}, name="A"),
+        _node_record("n3", "point", 230, 150, {"dn": "w / 2"}, name="B"),
+        _node_record("n4", "point", 450, 150, {"dz": "-h"}, name="C"),
+        _node_record("n5", "point", 450, 0, {"dz": "-h"}, name="D"),
+        _node_record("n6", "shape", 700, 0, name="Girder", kind="Solid", fill="Concrete",
+                     properties=""),
+        _node_record("n7", "point", 230, 300, {"dn": "spacing"}, name="Next"),
+        _node_record("n8", "group_out", 700, 300),
+    ]
+    wires = [["n1", "top", "n2", "from"], ["n1", "top", "n3", "from"],
+             ["n3", "p", "n4", "from"], ["n2", "p", "n5", "from"],
+             ["n2", "p", "n6", "p1"], ["n3", "p", "n6", "p2"], ["n4", "p", "n6", "p3"],
+             ["n5", "p", "n6", "p4"], ["n1", "spans", "n6", "along"],
+             ["n1", "top", "n7", "from"], ["n7", "p", "n8", "next"]]
+    a["groups"]["G1"] = {
+        "title": "Girder",
+        "inputs": [{"name": "top", "type": G.POINT}, {"name": "w", "type": G.NUM},
+                   {"name": "h", "type": G.NUM}, {"name": "spacing", "type": G.NUM},
+                   {"name": "spans", "type": G.LAYOUT}],
+        "outputs": [{"name": "next", "type": G.POINT}], "nodes": inner, "wires": wires}
+    nodes = [
+        _node_record("n20", "layout", 0, -220, {"length": "span - joint", "step": "span",
+                                                "first": "joint / 2"}, roll="0"),
+        _node_record("n21", "layout", 0, 620, {"length": "pier_l", "step": "span",
+                                               "first": "-pier_l / 2"}, roll="0"),
+        _node_record("n22", "point", 0, 0, {"dn": "-deck_w / 2"}, name="D1"),
+        _node_record("n23", "point", 230, 0, {"dn": "deck_w"}, name="D2"),
+        _node_record("n24", "point", 460, 0, {"dz": "-deck_t"}, name="D3"),
+        _node_record("n25", "point", 230, 130, {"dz": "-deck_t"}, name="D4"),
+        _node_record("n26", "shape", 690, -100, name="Deck", kind="Solid", fill="Concrete",
+                     properties=""),
+        _node_record("n27", "point", 0, 270,
+                     {"dn": "-(girders - 1) * girder_s / 2", "dz": "-deck_t"}, name="G0"),
+        _node_record("n28", "group", 260, 270,
+                     {"w": "web", "h": "girder_h", "spacing": "girder_s", "count": "girders"},
+                     group="G1", carry={"top": "next"}),
+    ]
+    wires = [["n22", "p", "n23", "from"], ["n23", "p", "n24", "from"],
+             ["n22", "p", "n25", "from"],
+             ["n22", "p", "n26", "p1"], ["n23", "p", "n26", "p2"],
+             ["n24", "p", "n26", "p3"], ["n25", "p", "n26", "p4"],
+             ["n20", "layout", "n26", "along"], ["n20", "layout", "n28", "spans"],
+             ["n27", "p", "n28", "top"]]
+    top = "-(deck_t + girder_h)"
+    blocks = (("Cap", "deck_w - 1", top, "cap_h", 40),
+              ("Pier", "pier_w", "%s - cap_h" % top, "pier_h", 80))
+    for title, width, level, depth, base in blocks:
+        ids = ["n%d" % (base + k) for k in range(5)]
+        y = 460 + (base - 40) * 6
+        nodes += [
+            _node_record(ids[0], "point", 0 + 260, y, {"dn": "-(%s) / 2" % width, "dz": level},
+                         name="%s1" % title),
+            _node_record(ids[1], "point", 490, y, {"dn": width}, name="%s2" % title),
+            _node_record(ids[2], "point", 720, y, {"dz": "-%s" % depth}, name="%s3" % title),
+            _node_record(ids[3], "point", 490, y + 130, {"dz": "-%s" % depth},
+                         name="%s4" % title),
+            _node_record(ids[4], "shape", 950, y, name=title, kind="Solid", fill="Concrete",
+                         properties=""),
+        ]
+        wires += [[ids[0], "p", ids[1], "from"], [ids[1], "p", ids[2], "from"],
+                  [ids[0], "p", ids[3], "from"],
+                  [ids[0], "p", ids[4], "p1"], [ids[1], "p", ids[4], "p2"],
+                  [ids[2], "p", ids[4], "p3"], [ids[3], "p", ids[4], "p4"],
+                  ["n21", "layout", ids[4], "along"]]
+    a["graph"]["nodes"], a["graph"]["wires"] = nodes, wires
+    a["view"] = {"length": 72.0}
     return a

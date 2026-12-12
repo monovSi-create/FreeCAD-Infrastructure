@@ -31,7 +31,9 @@ MAX_DEPTH = 8
 MAX_PASSES = 500
 MAX_EVALS = 20000
 
-NUM, POINT = "num", "point"
+NUM, POINT, LAYOUT = "num", "point", "layout"
+TYPE_NAMES = {NUM: "number", POINT: "point", LAYOUT: "layout"}
+ARC_STEP = 5.0          # degrees per chord of a ring segment
 
 
 def _inp(name, typ=NUM, default=0.0):
@@ -64,6 +66,13 @@ NODE_TYPES = {
                                          _inp("b", POINT, None)], [("p", POINT)], []),
     "shape": ("Contour", [], [], [("name", "Body"), ("kind", "Solid"), ("fill", ""),
                                   ("properties", "")]),
+    "ring": ("Ring segment", [_inp("center", POINT, None), _inp("r_in", NUM, 2.7),
+                              _inp("r_out", NUM, 3.0), _inp("a1"), _inp("a2", NUM, 60.0),
+                              _inp("on", NUM, 1.0), _inp("along", LAYOUT, None)],
+             [], [("name", "Ring"), ("kind", "Solid"), ("fill", ""), ("properties", "")]),
+    "layout": ("Along the axis", [_inp("length"), _inp("step"), _inp("first"),
+                                  _inp("count"), _inp("pivot", POINT, None)],
+               [("layout", LAYOUT)], [("roll", "0")]),
     "group": ("Group", [], [], [("group", "")]),
     "group_in": ("Inputs", [], [], []),
     "group_out": ("Outputs", [], [], []),
@@ -123,7 +132,7 @@ def ports(asm, node, scope=None):
     if t == "shape":
         graph = scope_of(asm, scope)
         ins = [_inp(p, POINT, None) for p in shape_ports(graph, node)]
-        return ins + [_inp("on", NUM, 1.0)], []
+        return ins + [_inp("on", NUM, 1.0), _inp("along", LAYOUT, None)], []
     spec = NODE_TYPES.get(t)
     if spec is None:
         return [], []
@@ -172,7 +181,7 @@ class _Frame:
                 raise GraphError("")        # the cause is already reported
             return v
         v = node.get("values", {}).get(name, default)
-        if typ == POINT:
+        if typ != NUM:
             if v is None and required:
                 raise GraphError("input '%s' is not connected" % name)
             return v
@@ -241,6 +250,11 @@ class _Frame:
         if t == "shape":
             self.shape(node)
             return {}
+        if t == "ring":
+            self.ring(node)
+            return {}
+        if t == "layout":
+            return {"layout": self.layout(node)}
         if t == "group":
             return self.group(node)
         if t == "group_in":
@@ -323,6 +337,10 @@ class _Frame:
         need = 2 if kind == "Surface" else 3
         if len(pts) < need:
             raise GraphError("a %s needs at least %d points" % (kind.lower(), need))
+        self.emit(node, kind, pts, names)
+
+    def emit(self, node, kind, pts, names):
+        """One contour of the section, made by `node`."""
         props = {}
         text = field(node, "properties")
         if text:
@@ -337,7 +355,53 @@ class _Frame:
             "name": name, "points": pts, "point_names": names, "kind": kind,
             "fill": field(node, "fill") or "", "properties": props,
             "node": self.top or node["id"], "made_by": self.made_by(node),
+            "layout": self.input(node, "along", LAYOUT, None, required=False),
             "path": None, "loop": bool(self.path)})
+
+    def ring(self, node):
+        """A segment of a ring: between two radii and two angles (degrees,
+        counter-clockwise from the n axis)."""
+        if not self.input(node, "on", NUM, 1.0):
+            return
+        kind = field(node, "kind") or "Solid"
+        if kind not in AS.SHAPE_KINDS:
+            raise GraphError("unknown contour kind '%s'" % kind)
+        c = self.input(node, "center", POINT, None, required=False) or (0.0, 0.0)
+        r_in = self.input(node, "r_in", NUM, 2.7)
+        r_out = self.input(node, "r_out", NUM, 3.0)
+        a1 = self.input(node, "a1", NUM, 0.0)
+        a2 = self.input(node, "a2", NUM, 60.0)
+        if r_out <= 0 or r_in < 0 or r_in >= r_out:
+            raise GraphError("radii: 0 <= r_in < r_out")
+        span = a2 - a1
+        if not 0.0 < span < 359.999:
+            raise GraphError("a segment spans more than 0 and less than 360 degrees")
+        n = max(1, int(AS.math.ceil(span / ARC_STEP - 1e-9)))
+
+        def arc(r):
+            out = []
+            for k in range(n + 1):
+                a = AS.math.radians(a1 + span * k / n)
+                out.append((c[0] + r * AS.math.cos(a), c[1] + r * AS.math.sin(a)))
+            return out
+        pts = arc(r_out)
+        if kind != "Surface":       # a surface is the outer arc only
+            pts += arc(r_in)[::-1] if r_in > 1e-9 else [(c[0], c[1])]
+        self.emit(node, kind, pts, [])
+
+    def layout(self, node):
+        """The longitudinal layout record (InfraSolids/Layout.py)."""
+        values = {p: self.input(node, p, NUM, 0.0) for p in ("length", "step", "first", "count")}
+        if values["length"] < 0 or values["step"] < 0:
+            raise GraphError("length and step cannot be negative")
+        env = {k: v for k, v in self.env.items() if isinstance(v, (int, float))}
+        roll = field(node, "roll") or "0"
+        AS.eval_expr(roll, dict(env, k=0))          # report a bad formula here
+        pivot = self.input(node, "pivot", POINT, None, required=False) or (0.0, 0.0)
+        values.update({"count": int(round(values["count"])), "roll": roll,
+                       "pivot": (pivot[0], pivot[1]), "env": env,
+                       "made_by": self.made_by(node)})
+        return values
 
     def group(self, node):
         gname = field(node, "group")
@@ -421,7 +485,7 @@ class _Frame:
         """Build every node that makes something, in the order of the list."""
         for node in self.graph.get("nodes", []):
             if node["type"] in ("point", "polar", "between", "to_level", "meet",
-                                "shape", "group", "rules"):
+                                "shape", "ring", "layout", "group", "rules"):
                 self.outputs(node)
 
 

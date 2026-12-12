@@ -135,7 +135,11 @@ def _ev(n, env):
     if isinstance(n, ast.Call):
         if not isinstance(n.func, ast.Name) or n.func.id not in _FUNCS or n.keywords:
             raise ExprError("function not allowed")
-        return _FUNCS[n.func.id](*[_ev(a, env) for a in n.args])
+        args = [_ev(a, env) for a in n.args]
+        try:
+            return _FUNCS[n.func.id](*args)
+        except (ValueError, TypeError, OverflowError, ZeroDivisionError) as e:
+            raise ExprError("%s: %s" % (n.func.id, e))
     raise ExprError("expression not allowed")
 
 
