@@ -1,0 +1,1114 @@
+# -*- coding: utf-8 -*-
+# Infrastructure Workbench - Views/NodeDesigner.py
+#
+# The NODE DESIGNER of section templates (visual programming). Two modes,
+# switched by Tab:
+#   Nodes  the graph (Views/NodeCanvas.py, transparent) lies over the section
+#          it builds, drawn in shades of grey and updated after every change;
+#          the selected nodes highlight what they make
+#   Test   the nodes are hidden: the section in colour, parameters (spin boxes
+#          and sliders), the situation at a station and the behaviour check;
+#          nothing typed here changes the template
+# The template logic is pure (InfraSolids/Graph.py, GraphEdit.py); a rule
+# template is converted to a graph on opening and written only on Save.
+#
+# Nodes mode: double click / right click on the empty canvas = add a node;
+# drag from a port to a port = wire (drag off a wired input = unwire); double
+# click an input = type its value; Del = delete; select several nodes and
+# "Make custom node"; double click a custom node = edit it inside; middle
+# button pans, wheel zooms the nodes, Ctrl+wheel zooms the section.
+# "Draw points" hides the nodes so that points can be clicked and dragged on
+# the section (each becomes a Point node).
+
+import json
+import os
+
+import FreeCAD as App
+
+from PySide2 import QtWidgets, QtCore, QtGui
+from PySide2.QtCore import Qt, QPointF, QRectF
+from PySide2.QtGui import QPen, QBrush, QColor, QFont
+
+from InfraSolids import Assembly as AS
+from InfraSolids import Graph as G
+from InfraSolids import GraphEdit as GE
+from InfraSolids import TemplateEdit as TE
+from Views.NodeCanvas import NodeView
+from Views.TemplateDesigner import TemplateCanvas, _Scene, _fill_color, _fmt, _parse
+from Views.Widgets import NumberSpin, guard_delete_keys
+
+MODE_NODES, MODE_TEST = "nodes", "test"
+_PX = 9.0
+_open = {}
+
+ADD_MENU = (
+    ("Inputs", ("number", "param", "context", "index")),
+    ("Geometry", ("point", "polar", "between", "to_level", "meet", "coords")),
+    ("Logic", ("math", "switch", "switch_point")),
+    ("Result", ("shape",)),
+)
+GREY_FILL = QColor(120, 120, 120, 55)
+GREY_LINE = QColor(95, 95, 95)
+GREY_POINT = QColor(130, 130, 130)
+MARK = QColor(240, 140, 0)
+
+
+def library_folder():
+    return os.path.join(App.getUserAppDataDir(), "InfraNodes")
+
+
+class GeometryCanvas(TemplateCanvas):
+    pass
+
+
+class _Stage(QtWidgets.QWidget):
+    """The section with the node canvas over it (same rectangle)."""
+
+    def __init__(self, canvas, nodes):
+        super().__init__()
+        canvas.setParent(self)
+        nodes.setParent(self)
+        self.canvas, self.nodes = canvas, nodes
+        nodes.raise_()
+
+    def resizeEvent(self, event):
+        self.canvas.setGeometry(self.rect())
+        self.nodes.setGeometry(self.rect())
+        super().resizeEvent(event)
+
+
+class NodeDesigner(QtWidgets.QWidget):
+    def __init__(self, template, parent=None):
+        super().__init__(parent)
+        guard_delete_keys(self)
+        from InfraSolids import SectionTemplate as ST
+        self.template = template
+        raw = ST.read_assembly(template)
+        converted = raw.get("graph") is None and bool(raw.get("steps"))
+        self.asm = GE.normalized(raw)
+        self._saved = json.dumps(self.asm, sort_keys=True)
+        self._undo, self._redo = [], []
+        self.dirty = False
+        self.mode = MODE_NODES
+        self.scope = []                 # stack of group names being edited
+        self.draw_points = False
+        self.selected = []              # node ids
+        self.sel_point = None
+        self.overrides = {}             # test mode parameter values
+        self.context = {"s": 0.0, "grade": 0.0, "z": 0.0}
+        self.result = None
+        self._drag = None
+        self._press = None
+        self._filling = False
+        self._timer = QtCore.QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.refresh)
+        self.setWindowTitle("Template: %s" % template.Label)
+        self._build_ui()
+        self.refresh()
+        QtCore.QTimer.singleShot(60, self.fit_all)
+        if converted:
+            self.set_status("This rule template is shown as nodes. It is rewritten only when you press Save.")
+
+    @property
+    def scope_name(self):
+        return self.scope[-1] if self.scope else None
+
+    # ================================================================ UI
+    def _build_ui(self):
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(2)
+
+        top = QtWidgets.QHBoxLayout()
+        self._tabs = QtWidgets.QTabBar()
+        self._tabs.addTab("Nodes")
+        self._tabs.addTab("Test")
+        self._tabs.setToolTip("Tab on the canvas switches the mode")
+        self._tabs.currentChanged.connect(lambda i: self.set_mode(MODE_TEST if i else MODE_NODES))
+        top.addWidget(self._tabs)
+        self._up = QtWidgets.QPushButton("Back")
+        self._up.setToolTip("Leave the custom node")
+        self._up.clicked.connect(self.leave_group)
+        top.addWidget(self._up)
+        self._crumb = QtWidgets.QLabel()
+        self._crumb.setStyleSheet("color: #555; padding-left: 8px;")
+        top.addWidget(self._crumb, 1)
+        b = QtWidgets.QPushButton("Save")
+        b.setToolTip("Write the template to the document (Ctrl+S); solids built from it are rebuilt")
+        b.clicked.connect(self.save)
+        top.addWidget(b)
+        lay.addLayout(top)
+
+        tb = QtWidgets.QToolBar()
+        self._add_button = QtWidgets.QToolButton()
+        self._add_button.setText("Add node")
+        self._add_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        menu = QtWidgets.QMenu(self)
+        menu.aboutToShow.connect(lambda m=menu: self._fill_add_menu(m, None))
+        self._add_button.setMenu(menu)
+        tb.addWidget(self._add_button)
+        self._act_group = tb.addAction("Make custom node", lambda: self.make_custom())
+        self._act_group.setToolTip("Collapse the selected nodes into one node that can be "
+                                   "repeated and saved to the library")
+        self._act_draw = tb.addAction("Draw points")
+        self._act_draw.setCheckable(True)
+        self._act_draw.setToolTip("Hide the nodes and click points on the section")
+        self._act_draw.toggled.connect(self.set_draw)
+        tb.addSeparator()
+        self._act_undo = tb.addAction("Undo", self.undo)
+        self._act_redo = tb.addAction("Redo", self.redo)
+        tb.addSeparator()
+        tb.addAction("Fit section", self.fit)
+        self._act_fit_nodes = tb.addAction("Fit nodes", lambda: self.nodes.fit())
+        lay.addWidget(tb)
+
+        split = QtWidgets.QSplitter(Qt.Horizontal)
+        self._left = QtWidgets.QStackedWidget()
+        self._left.addWidget(self._build_params())
+        self._test_scroll = QtWidgets.QScrollArea()
+        self._test_scroll.setWidgetResizable(True)
+        self._left.addWidget(self._test_scroll)
+        split.addWidget(self._left)
+        self._scene = _Scene(self)
+        self.canvas = GeometryCanvas(self._scene, self)
+        self.nodes = NodeView(self)
+        self._stage = _Stage(self.canvas, self.nodes)
+        split.addWidget(self._stage)
+        right = QtWidgets.QWidget()
+        rv = QtWidgets.QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        self._props_scroll = QtWidgets.QScrollArea()
+        self._props_scroll.setWidgetResizable(True)
+        rv.addWidget(self._props_scroll, 3)
+        gp = QtWidgets.QGroupBox("Problems")
+        pl = QtWidgets.QVBoxLayout(gp)
+        self._problems = QtWidgets.QListWidget()
+        self._problems.setWordWrap(True)
+        self._problems.itemClicked.connect(self._on_problem)
+        pl.addWidget(self._problems)
+        rv.addWidget(gp, 1)
+        split.addWidget(right)
+        split.setStretchFactor(1, 1)
+        split.setCollapsible(1, False)
+        self._split = split
+        self._sized = False
+        lay.addWidget(split, 1)
+        self._status = QtWidgets.QLabel()
+        self._status.setStyleSheet("padding: 2px 6px;")
+        lay.addWidget(self._status)
+
+    def _build_params(self):
+        w = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        gp = QtWidgets.QGroupBox("Parameters")
+        gl = QtWidgets.QVBoxLayout(gp)
+        self._params = QtWidgets.QTableWidget(0, 5)
+        self._params.setHorizontalHeaderLabels(["Name", "Value", "Min", "Max", "Description"])
+        self._params.verticalHeader().setVisible(False)
+        self._params.horizontalHeader().setStretchLastSection(True)
+        for c, width in enumerate((88, 64, 46, 46)):
+            self._params.setColumnWidth(c, width)
+        self._params.itemChanged.connect(self._on_param_edited)
+        gl.addWidget(self._params)
+        row = QtWidgets.QHBoxLayout()
+        for text, fn in (("Add", lambda: self.add_param()), ("Delete", lambda: self.delete_param())):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch(1)
+        gl.addLayout(row)
+        v.addWidget(gp)
+        return w
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._sized:
+            self._sized = True
+            w = max(self.width(), 900)
+            self._split.setSizes([310, max(w - 310 - 260, 300), 260])
+            QtCore.QTimer.singleShot(80, self.fit_all)
+
+    # ============================================================ history
+    def push(self, new_asm, message=""):
+        self._undo.append(json.dumps(self.asm))
+        if len(self._undo) > 200:
+            self._undo.pop(0)
+        self._redo = []
+        self.asm = new_asm
+        self._after_change()
+        if message:
+            self.set_status(message)
+
+    def _edit(self, fn, message=""):
+        """push(fn()) reporting a refused operation in the status line."""
+        try:
+            new = fn()
+        except (GE.EditError, TE.EditError, KeyError, ValueError) as e:
+            self.set_status(str(e))
+            self.refresh_later()
+            return False
+        self.push(new, message)
+        return True
+
+    def undo(self):
+        if self._undo:
+            self._redo.append(json.dumps(self.asm))
+            self.asm = json.loads(self._undo.pop())
+            self._after_change()
+
+    def redo(self):
+        if self._redo:
+            self._undo.append(json.dumps(self.asm))
+            self.asm = json.loads(self._redo.pop())
+            self._after_change()
+
+    def _after_change(self):
+        self.scope = [g for g in self.scope if g in self.asm.get("groups", {})]
+        ids = {n["id"] for n in G.scope_of(self.asm, self.scope_name)["nodes"]}
+        self.selected = [i for i in self.selected if i in ids]
+        self.dirty = json.dumps(self.asm, sort_keys=True) != self._saved
+        self.refresh_later()
+
+    def refresh_later(self):
+        # widgets and graphics items must not be rebuilt inside their own events
+        self._timer.start(0)
+
+    # ============================================================ evaluate
+    def evaluate(self):
+        over = self.overrides if self.mode == MODE_TEST else None
+        self.result = AS.evaluate(self.asm, self.context, over)
+        return self.result
+
+    def refresh(self):
+        self._timer.stop()
+        r = self.evaluate()
+        if self.sel_point not in r["points"]:
+            self.sel_point = None
+        self._filling = True
+        try:
+            if self.mode == MODE_NODES:
+                self._fill_params()
+                self._fill_props()
+                self.nodes.show_graph(self.asm, self.scope_name, r.get("node_errors", {}),
+                                      self.selected)
+            else:
+                self._fill_results()
+        finally:
+            self._filling = False
+        self._fill_problems()
+        self._update_bar()
+        self.redraw()
+
+    def _update_bar(self):
+        groups = self.asm.get("groups", {})
+        path = [self.template.Label] + [groups[g].get("title", g) for g in self.scope]
+        self._crumb.setText("  >  ".join(path) + ("   (not saved)" if self.dirty else ""))
+        nodes_mode = self.mode == MODE_NODES
+        self._up.setVisible(nodes_mode and bool(self.scope))
+        self._add_button.setEnabled(nodes_mode and not self.draw_points)
+        self._act_group.setEnabled(nodes_mode and not self.draw_points and bool(self.selected))
+        self._act_draw.setEnabled(nodes_mode)
+        self._act_fit_nodes.setEnabled(nodes_mode and not self.draw_points)
+        self._act_undo.setEnabled(bool(self._undo))
+        self._act_redo.setEnabled(bool(self._redo))
+
+    def set_status(self, text):
+        self._status.setText(text)
+
+    # ============================================================ modes
+    def set_mode(self, mode):
+        if mode == self.mode:
+            return
+        if self.draw_points:
+            self._act_draw.setChecked(False)
+        self.mode = mode
+        self._tabs.blockSignals(True)
+        self._tabs.setCurrentIndex(1 if mode == MODE_TEST else 0)
+        self._tabs.blockSignals(False)
+        self._left.setCurrentIndex(1 if mode == MODE_TEST else 0)
+        self.nodes.setVisible(mode == MODE_NODES)
+        if mode == MODE_TEST:
+            self._build_test()
+        self.refresh()
+        (self.canvas if mode == MODE_TEST else self.nodes).setFocus()
+        self.fit()
+        self.set_status("Test: values here do not change the template. Tab = back to the nodes."
+                        if mode == MODE_TEST else "Nodes. Tab = test the construction.")
+
+    def toggle_mode(self):
+        self.set_mode(MODE_TEST if self.mode == MODE_NODES else MODE_NODES)
+
+    def set_draw(self, on):
+        on = bool(on) and self.mode == MODE_NODES
+        self.draw_points = on
+        if on:
+            self.scope = []
+            self.selected = []
+        self.nodes.setVisible(self.mode == MODE_NODES and not on)
+        self.refresh()
+        if on:
+            self.canvas.setFocus()
+            self.set_status("Draw points: click = a point on the selected one (Esc = from the "
+                            "origin), drag = move it. Press 'Draw points' again for the nodes.")
+
+    # ============================================================ node events
+    def on_selection(self, ids):
+        if ids == self.selected:
+            return
+        self.selected = ids
+        self.refresh_later()
+
+    def on_connect(self, src, out, dst, inp):
+        self._edit(lambda: GE.connect(self.asm, self.scope_name, src, out, dst, inp))
+
+    def on_disconnect(self, dst, inp):
+        self._edit(lambda: GE.disconnect(self.asm, self.scope_name, dst, inp))
+
+    def on_nodes_moved(self, positions):
+        self.push(GE.move_nodes(self.asm, self.scope_name, positions))
+
+    def on_delete(self, ids, wires):
+        if not ids and not wires:
+            return
+
+        def fn():
+            a = self.asm
+            for w in wires:
+                a = GE.disconnect(a, self.scope_name, w[2], w[3])
+            return GE.delete_nodes(a, self.scope_name, ids)
+        self._edit(fn, "Deleted.")
+
+    def on_node_double(self, nid):
+        node = G.node_by_id(G.scope_of(self.asm, self.scope_name), nid)
+        if node is not None and node["type"] == "group":
+            self.enter_group(node["fields"].get("group"))
+
+    def on_input_double(self, nid, port):
+        graph = G.scope_of(self.asm, self.scope_name)
+        node = G.node_by_id(graph, nid)
+        ins, _outs = G.ports(self.asm, node, self.scope_name)
+        spec = next((p for p in ins if p[0] == port), None)
+        if spec is None or spec[1] != G.NUM or G.wire_into(graph, nid, port):
+            return
+        text, ok = QtWidgets.QInputDialog.getText(
+            self, "Input %s" % port, "Number or expression (empty = default):",
+            text=str(node.get("values", {}).get(port, "")))
+        if ok:
+            self.set_input(nid, port, text)
+
+    def set_input(self, nid, port, text):
+        return self._edit(lambda: GE.set_value(self.asm, self.scope_name, nid, port, _parse(text)))
+
+    def set_field(self, nid, name, value):
+        return self._edit(lambda: GE.set_field(self.asm, self.scope_name, nid, name, value))
+
+    def enter_group(self, gname):
+        if gname in self.asm.get("groups", {}):
+            self.scope.append(gname)
+            self.selected = []
+            self.refresh()
+            self.nodes.fit()
+
+    def leave_group(self):
+        if self.scope:
+            self.scope.pop()
+            self.selected = []
+            self.refresh()
+            self.nodes.fit()
+
+    def add_node(self, ntype, pos=None):
+        if pos is None:
+            pos = self.nodes.center_pos()
+        box = {}
+
+        def fn():
+            a, box["id"] = GE.add_node(self.asm, self.scope_name, ntype, (pos.x(), pos.y()))
+            return a
+        if self._edit(fn):
+            self.selected = [box["id"]]
+            return box["id"]
+        return None
+
+    def add_library(self, data, pos=None):
+        if pos is None:
+            pos = self.nodes.center_pos()
+        box = {}
+
+        def fn():
+            a, gname = GE.import_group(self.asm, data)
+            a, nid = GE.add_node(a, self.scope_name, "group", (pos.x(), pos.y()),
+                                 fields={"group": gname, "carry": {}})
+            box["id"] = nid
+            return a
+        if self._edit(fn, "Added from the library."):
+            self.selected = [box["id"]]
+            return box["id"]
+        return None
+
+    def load_example(self):
+        if self.asm["graph"]["nodes"]:
+            ans = QtWidgets.QMessageBox.question(
+                self, "Example", "Replace the current template with the example? (Undo brings it back)")
+            if ans != QtWidgets.QMessageBox.Yes:
+                return
+        self.scope, self.selected = [], []
+        self.push(GE.example_mse_wall(), "Example: reinforced soil wall. Double click "
+                                         "'Backfill layer' to see the layer; Tab = test it.")
+        QtCore.QTimer.singleShot(30, self.fit_all)
+
+    def make_custom(self, title=None):
+        if not self.selected:
+            self.set_status("Select the nodes first (drag a box around them).")
+            return
+        if title is None:
+            title, ok = QtWidgets.QInputDialog.getText(self, "Make custom node", "Name:",
+                                                       text="Custom node")
+            if not ok:
+                return
+        box = {}
+
+        def fn():
+            a, box["id"] = GE.make_group(self.asm, self.scope_name, self.selected,
+                                         title.strip() or "Custom node")
+            return a
+        if self._edit(fn, "Custom node made. Set 'count' to repeat it."):
+            self.selected = [box["id"]]
+
+    def save_to_library(self, gname):
+        try:
+            path = GE.save_to_library(library_folder(), self.asm, gname)
+        except (OSError, KeyError) as e:
+            self.set_status("Library: %s" % e)
+            return
+        self.set_status("Saved to the library: %s" % path)
+
+    def _fill_add_menu(self, menu, pos):
+        menu.clear()
+        for title, types in ADD_MENU:
+            sub = menu.addMenu(title)
+            for t in types:
+                sub.addAction(G.NODE_TYPES[t][0], lambda t=t: self.add_node(t, pos))
+        lib = menu.addMenu("Library (custom nodes)")
+        items = GE.library(library_folder())
+        for title, data in items:
+            lib.addAction(title, lambda d=data: self.add_library(d, pos))
+        if not items:
+            lib.addAction("(empty - select a custom node and save it)").setEnabled(False)
+        here = self.asm.get("groups", {})
+        if here:
+            own = menu.addMenu("Custom nodes of this template")
+            for gname, g in here.items():
+                own.addAction(g.get("title", gname), lambda n=gname: self.add_library(
+                    GE.export_group(self.asm, n), pos))
+        menu.addSeparator()
+        menu.addAction("Example: reinforced soil wall", self.load_example)
+
+    def on_canvas_menu(self, scene_pos, global_pos):
+        menu = QtWidgets.QMenu(self)
+        self._fill_add_menu(menu, scene_pos)
+        if self.selected:
+            menu.addSeparator()
+            menu.addAction("Make custom node...", lambda: self.make_custom())
+            menu.addAction("Delete selected", lambda: self.on_delete(self.selected, []))
+        menu.exec_(global_pos)
+
+    def zoom_geometry(self, factor):
+        self.canvas.scale(factor, factor)
+
+    # ============================================================ parameters
+    def _fill_params(self):
+        params = self.asm.get("params") or {}
+        self._params.setRowCount(len(params))
+        for r, name in enumerate(params):
+            spec = TE.param_spec(self.asm, name)
+            vals = [name, _fmt(spec["value"]), _fmt(spec["min"]), _fmt(spec["max"]), spec["desc"] or ""]
+            for c, text in enumerate(vals):
+                it = QtWidgets.QTableWidgetItem(text)
+                it.setData(Qt.UserRole, name)
+                self._params.setItem(r, c, it)
+
+    def _on_param_edited(self, item):
+        if self._filling:
+            return
+        name, col, text = item.data(Qt.UserRole), item.column(), item.text().strip()
+
+        def fn():
+            if col == 0:
+                return GE.rename_param(self.asm, name, text)
+            if col == 1:
+                return TE.set_param(self.asm, name, value=_parse(text) if text else 0.0)
+            spec = TE.param_spec(self.asm, name)
+            if col == 4:
+                return TE.set_param(self.asm, name, desc=text)
+            v = _parse(text)
+            if v is not None and not isinstance(v, float):
+                raise GE.EditError("min / max must be numbers")
+            return TE.set_param(self.asm, name, spec["value"], v if col == 2 else spec["min"],
+                                v if col == 3 else spec["max"], spec["desc"], keep=False)
+        self._edit(fn, "Parameter %s changed." % name)
+
+    def add_param(self, name=None, value=1.0):
+        name = name or TE.unique_name((self.asm.get("params") or {}).keys(), "p")
+        self._edit(lambda: TE.set_param(self.asm, name, value),
+                   "Parameter %s added: type its name into a node input." % name)
+
+    def delete_param(self, name=None):
+        if name is None:
+            it = self._params.currentItem()
+            name = it.data(Qt.UserRole) if it is not None else None
+        if not name:
+            return
+        users = GE.param_users(self.asm, name)
+        if users:
+            ans = QtWidgets.QMessageBox.question(
+                self, "Delete parameter",
+                "%d node(s) use %s and will report errors. Delete anyway?" % (users, name))
+            if ans != QtWidgets.QMessageBox.Yes:
+                return
+        self._edit(lambda: TE.delete_param(self.asm, name), "Parameter %s deleted." % name)
+
+    # ============================================================ node properties
+    def _fill_props(self):
+        box = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(box)
+        v.setContentsMargins(4, 4, 4, 4)
+        graph = G.scope_of(self.asm, self.scope_name)
+        node = G.node_by_id(graph, self.selected[0]) if len(self.selected) == 1 else None
+        if node is None:
+            text = ("%d nodes selected: 'Make custom node' collapses them." % len(self.selected)
+                    if self.selected else
+                    "Double click the empty canvas to add a node.\nDrag from a dot to a dot to "
+                    "connect.\nSelect a node to edit it here.")
+            lab = QtWidgets.QLabel(text)
+            lab.setWordWrap(True)
+            v.addWidget(lab)
+        else:
+            self._node_form(v, graph, node)
+        if self.scope_name is not None:
+            v.addWidget(self._ports_box())
+        v.addStretch(1)
+        self._props_scroll.setWidget(box)
+
+    def _line(self, value, fn, tip=""):
+        e = QtWidgets.QLineEdit("" if value is None else _fmt(value))
+        e.setToolTip(tip)
+
+        def done():
+            if e.isModified():
+                e.setModified(False)
+                fn(e.text().strip())
+        e.editingFinished.connect(done)
+        return e
+
+    def _combo(self, items, current, fn):
+        c = QtWidgets.QComboBox()
+        c.addItems(items)
+        c.setCurrentText(current)
+        c.activated[str].connect(fn)
+        return c
+
+    def _node_form(self, v, graph, node):
+        nid, t = node["id"], node["type"]
+        gname = G.field(node, "group") if t == "group" else None
+        title = G.NODE_TYPES.get(t, (t,))[0]
+        head = QtWidgets.QLabel("<b>%s</b>" % title)
+        v.addWidget(head)
+        f = QtWidgets.QFormLayout()
+        v.addLayout(f)
+        names = [name for name, _d in G.NODE_TYPES[t][3]]
+        if t == "group" and gname in self.asm.get("groups", {}):
+            f.addRow("Title", self._line(self.asm["groups"][gname].get("title"), lambda s:
+                                         self._edit(lambda: GE.set_title(self.asm, gname, s))))
+        if "name" in names:
+            f.addRow("Name", self._line(G.field(node, "name"),
+                                        lambda s: self.set_field(nid, "name", s),
+                                        "Name of the point / contour; elements can hang on a point by it"))
+        if "expr" in names:
+            f.addRow("Formula", self._line(G.field(node, "expr"),
+                                           lambda s: self.set_field(nid, "expr", s),
+                                           "Uses a, b, c, d, parameters, s, grade, z, i, n"))
+        if "value" in names:
+            f.addRow("Value", self._line(G.field(node, "value"),
+                                         lambda s: self.set_field(nid, "value", _parse(s) or 0.0)))
+        if "param" in names:
+            f.addRow("Parameter", self._combo(list(self.asm.get("params") or {}), G.field(node, "param"),
+                                              lambda s: self.set_field(nid, "param", s)))
+        if "kind" in names:
+            f.addRow("Kind", self._combo(list(AS.SHAPE_KINDS), G.field(node, "kind"),
+                                         lambda s: self.set_field(nid, "kind", s)))
+        if "fill" in names:
+            f.addRow("Material", self._line(G.field(node, "fill"),
+                                            lambda s: self.set_field(nid, "fill", s)))
+        if "properties" in names:
+            f.addRow("Properties", self._line(G.field(node, "properties"),
+                                              lambda s: self.set_field(nid, "properties", s),
+                                              'JSON, e.g. {"Layer": "Base"}'))
+        ins, _outs = G.ports(self.asm, node, self.scope_name)
+        for name, typ, default in ins:
+            wire = G.wire_into(graph, nid, name)
+            if wire is not None:
+                src = G.node_by_id(graph, wire[0])
+                label = QtWidgets.QLabel("<i>from %s</i>" % (NodeView._title(self.asm, src)
+                                                             if src else "?"))
+                f.addRow(name, label)
+            elif typ == G.NUM:
+                e = self._line(node.get("values", {}).get(name),
+                               lambda s, p=name: self.set_input(nid, p, s),
+                               "Number or expression of parameters")
+                e.setPlaceholderText(_fmt(default))
+                label = {"on": "on (condition)", "count": "count (repeat)"}.get(name, name)
+                f.addRow(label, e)
+            elif t != "shape":
+                f.addRow(name, QtWidgets.QLabel("<i>not connected</i>"))
+        if t == "group":
+            self._group_form(v, node, gname)
+        if t == "rules":
+            lab = QtWidgets.QLabel("Loops and conditions of an old template, kept as one block. "
+                                   "Edit it in the rule designer (template context menu).")
+            lab.setWordWrap(True)
+            v.addWidget(lab)
+
+    def _group_form(self, v, node, gname):
+        nid = node["id"]
+        ins, outs = G.ports(self.asm, node, self.scope_name)
+        carry = node["fields"].get("carry") or {}
+        box = QtWidgets.QGroupBox("Repeat: the next pass takes")
+        f = QtWidgets.QFormLayout(box)
+        any_row = False
+        for name, typ, _d in ins:
+            if name == "count":
+                continue
+            options = [o for o, ot in outs if ot == typ]
+            if not options:
+                continue
+            any_row = True
+            combo = self._combo(["(the same value)"] + options, carry.get(name, "(the same value)"),
+                                lambda s, p=name: self._edit(lambda: GE.set_carry(
+                                    self.asm, self.scope_name, nid, p,
+                                    None if s.startswith("(") else s)))
+            f.addRow("%s <-" % name, combo)
+        if any_row:
+            v.addWidget(box)
+        else:
+            box.deleteLater()
+        for text, fn in (("Edit inside", lambda: self.enter_group(gname)),
+                         ("Save to library", lambda: self.save_to_library(gname))):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(lambda _c=False, fn=fn: QtCore.QTimer.singleShot(0, fn))
+            v.addWidget(b)
+
+    def _ports_box(self):
+        gname = self.scope_name
+        g = self.asm["groups"][gname]
+        box = QtWidgets.QGroupBox("Ports of this custom node")
+        v = QtWidgets.QVBoxLayout(box)
+        for side, label in (("inputs", "in"), ("outputs", "out")):
+            for p in g[side]:
+                row = QtWidgets.QHBoxLayout()
+                row.addWidget(QtWidgets.QLabel("%s: %s (%s)" % (
+                    label, p["name"], "point" if p["type"] == G.POINT else "number")), 1)
+                b = QtWidgets.QPushButton("x")
+                b.setFixedWidth(22)
+                b.clicked.connect(lambda _c=False, s=side, n=p["name"]: self._edit(
+                    lambda: GE.delete_port(self.asm, gname, s, n)))
+                row.addWidget(b)
+                v.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        name = QtWidgets.QLineEdit()
+        name.setPlaceholderText("name")
+        kind = QtWidgets.QComboBox()
+        kind.addItems(["number", "point"])
+        row.addWidget(name, 1)
+        row.addWidget(kind)
+        v.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        for side, text in (("inputs", "Add input"), ("outputs", "Add output")):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(lambda _c=False, s=side: self.add_port(
+                s, name.text().strip(), G.POINT if kind.currentText() == "point" else G.NUM))
+            row.addWidget(b)
+        v.addLayout(row)
+        return box
+
+    def add_port(self, side, name, ptype):
+        gname = self.scope_name
+        return self._edit(lambda: GE.add_port(self.asm, gname, side, name, ptype))
+
+    # ============================================================ test mode
+    def _build_test(self):
+        box = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(box)
+        v.setContentsMargins(4, 4, 4, 4)
+        gp = QtWidgets.QGroupBox("Parameters (test values)")
+        f = QtWidgets.QFormLayout(gp)
+        self._test_spins = {}
+        for name in (self.asm.get("params") or {}):
+            spec = TE.param_spec(self.asm, name)
+            if not TE.is_number(spec["value"]):
+                f.addRow(name, QtWidgets.QLabel("= %s" % spec["value"]))
+                continue
+            value = float(self.overrides.get(name, spec["value"]))
+            lo = float(spec["min"]) if spec["min"] is not None else None
+            hi = float(spec["max"]) if spec["max"] is not None else None
+            spin = NumberSpin()
+            spin.setDecimals(3)
+            spin.setRange(-1e6, 1e6)
+            spin.setSingleStep(0.1)
+            spin.setKeyboardTracking(False)
+            spin.setValue(value)
+            spin.setToolTip(spec["desc"] or "")
+            whole = all(float(x).is_integer() for x in (spec["value"], lo, hi) if x is not None)
+            if whole:
+                spin.setDecimals(0)
+                spin.setSingleStep(1.0)
+            f.addRow(name, spin)
+            slider = None
+            if lo is not None and hi is not None and hi > lo:
+                steps = int(hi - lo) if whole else 200
+                slider = QtWidgets.QSlider(Qt.Horizontal)
+                slider.setRange(0, max(steps, 1))
+                slider.setValue(int(round((value - lo) / (hi - lo) * slider.maximum())))
+                slider.valueChanged.connect(
+                    lambda i, s=spin, a=lo, b=hi, sl=slider: s.setValue(a + (b - a) * i / sl.maximum()))
+                f.addRow("", slider)
+            spin.valueChanged.connect(lambda x, n=name: self.set_test_value(n, x))
+            self._test_spins[name] = spin
+        v.addWidget(gp)
+        gp = QtWidgets.QGroupBox("Situation at the station")
+        f = QtWidgets.QFormLayout(gp)
+        for key, label in (("s", "station s, m"), ("grade", "grade, %"), ("z", "elevation z, m")):
+            spin = NumberSpin()
+            spin.setDecimals(3)
+            spin.setRange(-1e6, 1e6)
+            spin.setKeyboardTracking(False)
+            spin.setValue(self.context[key] * (100.0 if key == "grade" else 1.0))
+            spin.valueChanged.connect(lambda x, k=key: self.set_situation(k, x))
+            f.addRow(label, spin)
+        v.addWidget(gp)
+        for text, fn in (("Reset to the template", self.reset_test),
+                         ("Check all parameter limits", self.check_behaviour)):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(lambda _c=False, fn=fn: QtCore.QTimer.singleShot(0, fn))
+            v.addWidget(b)
+        v.addStretch(1)
+        self._test_scroll.setWidget(box)
+
+    def set_test_value(self, name, value):
+        self.overrides[name] = value
+        self.refresh_later()
+
+    def set_situation(self, key, value):
+        self.context[key] = value / 100.0 if key == "grade" else value
+        self.refresh_later()
+
+    def reset_test(self):
+        self.overrides = {}
+        self.context = {"s": 0.0, "grade": 0.0, "z": 0.0}
+        self._build_test()
+        self.refresh()
+
+    def check_behaviour(self):
+        cases = TE.run_cases(self.asm, TE.get_cases(self.asm))
+        bad = [c for c in cases if c["problems"]]
+        self._problems.clear()
+        for c in bad:
+            for p in c["problems"]:
+                self._problems.addItem("%s: %s" % (c["case"].get("label", "case"), p))
+        if not bad:
+            self._problems.addItem("All %d cases build without problems." % len(cases))
+        self.set_status("%d case(s), %d with problems." % (len(cases), len(bad)))
+
+    def _fill_results(self):
+        r = self.result
+        table = QtWidgets.QTableWidget(len(r["shapes"]), 3)
+        table.setHorizontalHeaderLabels(["Contour", "Material", "Area / length"])
+        table.verticalHeader().setVisible(False)
+        table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        for row, sh in enumerate(r["shapes"]):
+            pts = sh["points"]
+            if sh["kind"] == "Surface":
+                size = "%.2f m" % sum(TE.distance(a, b) for a, b in zip(pts, pts[1:]))
+            else:
+                size = "%.2f m2" % abs(AS.polygon_area(pts))
+            for c, text in enumerate((sh["name"], sh.get("fill", ""), size)):
+                table.setItem(row, c, QtWidgets.QTableWidgetItem(text))
+        self._props_scroll.setWidget(table)
+
+    # ============================================================ problems
+    def _fill_problems(self):
+        self._problems.clear()
+        r = self.result
+        for p in AS.check_result(r):
+            it = QtWidgets.QListWidgetItem(p)
+            it.setForeground(QBrush(QColor(210, 30, 30)))
+            nid = next((k for k, m in r.get("node_errors", {}).items() if m == p), None)
+            it.setData(Qt.UserRole, nid)
+            self._problems.addItem(it)
+        if not self._problems.count():
+            self._problems.addItem("No problems.")
+
+    def _on_problem(self, item):
+        nid = item.data(Qt.UserRole)
+        if self.mode == MODE_NODES and nid in self.nodes.nodes:
+            self.selected = [nid]
+            self.refresh_later()
+
+    # ============================================================ drawing
+    def _xy(self, n, dz):
+        return QPointF(n, -dz)
+
+    def _highlighted(self):
+        """(point names, shape indices) made by the selected nodes."""
+        r = self.result
+        sel = set(self.selected)
+        if self.mode != MODE_NODES:
+            return set(), set()
+        key = "node" if self.scope_name is not None else "top"
+        pts = {n for n, s in r["sources"].items()
+               if s.get(key) in sel and (self.scope_name is None or s.get("group") == self.scope_name)}
+        if self.sel_point:
+            pts.add(self.sel_point)
+        shapes = set()
+        for k, sh in enumerate(r["shapes"]):
+            if self.scope_name is None and sh.get("node") in sel:
+                shapes.add(k)
+        return pts, shapes
+
+    def redraw(self):
+        sc = self._scene
+        sc.clear()
+        r = self.result
+        if r is None:
+            return
+        grey = self.mode == MODE_NODES
+        mark_pts, mark_shapes = self._highlighted()
+        for k, sh in enumerate(r["shapes"]):
+            path = QtGui.QPainterPath()
+            pts = [self._xy(*p) for p in sh["points"]]
+            path.moveTo(pts[0])
+            for p in pts[1:]:
+                path.lineTo(p)
+            surface = sh["kind"] == "Surface"
+            if not surface:
+                path.closeSubpath()
+            if k in mark_shapes:
+                pen = QPen(MARK, 2.6)
+                brush = QBrush(QColor(240, 140, 0, 60))
+            elif grey:
+                pen = QPen(GREY_LINE, 1.3)
+                brush = QBrush(GREY_FILL)
+            else:
+                color = _fill_color(sh.get("fill"), 120)
+                pen = QPen(color.darker(170), 1.8 if not surface else 2.6)
+                brush = QBrush(color)
+            pen.setCosmetic(True)
+            if surface or (sh["kind"] == "Shell" and k not in mark_shapes):
+                brush = QBrush(Qt.NoBrush)
+            sc.addPath(path, pen, brush)
+        for name, (n, dz) in r["points"].items():
+            marked = name in mark_pts
+            color = MARK if marked else (GREY_POINT if grey else QColor(30, 100, 210))
+            d = sc.addEllipse(-3.5, -3.5, 7, 7, QPen(Qt.NoPen), QBrush(color))
+            d.setPos(self._xy(n, dz))
+            d.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+            d.setZValue(5)
+            if grey or self.mode == MODE_TEST:
+                t = sc.addSimpleText(name, QFont("Arial", 7))
+                t.setBrush(QBrush(color if marked else QColor(110, 110, 110)))
+                t.setPos(self._xy(n, dz))
+                t.setTransform(QtGui.QTransform().translate(5, -14))
+                t.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+                t.setZValue(6)
+
+    def _bounds(self):
+        pts = list(self.result["points"].values()) if self.result else []
+        for sh in (self.result["shapes"] if self.result else []):
+            pts += sh["points"]
+        if not pts:
+            return QRectF(-5, -3, 10, 6)
+        xs, ys = [p[0] for p in pts], [-p[1] for p in pts]
+        w, h = max(max(xs) - min(xs), 1.0), max(max(ys) - min(ys), 1.0)
+        return QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)).adjusted(
+            -0.2 * w, -0.25 * h, 0.2 * w, 0.25 * h)
+
+    def fit(self):
+        try:
+            rect = self._bounds()
+            self.canvas.fitInView(rect, Qt.KeepAspectRatio)
+            self.canvas.viewport().update()
+        except RuntimeError:
+            pass
+
+    def fit_all(self):
+        try:
+            self.fit()
+            self.nodes.fit()
+        except RuntimeError:
+            pass
+
+    # ============================================================ canvas input
+    def _hit_point(self, x, y):
+        k = abs(self.canvas.transform().m11()) or 1.0
+        best, dist = None, _PX / k
+        for name, (n, dz) in self.result["points"].items():
+            d = ((n - x) ** 2 + (-dz - y) ** 2) ** 0.5
+            if d <= dist:
+                best, dist = name, d
+        return best
+
+    def _on_press(self, event, x, y):
+        if not (self.draw_points and event.button() == Qt.LeftButton):
+            return False
+        hit = self._hit_point(x, y)
+        if hit is not None:
+            self.sel_point = hit
+            self._drag = (hit, event.pos())
+            self.redraw()
+            return True
+        self.draw_point(round(x, 2), round(-y, 2))
+        return True
+
+    def _on_move(self, event, x, y):
+        pass
+
+    def _on_release(self, event, x, y):
+        if self._drag is None:
+            return False
+        name, start = self._drag
+        self._drag = None
+        if (event.pos() - start).manhattanLength() > 3:
+            self.drag_point(name, round(x, 2), round(-y, 2))
+        return True
+
+    def _on_key(self, event):
+        if event.key() == Qt.Key_Escape and self.draw_points:
+            self.sel_point = None
+            self.redraw()
+            return True
+        if event.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.draw_points:
+            src = self.result["sources"].get(self.sel_point)
+            if src and src.get("group") is None:
+                self.on_delete([src["node"]], [])
+            return True
+        return False
+
+    def draw_point(self, n, dz):
+        """A Point node at (n, dz), hanging on the selected point."""
+        anchor = self.sel_point
+        src = self.result["sources"].get(anchor) if anchor else None
+        hang = bool(src) and src.get("group") is None and not src.get("loop")
+        values = {"dn": n, "dz": dz}
+        pos = [0.0, 0.0]
+        if hang:
+            an, az = self.result["points"][anchor]
+            values = {"dn": round(n - an, 6), "dz": round(dz - az, 6)}
+            node = G.node_by_id(self.asm["graph"], src["node"])
+            pos = [node["pos"][0] + 210.0, node["pos"][1]]
+        else:
+            pos = [0.0, 130.0 * len(self.asm["graph"]["nodes"])]
+        box = {}
+
+        def fn():
+            a, nid = GE.add_node(self.asm, None, "point", pos, values=values)
+            box["name"] = G.node_by_id(a["graph"], nid)["fields"]["name"]
+            if hang:
+                port = "p"
+                a = GE.connect(a, None, src["node"], port, nid, "from")
+            return a
+        if self._edit(fn, "Point added."):
+            self.refresh()
+            self.sel_point = box["name"]
+            self.redraw()
+
+    def drag_point(self, name, n, dz):
+        box = {}
+
+        def fn():
+            a, box["kept"] = GE.move_point(self.asm, self.result, name, n, dz)
+            return a
+        if self._edit(fn) and box["kept"]:
+            self.set_status("%s: %s is wired or an expression and stayed." % (
+                name, ", ".join(box["kept"])))
+
+    # ============================================================ keys
+    def event(self, ev):
+        if ev.type() == QtCore.QEvent.ShortcutOverride and ev.modifiers() & Qt.ControlModifier \
+                and ev.key() in (Qt.Key_Z, Qt.Key_Y, Qt.Key_S):
+            ev.accept()
+            return True
+        return super().event(ev)
+
+    def keyPressEvent(self, event):
+        if event.modifiers() & Qt.ControlModifier:
+            fn = {Qt.Key_Z: self.undo, Qt.Key_Y: self.redo, Qt.Key_S: self.save}.get(event.key())
+            if fn is not None:
+                fn()
+                return
+        super().keyPressEvent(event)
+
+    # ============================================================ save
+    def save(self):
+        doc = self.template.Document
+        doc.openTransaction("Edit section template")
+        self.template.AssemblyData = json.dumps(self.asm)
+        doc.recompute()
+        doc.commitTransaction()
+        self._saved = json.dumps(self.asm, sort_keys=True)
+        self.dirty = False
+        self._update_bar()
+        self.set_status("Saved.")
+
+    def closeEvent(self, event):
+        if self.dirty:
+            ans = QtWidgets.QMessageBox.question(
+                self, "Template", "Save the changes of the template?",
+                QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard
+                | QtWidgets.QMessageBox.Cancel)
+            if ans == QtWidgets.QMessageBox.Cancel:
+                event.ignore()
+                return
+            if ans == QtWidgets.QMessageBox.Save:
+                try:
+                    self.save()
+                except Exception as e:
+                    App.Console.PrintWarning("[Template] not saved: %s\n" % e)
+        for key, w in list(_open.items()):
+            if w is self:
+                _open.pop(key)
+        event.accept()
+
+
+def open_designer(template):
+    """Open (or raise) the node designer of a template in FreeCAD's MDI area."""
+    key = (template.Document.Name, template.Name)
+    w = _open.get(key)
+    if w is not None:
+        try:
+            sub = w.parentWidget()
+            if sub is not None and hasattr(sub, "mdiArea"):
+                sub.show()
+                sub.mdiArea().setActiveSubWindow(sub)
+            else:
+                w.show()
+                w.raise_()
+            return w
+        except RuntimeError:
+            _open.pop(key, None)
+    w = NodeDesigner(template)
+    _open[key] = w
+    from Views.ViewLayoutManager import _get_mdi_area
+    mdi = _get_mdi_area()
+    if mdi is not None:
+        sub = mdi.addSubWindow(w)
+        sub.setAttribute(Qt.WA_DeleteOnClose, True)
+        sub.setWindowTitle("Template: %s" % template.Label)
+        sub.showMaximized()
+        w.show()
+        mdi.setActiveSubWindow(sub)
+    else:
+        w.resize(1300, 800)
+        w.show()
+    return w

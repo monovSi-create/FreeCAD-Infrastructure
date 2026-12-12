@@ -316,7 +316,7 @@ class Cmd_NewSectionTemplate:
         tpl = ST.make_template(doc, "SectionTemplate", None, label.strip() or ST.next_label(doc))
         doc.recompute()
         doc.commitTransaction()
-        from Views.TemplateDesigner import open_designer
+        from Views.NodeDesigner import open_designer
         open_designer(tpl)
 
 
@@ -345,7 +345,7 @@ class Cmd_EditSectionTemplate:
                 "Select a section template (or a solid built from one), or "
                 "create one with New Section Template.")
             return
-        from Views.TemplateDesigner import open_designer
+        from Views.NodeDesigner import open_designer
         open_designer(tpl)
 
 

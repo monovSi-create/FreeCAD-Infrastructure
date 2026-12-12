@@ -91,6 +91,11 @@ def ensure_properties(obj):
         obj.setEditorMode("Problems", 1)
 
 
+def _open_rule_designer(obj):
+    from Views.TemplateDesigner import open_designer
+    open_designer(obj)
+
+
 class SectionTemplateViewProvider:
     def __init__(self, vobj):
         vobj.Proxy = self
@@ -115,7 +120,7 @@ class SectionTemplateViewProvider:
 
     def doubleClicked(self, vobj):
         try:
-            from Views.TemplateDesigner import open_designer
+            from Views.NodeDesigner import open_designer
             open_designer(vobj.Object)
         except Exception as e:
             App.Console.PrintError("[Template] cannot open the designer: %s\n" % e)
@@ -126,6 +131,10 @@ class SectionTemplateViewProvider:
         act = QtWidgets.QAction("Open template designer", menu)
         act.triggered.connect(lambda: self.doubleClicked(vobj))
         menu.addAction(act)
+        if read_assembly(vobj.Object).get("graph") is None:
+            old = QtWidgets.QAction("Open rule designer (old)", menu)
+            old.triggered.connect(lambda: _open_rule_designer(vobj.Object))
+            menu.addAction(old)
         return False
 
     def __getstate__(self):

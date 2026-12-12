@@ -11,6 +11,7 @@ import tempfile
 
 sys.path.insert(0, r"C:\FreeCAD_Mod\infrastructure")
 
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import FreeCAD as App
 
 from InfraSolids import Assembly as AS
@@ -232,6 +233,68 @@ try:
     os.remove(path)
 except OSError:
     pass
+
+print("[9] node designer window (headless)")
+from PySide2 import QtWidgets, QtCore
+app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+from Views.NodeDesigner import NodeDesigner, MODE_TEST, MODE_NODES
+from InfraSolids import SectionTemplate as STW
+doc = App.newDocument("GraphUI")
+tpl = STW.make_template(doc, label="Ui")
+d = NodeDesigner(tpl)
+a = d.add_node("point")
+b = d.add_node("point")
+d.on_connect(a, "p", b, "from")
+d.add_param("w", 2.0)
+d.set_input(b, "dn", "w")
+c = d.add_node("point")
+d.on_connect(b, "p", c, "from")
+d.set_input(c, "dz", "1.5")
+sh = d.add_node("shape")
+for k, n in enumerate((a, b, c)):
+    d.on_connect(n, "p", sh, "p%d" % (k + 1))
+d.refresh()
+check(len(d.result["shapes"]) == 1 and not d.result["errors"], "a contour built by nodes")
+check(len(d.nodes.nodes) == 4 and len(d.nodes.wires) == 5, "canvas shows nodes and wires")
+d.on_connect(a, "p", a, "from")
+check("loop" in d._status.text(), "a loop is refused with a message")
+d.on_delete([sh], [])
+d.refresh()
+check(not d.result["shapes"], "delete node")
+d.undo()
+d.refresh()
+check(len(d.result["shapes"]) == 1, "undo")
+d.set_draw(True)
+check(d.nodes.isHidden(), "draw mode hides the nodes")
+d.draw_point(3.0, 2.0)
+check(d.result["points"].get(d.sel_point) == (3.0, 2.0), "a drawn point")
+d.drag_point(d.sel_point, 3.5, 2.5)
+d.refresh()
+check(d.result["points"].get(d.sel_point) == (3.5, 2.5), "dragging it")
+d.set_draw(False)
+d.toggle_mode()
+check(d.mode == MODE_TEST and d.nodes.isHidden(), "Tab -> test mode")
+d.set_test_value("w", 4.0)
+d.refresh()
+check(d.result["points"]["P2"][0] == 4.0, "test value changes the section")
+check(d.asm["params"]["w"] == 2.0 or d.asm["params"]["w"]["value"] == 2.0,
+      "test value does not change the template")
+d.toggle_mode()
+check(d.mode == MODE_NODES and not d.nodes.isHidden(), "Tab -> nodes")
+d.push(GE.example_mse_wall())
+d.selected = ["n21"]
+d.refresh()
+d.enter_group("G1")
+check(len(d.nodes.nodes) > 5 and d.scope_name == "G1", "inside the custom node")
+d.leave_group()
+d.selected = ["n20"]
+d.make_custom("Toe point")
+d.refresh()
+check(len(d.asm["groups"]) == 2 and not d.result["errors"], "make a custom node")
+d.save()
+check(not d.dirty and "Toe point" in tpl.AssemblyData, "save")
+d.close()
+App.closeDocument(doc.Name)
 
 print()
 if failures:
