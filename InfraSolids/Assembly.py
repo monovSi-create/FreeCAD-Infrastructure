@@ -298,6 +298,12 @@ def evaluate(assembly, context=None, overrides=None):
             except (TypeError, ValueError):
                 errors.append("parameter %s: bad min / max" % k)
     env.update(context or {})
+    if assembly.get("graph") is not None:
+        # a node graph template (InfraSolids/Graph.py)
+        from InfraSolids import Graph
+        result = {"points": {}, "shapes": [], "errors": errors, "sources": {},
+                  "links": {}, "env": dict(env), "node_errors": {}}
+        return Graph.run(assembly, env, result)
     run = _Run(env)
     run.errors = errors
     run.steps(assembly.get("steps"))

@@ -1,0 +1,242 @@
+# -*- coding: utf-8 -*-
+# Node graph templates (InfraSolids/Graph.py, GraphEdit.py): evaluation, custom
+# nodes with repeat and carry, editing operations, library, conversion of rule
+# templates, and a solid built from a graph template.
+import copy
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+sys.path.insert(0, r"C:\FreeCAD_Mod\infrastructure")
+
+import FreeCAD as App
+
+from InfraSolids import Assembly as AS
+from InfraSolids import Graph as G
+from InfraSolids import GraphEdit as GE
+
+failures = []
+
+
+def check(cond, msg):
+    if not cond:
+        failures.append(msg)
+        print("  FAIL: " + msg)
+
+
+def close(a, b, tol=1e-6):
+    return abs(a - b) <= tol
+
+
+def pt(r, name, n, z):
+    p = r["points"].get(name)
+    check(p is not None and close(p[0], n) and close(p[1], z),
+          "point %s = %s, expected (%s, %s)" % (name, p, n, z))
+
+
+def area(sh):
+    return abs(AS.polygon_area(sh["points"]))
+
+
+print("[1] nodes, wires, expressions")
+a = GE.new_template()
+a["params"] = {"w": 2.0}
+a, p0 = GE.add_node(a, None, "point", fields={"name": "A"})
+a, p1 = GE.add_node(a, None, "point", values={"dn": "w"}, fields={"name": "B"})
+a = GE.connect(a, None, p0, "p", p1, "from")
+a, m = GE.add_node(a, None, "math", fields={"expr": "a * 2"})
+a, pw = GE.add_node(a, None, "param")
+a = GE.connect(a, None, pw, "v", m, "a")
+a, p2 = GE.add_node(a, None, "point", values={"dn": 0.0}, fields={"name": "C"})
+a = GE.connect(a, None, p1, "p", p2, "from")
+a = GE.connect(a, None, m, "v", p2, "dz")
+a, sh = GE.add_node(a, None, "shape", fields={"fill": "Concrete"})
+for k, p in enumerate((p0, p1, p2)):
+    a = GE.connect(a, None, p, "p", sh, "p%d" % (k + 1))
+r = AS.evaluate(a, {"s": 0.0, "grade": 0.0, "z": 0.0})
+check(not r["errors"], "no errors: %s" % r["errors"])
+pt(r, "B", 2, 0)
+pt(r, "C", 2, 4)
+check(len(r["shapes"]) == 1 and close(area(r["shapes"][0]), 4.0), "triangle area 4")
+check(r["shapes"][0]["point_names"] == ["A", "B", "C"], "contour knows its points")
+check(r["links"].get("B") == "A" and r["sources"]["B"]["node"] == p1, "links and sources")
+pt(AS.evaluate(a, {}, {"w": 3.0}), "C", 3, 6)
+
+print("[2] type and loop checks, broken inputs")
+for args, what in (((pw, "v", p1, "from"), "number into a point"),
+                   ((p2, "p", p0, "from"), "a loop")):
+    try:
+        GE.connect(a, None, *args)
+        check(False, what + " is refused")
+    except GE.EditError:
+        pass
+bad = GE.set_value(a, None, p1, "dn", "nothing + 1")
+r = AS.evaluate(bad, {})
+check(len(r["errors"]) == 1 and "nothing" in r["errors"][0], "one root error: %s" % r["errors"])
+check("A" in r["points"] and "B" not in r["points"] and not r["shapes"],
+      "what depends on the error is skipped")
+check(p1 in r["node_errors"], "the failing node is named")
+
+print("[3] example wall: custom node repeated with carry")
+w = GE.example_mse_wall()
+r = AS.evaluate(w, {"s": 0.0, "grade": 0.0, "z": 0.0})
+check(not r["errors"], "no errors: %s" % r["errors"])
+names = [s["name"] for s in r["shapes"]]
+check(sorted(n for n in names if n.startswith("Backfill")) ==
+      ["Backfill%d" % k for k in range(1, 6)], "five layers %s" % names)
+check(sorted(n for n in names if n.startswith("Drain")) == ["Drain1", "Drain2", "Drain3"],
+      "drain only in the three lower layers")
+pt(r, "Next1", 0.1, 0.6)
+pt(r, "Next5", 0.5, 3.0)
+by = {s["name"]: s for s in r["shapes"]}
+check(close(area(by["Backfill1"]), (4.0 - 0.5) * 0.6), "layer with a drain")
+check(close(area(by["Backfill5"]), 4.0 * 0.6), "layer without a drain")
+check(close(area(by["Drain2"]), 0.5 * 0.6), "drain area")
+check(by["Grid4"]["kind"] == "Surface" and len(by["Grid4"]["points"]) == 2, "geogrid surface")
+r8 = AS.evaluate(w, {}, {"layers": 8, "drain_layers": 0})
+check(len([s for s in r8["shapes"] if s["name"].startswith("Backfill")]) == 8
+      and not [s for s in r8["shapes"] if s["name"].startswith("Drain")], "overrides")
+check(not AS.check_result(r), "shapes are valid")
+r1 = AS.evaluate(w, {}, {"layers": 1})
+check("Backfill" in [s["name"] for s in r1["shapes"]], "a single pass keeps the name")
+check(AS.evaluate(w, {}, {"layers": 0})["shapes"] == [], "zero passes")
+
+print("[4] editing: group, ports, carry, delete")
+b = GE.new_template()
+b, q0 = GE.add_node(b, None, "point", fields={"name": "O"})
+b, q1 = GE.add_node(b, None, "point", values={"dz": 1.0}, fields={"name": "U"})
+b = GE.connect(b, None, q0, "p", q1, "from")
+b, q2 = GE.add_node(b, None, "point", values={"dn": 1.0}, fields={"name": "V"})
+b = GE.connect(b, None, q1, "p", q2, "from")
+b, host = GE.make_group(b, None, [q1], "Step")
+g = b["groups"]["G1"]
+check([i["name"] for i in g["inputs"]] == ["O"] and [o["name"] for o in g["outputs"]] == ["U"],
+      "crossing wires became ports")
+pt(AS.evaluate(b, {}), "V", 1, 1)
+b = GE.set_value(b, None, host, "count", 3)
+b = GE.set_carry(b, None, host, "O", "U")
+r = AS.evaluate(b, {})
+pt(r, "U3", 0, 3)
+pt(r, "V", 1, 3)
+try:
+    GE.set_carry(b, None, host, "count", "U")
+    GE.set_carry(b, None, host, "O", "nothing")
+    check(False, "bad carry refused")
+except GE.EditError:
+    pass
+b = GE.add_port(b, "G1", "inputs", "rise", G.NUM)
+inner = [n for n in b["groups"]["G1"]["nodes"] if n["type"] == "point"][0]
+gin = [n for n in b["groups"]["G1"]["nodes"] if n["type"] == "group_in"][0]
+b = GE.connect(b, "G1", gin["id"], "rise", inner["id"], "dz")
+b = GE.set_value(b, None, host, "rise", 0.5)
+pt(AS.evaluate(b, {}), "U3", 0, 1.5)
+b = GE.delete_port(b, "G1", "inputs", "rise")
+pt(AS.evaluate(b, {}), "U3", 0, 3)
+c = GE.delete_nodes(b, "G1", [gin["id"]])
+check(len(c["groups"]["G1"]["nodes"]) == len(b["groups"]["G1"]["nodes"]),
+      "the Inputs node cannot be deleted")
+c = GE.delete_nodes(b, None, [host])
+check(len(c["graph"]["nodes"]) == 2 and not [w_ for w_ in c["graph"]["wires"] if host in w_],
+      "delete removes wires")
+
+print("[5] library")
+folder = os.path.join(tempfile.gettempdir(), "smoke_graph_lib")
+shutil.rmtree(folder, ignore_errors=True)
+GE.save_to_library(folder, w, "G1")
+lib = GE.library(folder)
+check(len(lib) == 1 and lib[0][0] == "Backfill layer", "library lists the node")
+t, gname = GE.import_group(GE.new_template(), lib[0][1])
+check(gname == "G1" and len(t["groups"]) == 1, "imported")
+t2, gname2 = GE.import_group(t, lib[0][1])
+check(gname2 == gname and len(t2["groups"]) == 1, "the same node is not copied twice")
+t3 = GE.set_title(t, "G1", "Other")
+t3, gname3 = GE.import_group(t3, lib[0][1])
+check(gname3 != "G1" and len(t3["groups"]) == 2, "a changed one gets a new name")
+ids = [n["id"] for g_ in t3["groups"].values() for n in g_["nodes"]]
+check(len(ids) == len(set(ids)), "node ids stay unique")
+shutil.rmtree(folder, ignore_errors=True)
+
+print("[6] parameters and dragging")
+a2 = GE.rename_param(a, "w", "width")
+check(not AS.evaluate(a2, {})["errors"], "rename follows expressions")
+pt(AS.evaluate(a2, {}), "C", 2, 4)
+check(GE.param_users(a2, "width") == 2, "users of a parameter")
+r = AS.evaluate(a, {})
+moved, kept = GE.move_point(a, r, "C", 2.5, 9.0)
+pt(AS.evaluate(moved, {}), "C", 2.5, 4)
+check(kept == ["dz"], "a wired input stays")
+
+print("[7] rule templates become graphs")
+rules = {"params": {"w": 3.0},
+         "steps": [{"point": "CL"},
+                   {"point": "E", "from": "CL", "dn": "w", "slope": "-0.02"},
+                   {"point": "F", "from": "E", "dz": -0.5},
+                   {"point": "H", "at": [0, -0.5]},
+                   {"shape": "Road", "points": ["CL", "E", "F", "H"], "fill": "Asphalt",
+                    "properties": {"Layer": "top"}}]}
+g1 = GE.from_rules(rules)
+ra, rb = AS.evaluate(rules, {}), AS.evaluate(g1, {})
+check(not rb["errors"] and ra["points"] == rb["points"], "same points")
+check(rb["shapes"][0]["points"] == ra["shapes"][0]["points"]
+      and rb["shapes"][0]["properties"] == {"Layer": "top"}, "same contour")
+check(len(g1["graph"]["nodes"]) == 5, "one node per rule")
+loop = {"params": {}, "steps": [
+    {"point": "R0"},
+    {"repeat": 3, "var": "i", "steps": [{"point": "R{i+1}", "from": "R{i}", "dn": 1.0}]},
+    {"shape": "S", "kind": "Surface", "points": ["R0", "R3"]}]}
+g2 = GE.normalized(loop)
+ra, rb = AS.evaluate(loop, {}), AS.evaluate(g2, {})
+check(len(g2["graph"]["nodes"]) == 1 and g2["graph"]["nodes"][0]["type"] == "rules", "rule block")
+check(ra["points"] == rb["points"] and len(rb["shapes"]) == 1, "loops keep working")
+
+print("[8] solid from a graph template, save + reopen")
+from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
+from InfraProfile.ProfileFeature import make_profile
+from InfraSolids import SectionTemplate as ST
+from InfraSolids import SolidFeatures as SF
+from FreeCAD import Vector
+
+doc = App.newDocument("smoke_graph")
+axis = make_infra_alignment(name="InfraAlignment", alignment_type="Alignment")
+axis.Points = [Vector(0, 0, 0), Vector(20, 0, 0)]
+doc.recompute()
+prof = make_profile(axis, name="Profile")
+prof.PVIPoints = [Vector(0, 0, 0), Vector(20, 0, 0)]
+doc.recompute()
+tpl = ST.make_template(doc, assembly=w, label="Wall")
+solid = SF.make_profile_solid(prof, [], step=5.0)
+solid.Template = tpl
+doc.recompute()
+check(tpl.Problems == "none", "template problems: %s" % tpl.Problems)
+info = json.loads(solid.ShapeInfo)
+vol = {i["name"]: i["volume"] for i in info}
+check(close(vol.get("Backfill5", 0), 4.0 * 0.6 * 20, 1e-3)
+      and close(vol.get("Drain1", 0), 0.5 * 0.6 * 20, 1e-3), "volumes %s" % vol)
+data = json.loads(tpl.AssemblyData)
+data["params"]["layers"]["value"] = 3
+tpl.AssemblyData = json.dumps(data)
+doc.recompute()
+check(len([i for i in json.loads(solid.ShapeInfo) if i["name"].startswith("Backfill")]) == 3,
+      "the solid follows the template")
+path = os.path.join(tempfile.gettempdir(), "smoke_graph.FCStd")
+doc.saveAs(path)
+sname = solid.Name
+App.closeDocument(doc.Name)
+doc = App.openDocument(path)
+doc.recompute()
+check(len(json.loads(doc.getObject(sname).ShapeInfo)) > 0, "after reopen")
+App.closeDocument(doc.Name)
+try:
+    os.remove(path)
+except OSError:
+    pass
+
+print()
+if failures:
+    print("%d FAILURE(S)" % len(failures))
+    sys.stdout.flush()
+    sys.exit(1)
+print("ALL CHECKS PASSED")
+sys.stdout.flush()
