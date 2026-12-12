@@ -152,6 +152,7 @@ class _Frame:
         self.suffix = suffix        # appended to names (repeated groups)
         self.path = path            # group node ids leading here
         self.top = top              # root node id that owns what is made here
+        self.chain = []             # [(scope, group node id)] leading here
         self.memo = {}
         self.busy = set()
         self.by_id = {n["id"]: n for n in graph.get("nodes", [])}
@@ -298,6 +299,11 @@ class _Frame:
         self.run.point_of[(self.path_key(), node["id"], "p")] = name
         return pt
 
+    def made_by(self, node):
+        """[(scope, node id)] from the root graph down to the node: what a
+        selection of any of these nodes must highlight."""
+        return self.chain + [(self.gname, node["id"])]
+
     def path_key(self):
         return (tuple(self.path), self.suffix)
 
@@ -330,7 +336,8 @@ class _Frame:
         self.run.shapes.append({
             "name": name, "points": pts, "point_names": names, "kind": kind,
             "fill": field(node, "fill") or "", "properties": props,
-            "node": self.top or node["id"], "path": None, "loop": bool(self.path)})
+            "node": self.top or node["id"], "made_by": self.made_by(node),
+            "path": None, "loop": bool(self.path)})
 
     def group(self, node):
         gname = field(node, "group")
@@ -362,6 +369,7 @@ class _Frame:
             suffix = self.suffix + (str(k + 1) if count > 1 else "")
             sub = _Frame(self.run, g, env, gname, values, suffix,
                          self.path + [node["id"]], self.top or node["id"])
+            sub.chain = self.made_by(node)
             # points arriving from outside keep their names (dependency links)
             for name, typ, _d in ins:
                 w = self.wires.get((node["id"], name))
@@ -402,6 +410,7 @@ class _Frame:
                     self.run.links[name] = r.links[name]
         for sh in r.shapes:
             sh["node"] = self.top or node["id"]
+            sh["made_by"] = self.made_by(node)
             sh["path"] = None
             self.run.shape_names.add(sh["name"])
             self.run.shapes.append(sh)
@@ -448,7 +457,7 @@ class _Run:
 
     def source(self, frame, node):
         return {"node": node["id"], "top": frame.top or node["id"], "group": frame.gname,
-                "path": None, "loop": bool(frame.path)}
+                "made_by": frame.made_by(node), "path": None, "loop": bool(frame.path)}
 
 
 def run(assembly, env, result):

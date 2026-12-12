@@ -286,8 +286,13 @@ class NodeView(QtWidgets.QGraphicsView):
         return self.mapToScene(self.viewport().rect().center())
 
     def _on_selection(self):
-        if not self._building:
-            self.owner.on_selection(self.selected_ids())
+        if self._building:
+            return
+        try:
+            ids = self.selected_ids()
+        except RuntimeError:
+            return      # the scene is being destroyed with the window
+        self.owner.on_selection(ids)
 
     # -- mouse / keys ------------------------------------------------------
     def _port_at(self, pos):

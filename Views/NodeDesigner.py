@@ -331,9 +331,9 @@ class NodeDesigner(QtWidgets.QWidget):
         self.nodes.setVisible(mode == MODE_NODES)
         if mode == MODE_TEST:
             self._build_test()
+        # the section keeps its pan and zoom: both modes show one view
         self.refresh()
         (self.canvas if mode == MODE_TEST else self.nodes).setFocus()
-        self.fit()
         self.set_status("Test: values here do not change the template. Tab = back to the nodes."
                         if mode == MODE_TEST else "Nodes. Tab = test the construction.")
 
@@ -863,18 +863,18 @@ class NodeDesigner(QtWidgets.QWidget):
     def _highlighted(self):
         """(point names, shape indices) made by the selected nodes."""
         r = self.result
-        sel = set(self.selected)
         if self.mode != MODE_NODES:
             return set(), set()
-        key = "node" if self.scope_name is not None else "top"
-        pts = {n for n, s in r["sources"].items()
-               if s.get(key) in sel and (self.scope_name is None or s.get("group") == self.scope_name)}
+        chosen = {(self.scope_name, nid) for nid in self.selected}
+
+        def mine(item):
+            return not chosen.isdisjoint(item.get("made_by") or ())
+        pts = {n for n, s in r["sources"].items() if mine(s)}
+        shapes = {k for k, sh in enumerate(r["shapes"]) if mine(sh)}
+        for k in shapes:
+            pts.update(n for n in r["shapes"][k].get("point_names", []) if n in r["points"])
         if self.sel_point:
             pts.add(self.sel_point)
-        shapes = set()
-        for k, sh in enumerate(r["shapes"]):
-            if self.scope_name is None and sh.get("node") in sel:
-                shapes.add(k)
         return pts, shapes
 
     def redraw(self):
@@ -907,7 +907,9 @@ class NodeDesigner(QtWidgets.QWidget):
             pen.setCosmetic(True)
             if surface or (sh["kind"] == "Shell" and k not in mark_shapes):
                 brush = QBrush(Qt.NoBrush)
-            sc.addPath(path, pen, brush)
+            item = sc.addPath(path, pen, brush)
+            if k in mark_shapes:
+                item.setZValue(3)       # over the neighbours it shares edges with
         for name, (n, dz) in r["points"].items():
             marked = name in mark_pts
             color = MARK if marked else (GREY_POINT if grey else QColor(30, 100, 210))

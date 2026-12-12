@@ -235,6 +235,7 @@ except OSError:
     pass
 
 print("[9] node designer window (headless)")
+import time
 from PySide2 import QtWidgets, QtCore
 app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 from Views.NodeDesigner import NodeDesigner, MODE_TEST, MODE_NODES
@@ -281,7 +282,48 @@ check(d.asm["params"]["w"] == 2.0 or d.asm["params"]["w"]["value"] == 2.0,
       "test value does not change the template")
 d.toggle_mode()
 check(d.mode == MODE_NODES and not d.nodes.isHidden(), "Tab -> nodes")
+def settle():
+    # the initial fit of the window is deferred: let its timers fire first
+    for i in range(10):
+        time.sleep(0.02)
+        app.processEvents()
+d.resize(1400, 800)
+d.show()
 d.push(GE.example_mse_wall())
+settle()
+d.toggle_mode()
+settle()
+d.canvas.scale(2.0, 2.0)
+d.canvas.centerOn(1.0, -1.0)
+def view_state():
+    c = d.canvas.mapToScene(d.canvas.viewport().rect().center())
+    return (round(d.canvas.transform().m11(), 6), round(c.x(), 3), round(c.y(), 3))
+before = view_state()
+d.toggle_mode()
+app.processEvents()
+check(view_state() == before, "nodes mode keeps the view of the test mode")
+d.toggle_mode()
+app.processEvents()
+check(view_state() == before, "and back")
+d.toggle_mode()
+
+def marked(scope_nodes):
+    d.selected = scope_nodes
+    d.refresh()
+    pts, shapes = d._highlighted()
+    return pts, sorted(d.result["shapes"][k]["name"] for k in shapes)
+d.enter_group("G1")
+for node in d.asm["groups"]["G1"]["nodes"]:
+    if node["type"] == "shape":
+        pts, names = marked([node["id"]])
+        base = node["fields"]["name"]
+        check(names and all(n.startswith(base) for n in names) and pts,
+              "a contour node inside a custom node highlights its %s" % base)
+d.leave_group()
+pts, names = marked(["n21"])
+check(len(names) == len(d.result["shapes"]) and "Toe" in d.result["points"] and pts,
+      "the custom node highlights everything it makes")
+check(marked(["n20"]) == ({"Toe"}, []), "a point node highlights its point only")
 d.selected = ["n21"]
 d.refresh()
 d.enter_group("G1")
