@@ -75,6 +75,8 @@ class PlanView(QtWidgets.QWidget):
 
     def __init__(self, alignment=None, parent=None):
         super().__init__(parent)
+        from Views.Widgets import guard_delete_keys
+        guard_delete_keys(self)
         self.setWindowTitle("Plan View")
         self.setMinimumSize(400, 300)
 

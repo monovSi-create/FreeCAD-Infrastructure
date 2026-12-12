@@ -182,6 +182,8 @@ class _Scene(QtWidgets.QGraphicsScene):
 class TemplateDesigner(QtWidgets.QWidget):
     def __init__(self, template, parent=None):
         super().__init__(parent)
+        from Views.Widgets import guard_delete_keys
+        guard_delete_keys(self)
         from InfraSolids import SectionTemplate as ST
         self.template = template
         self.asm = TE.normalized(ST.read_assembly(template))
