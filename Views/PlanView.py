@@ -355,14 +355,14 @@ class PlanView(QtWidgets.QWidget):
             pass
         self._status.setText("  %d block(s) inserted" % count)
 
-    def start_place_block(self, blk, alignment, doc=None):
+    def start_place_block(self, blk, alignment, doc=None, source=None, copy=False):
         """Insert block instances: the cursor carries the object (see
         Views/BlockPlacement). Esc Esc / RMB ends."""
         from Views.BlockPlacement import PlacementSession
         self._cancel_pick()
         session = PlacementSession("plan", blk, alignment, self._view,
                                    doc or App.ActiveDocument,
-                                   finished=self._end_place)
+                                   finished=self._end_place, source=source, copy=copy)
         self._pick = {"alignment": alignment, "callback": lambda v: None, "session": session}
         self._view.setCursor(Qt.CrossCursor)
         self._view.setFocus(Qt.OtherFocusReason)
@@ -419,7 +419,15 @@ class PlanView(QtWidgets.QWidget):
 
     def _place_move(self, sess, wx, wy):
         wpos = self._view.mapFromScene(QtCore.QPointF(wx, -wy))
-        sess.move(wpos, x=wx, y=wy)
+        foot_pos = None
+        if sess.cm is not None:
+            try:
+                fs, _fn = INS_foot(sess, wx, wy)
+                fp = sess.cm.point_on_axis(fs)
+                foot_pos = self._view.mapFromScene(QtCore.QPointF(fp.x, -fp.y))
+            except Exception:
+                foot_pos = None
+        sess.move(wpos, x=wx, y=wy, foot=foot_pos)
         if sess.cm is None:
             return
         try:

@@ -48,8 +48,10 @@ class _Edit(QtWidgets.QLineEdit):
 
 
 class PlacementSession(QtCore.QObject):
-    def __init__(self, kind, blk, alignment, widget, doc, section_station=None, finished=None):
+    def __init__(self, kind, blk, alignment, widget, doc, section_station=None, finished=None,
+                 source=None, copy=False):
         super().__init__(widget)
+        self.source, self.copy = source, copy       # an instance to move / copy
         self.kind, self.blk, self.alignment, self.widget = kind, blk, alignment, widget
         self.doc, self.finished = doc, finished
         self.fixed_s = section_station             # LOCAL station of the section view
@@ -63,6 +65,13 @@ class PlacementSession(QtCore.QObject):
         self.start = self.cm.start_station() if self.cm else 0.0
         self.panel = self._make_panel()
         self.panel.hide()
+        if source is not None:
+            b = source.Placement.Base
+            self.world = [b.x, b.y, b.z]
+            self.vals = self._values_for(self.mode)
+            d = INS.data_of(source)
+            if d is None:
+                self.padlock.setChecked(False)
 
     # -- panel ---------------------------------------------------------------
     def _make_panel(self):
@@ -72,7 +81,8 @@ class PlacementSession(QtCore.QObject):
         lay = QtWidgets.QGridLayout(p)
         lay.setContentsMargins(4, 3, 4, 3)
         lay.setSpacing(2)
-        self.title = QtWidgets.QLabel(B.block_title(self.blk) if hasattr(B, "block_title") else "")
+        what = "" if self.source is None else ("Copy: " if self.copy else "Move: ")
+        self.title = QtWidgets.QLabel(what + B.block_title(self.blk))
         self.title.setStyleSheet("font-weight: bold;")
         lay.addWidget(self.title, 0, 0, 1, 2)
         self.combo = QtWidgets.QComboBox()
@@ -88,17 +98,26 @@ class PlacementSession(QtCore.QObject):
                                 "follows the axis. Unlocked: it is fixed in world coordinates.")
         self.padlock.toggled.connect(lambda v: setattr(self, "lock", v))
         lay.addWidget(self.padlock, 2, 0, 1, 2)
-        self.labels, self.edits = [], []
+        # the three values sit by the projection line (see _place_panel)
+        self.labels, self.edits, self.boxes = [], [], []
         for i in range(3):
+            box = QtWidgets.QFrame(self.widget)
+            box.setFrameShape(QtWidgets.QFrame.StyledPanel)
+            box.setStyleSheet("QFrame { background: rgba(255,255,250,235); }")
+            row = QtWidgets.QHBoxLayout(box)
+            row.setContentsMargins(3, 1, 3, 1)
+            row.setSpacing(3)
             lab = QtWidgets.QLabel("")
             ed = _Edit(self, i)
-            lay.addWidget(lab, 3 + i, 0)
-            lay.addWidget(ed, 3 + i, 1)
+            row.addWidget(lab)
+            row.addWidget(ed)
+            box.hide()
             self.labels.append(lab)
             self.edits.append(ed)
+            self.boxes.append(box)
         self.hint = QtWidgets.QLabel("Ctrl+1/2/3 field, Enter next, Esc = back to mouse")
         self.hint.setStyleSheet("color: #666; font-size: 9px;")
-        lay.addWidget(self.hint, 6, 0, 1, 2)
+        lay.addWidget(self.hint, 3, 0, 1, 2)
         p.adjustSize()
         self._relabel()
         return p
@@ -145,12 +164,14 @@ class PlacementSession(QtCore.QObject):
         return v if (self.mode == INS.AXIS and i == 0) else U.from_display(v)
 
     # -- what the views feed ------------------------------------------------------
-    def move(self, wpos, x=None, y=None, s=None, n=None, z=None):
+    def move(self, wpos, x=None, y=None, s=None, n=None, z=None, foot=None):
         """Mouse moved (ignored while detached). Plan gives x, y; profile s, z;
         section n, z."""
         if self.panel.isHidden():
             self.panel.show()
-        self._place_panel(wpos)
+            for b in self.boxes:
+                b.show()
+        self._place_panel(wpos, foot)
         if self.detached:
             return
         if x is not None and self.cm is not None and self.kind == "plan":
@@ -177,16 +198,40 @@ class PlacementSession(QtCore.QObject):
         self.world = list(w)
         self.vals = [ls + self.start, n, z] if self.mode == INS.AXIS else list(w)
 
-    def _place_panel(self, wpos):
+    def _place_panel(self, wpos, foot=None):
+        """Controls by the cursor; the values above and below the line from the
+        base point to its projection on the axis (foot): PK at the foot, the
+        offset on the line, the elevation at the object."""
+        if self.detached:
+            return
+        r = self.widget.viewport().rect()
         x = wpos.x() + 18
         y = wpos.y() + 18
-        r = self.widget.viewport().rect()
         if x + self.panel.width() > r.width():
             x = wpos.x() - self.panel.width() - 18
         if y + self.panel.height() > r.height():
             y = wpos.y() - self.panel.height() - 18
-        if not self.detached:
-            self.panel.move(max(x, 0), max(y, 0))
+        self.panel.move(max(x, 0), max(y, 0))
+        cx, cy = wpos.x(), wpos.y()
+        if foot is not None and self.mode == INS.AXIS:
+            fx, fy = foot.x(), foot.y()
+            above = fy <= cy                      # the axis lies above the object
+            spots = [(fx - 40, fy - 24 if above else fy + 4),
+                     ((fx + cx) / 2 + 6, (fy + cy) / 2 - 10),
+                     (cx - 40, cy + 6 if above else cy - 28)]
+        elif self.kind == "plan":
+            spots = [(cx - 40, cy - 52), (cx - 40, cy - 28), (cx - 40, cy + 8)]
+        else:                                    # profile / section: above and below
+            spots = [(cx - 40, cy - 28), (cx - 40, cy - 28), (cx - 40, cy + 8)]
+            if self.kind == "profile":
+                spots[1] = (cx + 14, cy - 10)    # the offset is not on the screen
+            else:
+                spots[0] = (cx + 14, cy - 10)    # the station is not on the screen
+        for box, (bx, by) in zip(self.boxes, spots):
+            box.adjustSize()
+            box.move(int(min(max(bx, 0), r.width() - box.width())),
+                     int(min(max(by, 0), r.height() - box.height())))
+            box.raise_()
 
     def detach(self):
         self.detached = True
@@ -199,10 +244,21 @@ class PlacementSession(QtCore.QObject):
 
     # -- committing ------------------------------------------------------------------
     def commit(self):
-        """Insert at the current values. The session goes on (more copies)."""
-        self.doc.openTransaction("Insert block")
+        """Insert (or move / copy) at the current values. Inserting and copying
+        go on for more copies; a move ends."""
+        self.doc.openTransaction("Move block" if self.source is not None and not self.copy
+                                 else "Insert block")
         try:
-            if self.mode == INS.AXIS and self.cm is not None:
+            if self.source is not None and not self.copy:
+                inst = self._move_source()
+                self.doc.recompute()
+                self.doc.commitTransaction()
+                self.count += 1
+                self.finish()
+                return inst
+            if self.source is not None:
+                inst = self._copy_source()
+            elif self.mode == INS.AXIS and self.cm is not None:
                 inst = INS.place(self.blk, self.doc, self.alignment, INS.AXIS,
                                  self.vals[0] - self.start, self.vals[1], self.vals[2],
                                  lock=self.lock)
@@ -218,6 +274,37 @@ class PlacementSession(QtCore.QObject):
             return None
         self.count += 1
         self.attach()
+        return inst
+
+    def _target(self):
+        """(placement, lock data or None) for the typed / picked values."""
+        if self.mode == INS.AXIS and self.cm is not None:
+            s = self.vals[0] - self.start
+            x, y, z = INS.to_world(self.cm, s, self.vals[1], self.vals[2])
+            return INS.placement(x, y, z, INS.yaw_at(self.cm, s)), (s, self.vals[1], self.vals[2])
+        return INS.placement(self.vals[0], self.vals[1], self.vals[2]), None
+
+    def _move_source(self):
+        inst = self.source
+        pl, data = self._target()
+        INS.unbind(inst)
+        inst.Placement = pl
+        if data is not None and self.lock:
+            INS.bind(inst, self.alignment, *data)
+        return inst
+
+    def _copy_source(self):
+        import json
+        src = self.source
+        pl, data = self._target()
+        try:
+            params = json.loads(src.Overrides) if src.Overrides else {}
+        except ValueError:
+            params = {}
+        inst = B.make_instance(src.Block, self.doc, pl, name=src.InstanceName,
+                               material=src.Material, params=params)
+        if data is not None and self.lock:
+            INS.bind(inst, self.alignment, *data)
         return inst
 
     def on_click(self):
@@ -278,8 +365,9 @@ class PlacementSession(QtCore.QObject):
     def finish(self):
         if self.panel is not None:
             try:
-                self.panel.hide()
-                self.panel.deleteLater()
+                for w in [self.panel] + self.boxes:
+                    w.hide()
+                    w.deleteLater()
             except RuntimeError:
                 pass
             self.panel = None
@@ -288,7 +376,11 @@ class PlacementSession(QtCore.QObject):
             cb(self.count)
 
 
-def active_view_for_placement(blk, doc):
+def _ins():
+    return INS
+
+
+def active_view_for_placement(blk, doc, source=None, copy=False):
     """Start the insertion in the view the user is in (the active MDI window if
     it is a Plan / Profile / Section view, else any open one). True if started."""
     import FreeCADGui as Gui
@@ -312,5 +404,9 @@ def active_view_for_placement(blk, doc):
     if view is None:
         return False
     alignment = getattr(view, "_alignment", None)
-    view.start_place_block(blk, alignment, doc)
+    if source is not None:
+        alignment = INS.data_of(source) and source.InsertAxis or alignment
+        view.start_place_block(blk, alignment, doc, source=source, copy=copy)
+    else:
+        view.start_place_block(blk, alignment, doc)
     return True

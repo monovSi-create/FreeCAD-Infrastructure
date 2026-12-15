@@ -650,7 +650,7 @@ class SectionView(QtWidgets.QWidget):
                                 section_view=self, parent=self)
 
     # -- picking an offset with the mouse -----------------------------------
-    def start_place_block(self, blk, alignment, doc=None):
+    def start_place_block(self, blk, alignment, doc=None, source=None, copy=False):
         """Insert block instances in the section (offset + elevation at the
         station of the section)."""
         from Views.BlockPlacement import PlacementSession
@@ -659,7 +659,7 @@ class SectionView(QtWidgets.QWidget):
         local = float(self._spin_station.value()) - cm_start
         session = PlacementSession("section", blk, alignment, self._view,
                                    doc or App.ActiveDocument, section_station=local,
-                                   finished=self._end_place)
+                                   finished=self._end_place, source=source, copy=copy)
         self._view._place = session
         self._view.setCursor(Qt.CrossCursor)
         self._view.setFocus(Qt.OtherFocusReason)

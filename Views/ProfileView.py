@@ -489,13 +489,13 @@ class ProfileView(QtWidgets.QWidget):
             pass
         self._status.setText("  %d block(s) inserted" % count)
 
-    def start_place_block(self, blk, alignment, doc=None):
+    def start_place_block(self, blk, alignment, doc=None, source=None, copy=False):
         """Insert block instances in the profile (station + elevation)."""
         from Views.BlockPlacement import PlacementSession
         self._cancel_pick(False)
         session = PlacementSession("profile", blk, alignment, self._view,
                                    doc or App.ActiveDocument,
-                                   finished=self._end_place)
+                                   finished=self._end_place, source=source, copy=copy)
         self._pick = {"callback": lambda v: None, "alignment": alignment, "session": session}
         self._view.setCursor(Qt.CrossCursor)
         self._view.setFocus(Qt.OtherFocusReason)

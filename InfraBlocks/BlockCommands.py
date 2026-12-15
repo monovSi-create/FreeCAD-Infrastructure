@@ -165,7 +165,43 @@ class Cmd_PlaceBlock:
                 None, "Place block", "Open a Plan, Profile or Section view of an alignment first.")
 
 
+class _MoveCopy:
+    copy = False
+
+    def IsActive(self):
+        return App.ActiveDocument is not None and any(
+            getattr(getattr(o, "Proxy", None), "PROXY_TYPE", "") == "InfraBlockInstance"
+            for o in _sel())
+
+    def Activated(self):
+        from PySide2 import QtWidgets
+        from Views.BlockPlacement import active_view_for_placement
+        doc = App.ActiveDocument
+        inst = [o for o in _sel()
+                if getattr(getattr(o, "Proxy", None), "PROXY_TYPE", "") == "InfraBlockInstance"][0]
+        if not active_view_for_placement(inst.Block, doc, source=inst, copy=self.copy):
+            QtWidgets.QMessageBox.information(
+                None, "Block", "Open a Plan, Profile or Section view of an alignment first.")
+
+
+class Cmd_MoveBlock(_MoveCopy):
+    def GetResources(self):
+        return {"Pixmap": icon_path("block_palette.svg"), "MenuText": "Move block...",
+                "ToolTip": "Move the selected block instance with the mouse or typed "
+                           "pk / offset / elevation (the insertion point is the base point)"}
+
+
+class Cmd_CopyBlock(_MoveCopy):
+    copy = True
+
+    def GetResources(self):
+        return {"Pixmap": icon_path("block_palette.svg"), "MenuText": "Copy block...",
+                "ToolTip": "Insert copies of the selected block instance (same parameters) "
+                           "with the mouse or typed values; Esc ends"}
+
+
 BLOCK_COMMANDS = ["Infra_BlockPalette", "Infra_MakeBlock", "Infra_InsertBlock", "Infra_PlaceBlock",
+                  "Infra_MoveBlock", "Infra_CopyBlock",
                   "Infra_EditBlockInstance", "Infra_ReplaceBlock"]
 
 
@@ -174,6 +210,8 @@ def register_commands():
     Gui.addCommand("Infra_MakeBlock", Cmd_MakeBlock())
     Gui.addCommand("Infra_InsertBlock", Cmd_InsertBlock())
     Gui.addCommand("Infra_PlaceBlock", Cmd_PlaceBlock())
+    Gui.addCommand("Infra_MoveBlock", Cmd_MoveBlock())
+    Gui.addCommand("Infra_CopyBlock", Cmd_CopyBlock())
     Gui.addCommand("Infra_EditBlockInstance", Cmd_EditBlockInstance())
     Gui.addCommand("Infra_ReplaceBlock", Cmd_ReplaceBlock())
     Gui.addCommand("Infra_UpdateBlockInstance", Cmd_UpdateBlockInstance())
