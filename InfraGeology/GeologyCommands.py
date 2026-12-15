@@ -176,6 +176,31 @@ class Cmd_OpenSection(_Cmd):
         open_section(sec)
 
 
+class Cmd_Export(_Cmd):
+    text = "Export layers (STEP + report)..."
+    tip = "STEP file with one solid per soil stratum (Midas GTS NX, Plaxis 3D, other FE tools) and a CSV report"
+
+    def IsActive(self):
+        return App.ActiveDocument is not None and _selected_model() is not None
+
+    def Activated(self):
+        m = _need_model()
+        if m is None:
+            return
+        from PySide2 import QtWidgets
+        fn, _ = QtWidgets.QFileDialog.getSaveFileName(
+            Gui.getMainWindow(), "Export geology", "geology.step", "STEP (*.step *.stp)")
+        if not fn:
+            return
+        try:
+            n = GF.export_step(m, fn)
+            with open(os.path.splitext(fn)[0] + "_layers.csv", "w", encoding="utf-8") as f:
+                f.write(GF.export_report_csv(m))
+            App.Console.PrintMessage("[Geology] %d solids exported to %s\n" % (n, fn))
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(Gui.getMainWindow(), "Export", str(e))
+
+
 COMMANDS = [
     ("Geo_NewModel", Cmd_NewModel),
     ("Geo_EditBoreholes", Cmd_EditBoreholes),
@@ -183,6 +208,7 @@ COMMANDS = [
     ("Geo_NewSections", Cmd_NewSections),
     ("Geo_SectionAlongAxis", Cmd_SectionAlongAxis),
     ("Geo_OpenSection", Cmd_OpenSection),
+    ("Geo_Export", Cmd_Export),
 ]
 
 

@@ -53,7 +53,7 @@ class _Table(QtWidgets.QTableWidget):
 class GeologyEditor(QtWidgets.QDialog):
     """Layers | boreholes | log of the selected borehole."""
 
-    LAYER_COLS = ["Layer", "Colour"] + [lab for _k, lab, _d in GD.SOIL_PROPS]
+    LAYER_COLS = ["Layer", "Colour"] + [lab for _k, lab, _d in GD.SOIL_PROPS] + ["Soil"]
 
     def __init__(self, model, parent=None):
         super().__init__(parent)
@@ -76,13 +76,15 @@ class GeologyEditor(QtWidgets.QDialog):
         w = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(w)
         v.addWidget(QtWidgets.QLabel(
-            "Soil layers from the TOP to the BOTTOM of the ground (one common order for all boreholes). "
-            "Double click the colour cell to change the colour."))
+            "Soil strata from the TOP to the BOTTOM of the ground (one common order for all boreholes). "
+            "A soil that occurs twice in a log (sand - clay - sand) needs a second stratum: 'Repeat layer'. "
+            "Strata of the same Soil share colour and parameters. Double click the colour cell to change it."))
         self.t_layers = _Table(self.LAYER_COLS)
         self.t_layers.cellDoubleClicked.connect(self._layer_cell_dbl)
         v.addWidget(self.t_layers, 1)
         row = QtWidgets.QHBoxLayout()
-        for text, fn in (("Add", self._add_layer), ("Delete", self._del_layer),
+        for text, fn in (("Add", self._add_layer), ("Repeat layer", self._repeat_layer),
+                         ("Delete", self._del_layer),
                          ("Up", lambda: self._move_layer(-1)), ("Down", lambda: self._move_layer(1))):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(fn)
@@ -178,6 +180,7 @@ class GeologyEditor(QtWidgets.QDialog):
             it.setBackground(QtGui.QColor(int(c[0] * 255), int(c[1] * 255), int(c[2] * 255)))
             for j, (key, _l, _d) in enumerate(GD.SOIL_PROPS):
                 t.put(r, 2 + j, _fmt(lay["props"].get(key), 4))
+            t.put(r, 2 + len(GD.SOIL_PROPS), lay.get("soil", lay["name"]))
         self._loading = False
 
     def _read_layers(self):
@@ -190,6 +193,15 @@ class GeologyEditor(QtWidgets.QDialog):
                 GD.rename_layer(self.data, lay["name"], new)
             for j, (key, _l, d) in enumerate(GD.SOIL_PROPS):
                 lay["props"][key] = _num(t.text(r, 2 + j), d)
+            soil = t.text(r, 2 + len(GD.SOIL_PROPS)).strip()
+            lay["soil"] = soil or lay.get("soil", lay["name"])
+        # strata of one soil share colour and parameters: the FIRST stratum leads
+        first = {}
+        for lay in old:
+            lead = first.setdefault(lay["soil"], lay)
+            if lead is not lay:
+                lay["props"] = dict(lead["props"])
+                lay["color"] = list(lead["color"])
 
     def _layer_cell_dbl(self, r, c):
         if c != 1 or r >= len(self.data["layers"]):
@@ -198,8 +210,10 @@ class GeologyEditor(QtWidgets.QDialog):
         col = QtGui.QColor(*[int(v * 255) for v in lay["color"]])
         col = QtWidgets.QColorDialog.getColor(col, self, "Layer colour")
         if col.isValid():
-            lay["color"] = [col.redF(), col.greenF(), col.blueF()]
-            self.t_layers.item(r, 1).setBackground(col)
+            for j, other in enumerate(self.data["layers"]):
+                if other.get("soil") == lay.get("soil"):
+                    other["color"] = [col.redF(), col.greenF(), col.blueF()]
+                    self.t_layers.item(j, 1).setBackground(col)
 
     def _add_layer(self):
         self._read_layers()
@@ -207,6 +221,15 @@ class GeologyEditor(QtWidgets.QDialog):
         GD.add_layer(self.data, "Layer", position=None if r < 0 else r + 1)
         self._fill_layers()
         self._fill_log()
+
+    def _repeat_layer(self):
+        self._read_layers()
+        r = self.t_layers.currentRow()
+        if 0 <= r < len(self.data["layers"]):
+            GD.add_repeat(self.data, self.data["layers"][r]["name"])
+            self._fill_layers()
+            self._fill_log()
+            self.t_layers.selectRow(r + 1)
 
     def _del_layer(self):
         self._read_layers()

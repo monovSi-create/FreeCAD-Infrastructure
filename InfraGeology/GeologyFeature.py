@@ -61,6 +61,15 @@ def remove_listener(fn):
         _LISTENERS.remove(fn)
 
 
+def notify(model):
+    """Tell the open views that something of the model changed."""
+    for fn in list(_LISTENERS):
+        try:
+            fn(model)
+        except Exception:
+            pass
+
+
 def save_data(model, data):
     model.Data = GD.to_json(data)
     for fn in list(_LISTENERS):
@@ -136,6 +145,12 @@ class GeologyModelFeature:
         info = "%d layers, %d boreholes" % (len(data["layers"]), len(data["boreholes"]))
         if obj.Summary != info:
             obj.Summary = info
+        try:
+            q = json.dumps(quantities(obj), sort_keys=True)
+        except Exception:
+            q = "{}"
+        if obj.Quantities != q:
+            obj.Quantities = q
 
     def onChanged(self, obj, prop):
         pass
@@ -166,6 +181,8 @@ def ensure_model_properties(obj):
         "0 = surfaces pass exactly through the data; larger values relax them", 0.0)
     add("App::PropertyBool", "MergeFaces", "Build",
         "Join coplanar triangles of the solids into faces (slower, far fewer faces)", False)
+    add("App::PropertyBool", "ShowOnPlan", "Display",
+        "Draw the boreholes and the section lines in the Plan View", True)
     add("App::PropertyBool", "AutoDomain", "Area",
         "Model area from the boreholes and manual points", True)
     add("App::PropertyFloat", "Margin", "Area",
@@ -178,7 +195,8 @@ def ensure_model_properties(obj):
         "Flat bottom of the model below the deepest borehole", True)
     add("App::PropertyFloat", "BaseElevation", "Area", "Elevation of the bottom, m", 0.0)
     for name, tip in (("Problems", "Problems found in the data (read only)"),
-                      ("Summary", "Short description (read only)")):
+                      ("Summary", "Short description (read only)"),
+                      ("Quantities", "Volume and mass by soil, JSON (read only)")):
         if name not in obj.PropertiesList:
             obj.addProperty("App::PropertyString", name, "Info", tip)
             obj.setEditorMode(name, 1)
@@ -197,6 +215,55 @@ def make_model(doc=None, name="Geology"):
 
 def models_in(doc):
     return [o for o in doc.Objects if is_model(o)]
+
+
+def quantities(model):
+    """{soil: {"volume": m3, "mass": t, "strata": n}} from the grid meshes (the
+    same volumes as the solids). A soil that occurs in several strata is
+    summed."""
+    c = compute(model)
+    out = {}
+    for k, lay in enumerate(c.data["layers"]):
+        mesh = SM.layer_mesh(c.xs, c.ys, c.heights[k], c.heights[k + 1])
+        vol = SM.mesh_volume(SM.drop_degenerate(mesh)) if mesh else 0.0
+        soil = lay.get("soil", lay["name"])
+        e = out.setdefault(soil, {"volume": 0.0, "mass": 0.0, "strata": 0})
+        e["volume"] += vol
+        e["mass"] += vol * float(lay["props"].get("gamma", 18.0)) / 9.81
+        e["strata"] += 1
+    return out
+
+
+# ----------------------------------------------------------------------------
+#  export
+# ----------------------------------------------------------------------------
+
+def export_step(model, path, with_water=False):
+    """STEP file with one solid per soil stratum (names = layer names) - what
+    Midas GTS NX, Plaxis 3D and most FE pre-processors read. Returns the
+    number of solids written."""
+    import Import
+    objs = [o for o in children(model, "GeoLayerFeature") if o.Shape and not o.Shape.isNull()
+            and o.Shape.Solids]
+    if not objs:
+        raise ValueError("Build the model first: there are no layer solids")
+    Import.export(objs, path)
+    return len(objs)
+
+
+def export_report_csv(model):
+    """Layers with their soil parameters, volume and mass (text, ; separated)."""
+    c = compute(model)
+    head = ["stratum", "soil"] + [k for k, _l, _d in GD.SOIL_PROPS] + ["volume_m3", "mass_t"]
+    rows = [";".join(head)]
+    for k, lay in enumerate(c.data["layers"]):
+        mesh = SM.layer_mesh(c.xs, c.ys, c.heights[k], c.heights[k + 1])
+        vol = SM.mesh_volume(SM.drop_degenerate(mesh)) if mesh else 0.0
+        gam = float(lay["props"].get("gamma", 18.0))
+        rows.append(";".join([lay["name"], lay.get("soil", lay["name"])]
+                             + ["%g" % lay["props"].get(key, d) for key, _l, d in GD.SOIL_PROPS]
+                             + ["%.3f" % vol, "%.3f" % (vol * gam / 9.81)]))
+    return "\n".join(rows)
 
 
 # ----------------------------------------------------------------------------
@@ -589,6 +656,7 @@ def make_section(model, path, name="Section"):
     """A GeoSection object along `path` [(x, y), ...]."""
     obj = _make(model, GeoSectionFeature, "GeoSection", name, "Sections")
     obj.Path = [Vector(p[0], p[1], 0) for p in path]
+    notify(model)
     return obj
 
 

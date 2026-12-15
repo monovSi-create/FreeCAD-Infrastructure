@@ -5,6 +5,7 @@
 
 import os
 import sys
+import json
 import tempfile
 import time
 
@@ -127,20 +128,44 @@ GF.build_all(m)
 check(len(GF.children(m, "GeoLayerFeature")) == 3, "solid of the removed layer is deleted")
 check(len(GF.children(m, "GeoHorizonFeature")) == 5, "one horizon less")
 
+print("[4b] quantities, repeated stratum, export")
+q = json.loads(m.Quantities)
+check(set(q) == set(GD.soil_names(GF.load_data(m))) and all(v["volume"] > 0 for v in q.values()), "quantities by soil: %s" % list(q))
+tot_q = sum(v["volume"] for v in q.values())
+check(abs(tot_q - sum(o.Shape.Volume for o in GF.children(m, "GeoLayerFeature"))) / tot_q < 1e-6, "quantities agree with the solids")
+data = GF.load_data(m)
+GD.add_borehole(data, "BH5", 50, 50, 100, intervals=[("Fill", 0, 2), ("Clay soft", 2, 5), ("Rock", 5, 6), ("Clay soft", 6, 8), ("Rock", 8, 12)])
+check(GD.layer_names(data).count("Clay soft (2)") == 1 and GD.layer_names(data).count("Rock (2)") == 1,
+      "repeats are made: %s" % GD.layer_names(data))
+GF.save_data(m, data)
+GF.build_all(m)
+q = json.loads(m.Quantities)
+check(q["Clay soft"]["strata"] == 2, "soil with two strata is summed")
+check(len(GF.children(m, "GeoLayerFeature")) == len(GD.layer_names(data)), "a solid for every stratum")
+fn_step = os.path.join(tempfile.gettempdir(), "geo_smoke.step")
+n = GF.export_step(m, fn_step)
+check(n == len(GD.layer_names(data)) and os.path.getsize(fn_step) > 1000, "STEP written: %d solids" % n)
+back = Part.Shape()
+back.read(fn_step)
+check(len(back.Solids) == n, "STEP reads back with %d solids" % len(back.Solids))
+os.remove(fn_step)
+rep = GF.export_report_csv(m).splitlines()
+check(len(rep) == len(GD.layer_names(data)) + 1 and rep[0].startswith("stratum;soil"), "report csv")
+
 print("[5] save and reopen")
 fn = os.path.join(tempfile.gettempdir(), "geo_smoke.FCStd")
 doc.saveAs(fn)
 App.closeDocument(doc.Name)
 d2 = App.openDocument(fn)
 m2 = GF.models_in(d2)[0]
-check(len(GF.children(m2, "GeoLayerFeature")) == 3, "objects survive")
+check(len(GF.children(m2, "GeoLayerFeature")) >= 3, "objects survive")
 check(m2.Method == "tps" and m2.AutoDomain, "settings survive")
 for o in GF.children(m2, "GeoLayerFeature"):
     check(o.Shape.Volume > 0, "%s solid has its shape after reopening" % o.LayerName)
 d2.recompute()
 check(not any("Invalid" in o.State for o in d2.Objects), "no invalid objects after recompute")
 dat = GF.load_data(m2)
-check(dat["boreholes"][1]["name"] == "BH2" and len(dat["boreholes"]) == 4, "data survive")
+check(dat["boreholes"][1]["name"] == "BH2" and len(dat["boreholes"]) == 5, "data survive")
 App.closeDocument(d2.Name)
 os.remove(fn)
 

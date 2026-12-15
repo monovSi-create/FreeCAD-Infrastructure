@@ -74,6 +74,7 @@ def from_json(text):
     for lay in data["layers"]:
         lay.setdefault("color", [0.7, 0.7, 0.7])
         lay.setdefault("description", "")
+        lay.setdefault("soil", lay["name"])
         props = default_props()
         props.update(lay.get("props") or {})
         lay["props"] = props
@@ -120,7 +121,7 @@ def add_layer(data, name=None, color=None, position=None, props=None):
     name = unique_name(names, name or "Layer")
     n = len(data["layers"])
     pos = n if position is None else max(0, min(n, int(position)))
-    lay = {"name": name,
+    lay = {"name": name, "soil": name,
            "color": list(color) if color else list(PALETTE[n % len(PALETTE)]),
            "description": "", "props": default_props()}
     if props:
@@ -128,6 +129,41 @@ def add_layer(data, name=None, color=None, position=None, props=None):
     data["layers"].insert(pos, lay)
     _shift_control(data, pos, +1)
     return lay
+
+
+def add_repeat(data, name, position=None):
+    """A second (third ...) occurrence of the same soil in the stack: a new
+    stratum 'Name (2)' with the colour, parameters and `soil` of `name`,
+    placed right below the stratum `name` unless `position` is given. Logs
+    use the stratum names, quantities are summed by `soil`."""
+    i = layer_index(data, name)
+    if i < 0:
+        return None
+    src = data["layers"][i]
+    soil = src.get("soil", src["name"])
+    names = layer_names(data)
+    k = 2
+    while "%s (%d)" % (soil, k) in names:
+        k += 1
+    lay = add_layer(data, "%s (%d)" % (soil, k), color=src["color"],
+                    position=i + 1 if position is None else position,
+                    props=src["props"])
+    lay["soil"] = soil
+    lay["description"] = src.get("description", "")
+    return lay
+
+
+def strata_of_soil(data, soil):
+    return [l["name"] for l in data["layers"] if l.get("soil", l["name"]) == soil]
+
+
+def soil_names(data):
+    out = []
+    for l in data["layers"]:
+        s = l.get("soil", l["name"])
+        if s not in out:
+            out.append(s)
+    return out
 
 
 def remove_layer(data, name):
@@ -150,7 +186,12 @@ def rename_layer(data, old, new):
         return False
     if layer_index(data, new) >= 0:
         return False
-    data["layers"][layer_index(data, old)]["name"] = new
+    lay = data["layers"][layer_index(data, old)]
+    if lay.get("soil", old) == old:                 # the soil follows its first stratum
+        for other in data["layers"]:
+            if other.get("soil") == old:
+                other["soil"] = new
+    lay["name"] = new
     for bh in data["boreholes"]:
         for iv in bh["intervals"]:
             if iv["layer"] == old:
@@ -224,13 +265,39 @@ def remove_borehole(data, bid):
 
 def set_intervals(data, bh, intervals):
     """intervals: iterable of (layer name, from depth, to depth). Layers that
-    do not exist yet are added at the bottom in the order of appearance."""
+    do not exist yet are added at the bottom in the order of appearance. A soil
+    that comes AGAIN deeper in the same log (sand - clay - sand) is put on its
+    next stratum: 'Sand (2)' is made right below the clay when it is missing."""
+    rows = sorted(((str(l), float(d0), float(d1)) for l, d0, d1 in intervals),
+                  key=lambda r: (r[1], r[2]))
     out = []
-    for layer, d0, d1 in intervals:
-        if layer_index(data, layer) < 0:
+    k = 0                                  # first stratum the next interval may use
+    last = None                            # stratum index of the previous interval
+    for layer, d0, d1 in rows:
+        i = layer_index(data, layer)
+        if i < 0:
+            # a soil name: use its first stratum that is not above k
+            cand = [j for j, l in enumerate(data["layers"])
+                    if l.get("soil", l["name"]) == layer]
+            i = -1
+        else:
+            soil = data["layers"][i].get("soil", layer)
+            cand = [j for j, l in enumerate(data["layers"]) if l.get("soil", l["name"]) == soil]
+        if i < 0 and not cand:
             add_layer(data, layer)
-        out.append({"layer": layer, "from": float(d0), "to": float(d1)})
-    out.sort(key=lambda iv: (iv["from"], iv["to"]))
+            i = layer_index(data, layer)
+        else:
+            ok = [j for j in cand if j >= k]
+            if ok:
+                i = ok[0] if i < 0 or i < k else i
+            else:
+                base = data["layers"][cand[-1]]["name"]
+                rep = add_repeat(data, base, position=(last + 1) if last is not None else None)
+                i = layer_index(data, rep["name"])
+        name = data["layers"][i]["name"]
+        out.append({"layer": name, "from": d0, "to": d1})
+        k = i + 1
+        last = i
     bh["intervals"] = out
     if bh.get("depth") is None and out:
         bh["depth"] = max(iv["to"] for iv in out)

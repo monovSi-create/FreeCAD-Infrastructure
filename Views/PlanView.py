@@ -813,8 +813,39 @@ class PlanView(QtWidgets.QWidget):
         bus.subscribe("section_preview",   self._on_section_preview,   self)
         bus.subscribe("view_reset",        self._on_view_reset,        self)
         bus.subscribe("cs_changed",        self._on_cs_changed,        self)
+        try:
+            from InfraGeology import GeologyFeature as _GF
+            _GF.add_listener(self._geo_changed)
+        except Exception:
+            pass
+
+    def _geo_changed(self, model):
+        """A geology model changed (boreholes edited, section made): redraw."""
+        try:
+            QtCore.QTimer.singleShot(0, self._geo_redraw)
+        except RuntimeError:
+            self._geo_unlisten()
+
+    def _geo_redraw(self):
+        try:
+            class _Ev:
+                data = {"alignment": self._alignment}
+            if self._alignment is not None:
+                self._on_alignment_changed(_Ev())
+            else:
+                self._scene.full_rebuild(None)
+        except RuntimeError:
+            self._geo_unlisten()
+
+    def _geo_unlisten(self):
+        try:
+            from InfraGeology import GeologyFeature as _GF
+            _GF.remove_listener(self._geo_changed)
+        except Exception:
+            pass
 
     def closeEvent(self, event):
+        self._geo_unlisten()
         if self._mode == "edit" and not self._gap_guard():
             event.ignore()
             return
@@ -1187,9 +1218,19 @@ class PlanScene(QtWidgets.QGraphicsScene):
                 continue
             self._draw_alignment(obj)
             self._draw_sections(obj)
+        self._draw_geology(alignment)
         self._preview_items = []
         self._drag_items = []
         self._redraw_previews()
+
+    def _draw_geology(self, active):
+        """Boreholes and section lines of the geology models (never fatal)."""
+        try:
+            from Views import GeoPlanMarks
+            doc = getattr(active, "Document", None) or App.ActiveDocument
+            GeoPlanMarks.draw(self, doc, self._layer_objects)
+        except Exception as e:
+            App.Console.PrintWarning("[Plan] geology marks: %s\n" % e)
 
     @staticmethod
     def _document_alignments(active):

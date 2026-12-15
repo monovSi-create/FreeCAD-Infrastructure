@@ -129,6 +129,35 @@ check(abs(v.data["boreholes"][0]["z"] - 105.0) < 1e-9, "view follows changes of 
 v.close()
 check(GF._LISTENERS == [], "listener removed on close")
 
+print("[4] plan marks")
+from Views import GeoPlanMarks
+scene = QtWidgets.QGraphicsScene()
+n = GeoPlanMarks.draw(scene, doc)
+check(n == 2 + len(GF.sections_of(m)), "marks: %d" % n)
+check(any(it.data(0) == "geology" for it in scene.items()), "items are tagged")
+ys = [it.pos().y() for it in scene.items() if it.data(0) == "geology" and isinstance(it, QtWidgets.QGraphicsEllipseItem)]
+check(all(y <= 0 for y in ys) or all(y >= 0 for y in ys), "scene Y is -world Y")
+m.ShowOnPlan = False
+scene2 = QtWidgets.QGraphicsScene()
+check(GeoPlanMarks.draw(scene2, doc) == 0, "ShowOnPlan off draws nothing")
+m.ShowOnPlan = True
+from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
+from Views.PlanView import PlanScene
+ax = make_infra_alignment("Ax", "Alignment")
+ax.Points = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
+doc.recompute()
+ps = PlanScene()
+ps.full_rebuild(ax)
+geo_items = [it for it in ps.items() if it.data(0) == "geology"]
+check(len(geo_items) > 4, "the real PlanScene draws the geology marks: %d" % len(geo_items))
+check(all(it.parentItem() is not None for it in geo_items), "marks live in the objects layer")
+ed = GeologyEditor(m)
+ed.t_layers.selectRow(1)
+nl = ed.t_layers.rowCount()
+ed._repeat_layer()
+check(ed.t_layers.rowCount() == nl + 1 and "(2)" in ed.t_layers.item(2, 0).text(), "Repeat layer adds a stratum")
+ed.close()
+
 sys.stdout.flush()
 if failures:
     print("%d CHECKS FAILED" % len(failures))

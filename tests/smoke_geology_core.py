@@ -202,6 +202,33 @@ check(len(gp) == 3 and gp[0] == [(0, 0), (100, 0)], "grid paths along X")
 ln = SG.line_through((50, 50), 45, (0, 100, 0, 100))
 check(approx(ln[0][0], 0) and approx(ln[1][0], 100), "diagonal line cut to the area")
 
+print("[8] a soil that occurs twice in a log")
+d = GD.new_data()
+GD.add_borehole(d, "R1", 0, 0, 50, intervals=[("Sand", 0, 3), ("Clay", 3, 6), ("Sand", 6, 9), ("Rock", 9, 12)])
+check(GD.layer_names(d) == ["Sand", "Clay", "Sand (2)", "Rock"], "repeat is made below the clay: %s" % GD.layer_names(d))
+check(GD.strata_of_soil(d, "Sand") == ["Sand", "Sand (2)"], "both strata are Sand")
+check(d["layers"][2]["color"] == d["layers"][0]["color"] and d["layers"][2]["soil"] == "Sand",
+      "repeat copies colour and soil")
+check(GD.validate(d) == [], "log with a repeat is valid: %s" % GD.validate(d))
+known, _ = GD.borehole_contacts(d, GD.find_borehole(d, "R1"))
+check(approx(known[1], 47) and approx(known[2], 44) and approx(known[3], 41),
+      "tops of Clay / Sand (2) / Rock at 3 / 6 / 9 m: %s" % known)
+# a second hole without the clay: the sand is ONE stratum there, clay is absent
+GD.add_borehole(d, "R2", 50, 0, 50, intervals=[("Sand", 0, 5), ("Rock", 5, 10)])
+check(GD.validate(d) == [], "second log is valid")
+check(GD.layer_names(d) == ["Sand", "Clay", "Sand (2)", "Rock"], "no new strata for the second log")
+GD.add_borehole(d, "R3", 80, 0, 50, intervals=[("Clay", 0, 2), ("Sand", 2, 5), ("Clay", 5, 7)])
+check(GD.layer_names(d).count("Clay (2)") == 1, "clay - sand - clay makes Clay (2): %s" % GD.layer_names(d))
+dd = GD.new_data()
+GD.import_csv("borehole;x;y;z;layer;from;to\nC1;0;0;10;Silt;0;2\nC1;;;;Gravel;2;4\nC1;;;;Silt;4;6\n", dd)
+check(GD.layer_names(dd) == ["Silt", "Gravel", "Silt (2)"], "csv with a repeated soil: %s" % GD.layer_names(dd))
+d4 = GD.clone(d)
+GD.add_repeat(d4, "Rock")
+check(GD.soil_names(d4) == ["Sand", "Clay", "Rock"], "soil_names ignores repeats")
+Sx = Horizons.Surfaces(d)
+st = Sx.stack(0, 0)
+check(approx(st[1] - st[2], 3.0) and approx(st[2] - st[3], 3.0), "stack with repeated strata: %s" % st)
+
 sys.stdout.flush()
 if failures:
     print("%d CHECKS FAILED" % len(failures))

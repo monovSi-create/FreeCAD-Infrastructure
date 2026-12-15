@@ -242,6 +242,8 @@ class GeologyWorkbench(Gui.Workbench):
         "Geo_NewSections",
         "Geo_SectionAlongAxis",
         "Geo_OpenSection",
+        "Separator",
+        "Geo_Export",
     ]
 
     def Initialize(self):
