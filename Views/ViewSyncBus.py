@@ -407,6 +407,9 @@ class _DocumentObserver:
 
     def slotChangedObject(self, obj, prop):
         """Called when any property of any object changes."""
+        if prop in ("Shape", "Visibility"):
+            # fires from inside recomputes: subscribers must only schedule work
+            self._bus.publish(ViewEvent("model_changed", source=self, object=obj))
         if not hasattr(obj, "Proxy"):
             return
 

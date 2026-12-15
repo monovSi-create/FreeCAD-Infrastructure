@@ -268,6 +268,7 @@ class SectionView(QtWidgets.QWidget):
         bus.subscribe("object_added", self._on_objects_changed, self)
         bus.subscribe("object_removed", self._on_objects_changed, self)
         bus.subscribe("view_reset", self._on_view_reset, self)
+        bus.subscribe("model_changed", self._on_model_changed, self)
 
     def closeEvent(self, event):
         from Views.ViewSyncBus import get_bus
@@ -324,6 +325,16 @@ class SectionView(QtWidgets.QWidget):
                 self._section = None
                 self._set_editing_flag(False)
                 self._refresh_scene()
+
+    def _on_model_changed(self, event):
+        """A shape or its visibility changed: cut again, once."""
+        t = getattr(self, "_model_timer", None)
+        if t is None:
+            t = self._model_timer = QtCore.QTimer(self)
+            t.setSingleShot(True)
+            t.setInterval(300)
+            t.timeout.connect(self._refresh_scene)
+        t.start()
 
     def _on_view_reset(self, event):
         self._reload_sections()

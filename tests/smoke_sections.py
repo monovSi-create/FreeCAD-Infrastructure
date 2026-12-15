@@ -130,6 +130,62 @@ CrossSectionFeature(old)
 check(hasattr(old, "WidthLeft") and abs(old.WidthLeft - 20.0) < 1e-9, "new sections carry the new properties")
 App.closeDocument(d2.Name)
 
+print("[5] only the visible model is cut; n is measured in the cutting plane")
+from CrossSection import ModelObjects as MO
+d3 = App.newDocument("secmodel")
+hp = make_infra_alignment("H", "Alignment")          # a hairpin: two legs 10 m apart
+hp.Points = [Vector(0, 0, 0), Vector(100, 0, 0), Vector(100, 10, 0), Vector(0, 10, 0)]
+d3.recompute()
+far = d3.addObject("Part::Feature", "Far")
+far.Shape = Part.makeBox(10, 4, 3, Vector(45, 20, 0))    # nearer to the other leg
+d3.recompute()
+ns = [p[0] for l in T.cut_polylines(hp, 50.0, 0.0, 40, 40, -5, 10) for p in l]
+check(ns and abs(min(ns) + 24.0) < 1e-6 and abs(max(ns) + 20.0) < 1e-6,
+      "n of an object beside another leg: -24..-20, got %s" % (((min(ns), max(ns)) if ns else None),))
+far.Visibility = False
+check(T.cut_polylines(hp, 50.0, 0.0, 40, 40, -5, 10) == [], "a hidden object is not cut")
+far.Visibility = True
+grp = d3.addObject("App::Part", "Folder")
+grp.addObject(far)
+grp.Placement.Base = Vector(0, 0, 2)
+d3.recompute()
+zs = [p[1] for l in T.cut_polylines(hp, 50.0, 0.0, 40, 40, -5, 10) for p in l]
+check(zs and abs(min(zs) - 2.0) < 1e-6 and abs(max(zs) - 5.0) < 1e-6, "the placement of an App::Part is applied")
+grp.Visibility = False
+check(not MO.is_model(far), "an object in a hidden App::Part is not model")
+grp.Visibility = True
+far.addProperty("App::PropertyString", "InfraBlockName")
+check(not MO.is_model(far), "a block definition is not model")
+body = d3.addObject("PartDesign::Body", "Body")
+check(not any(MO.is_model(o) for o in body.Origin.OriginFeatures), "origin planes and axes are not model")
+App.closeDocument(d3.Name)
+
+print("[6] plan view range")
+from Views import PlanModel as PM
+
+
+def kinds(**kw):
+    out = {}
+    for it in PM.shape_items(shp, dict(PM.DEFAULTS, **kw)):
+        out.setdefault(it["kind"], []).append(round(it["z"], 6))
+    return dict((k, sorted(v)) for k, v in out.items())
+
+
+low_ = Part.makeBox(10, 10, 2, Vector(0, 0, 0))       # 0..2, below the cut
+mid_ = Part.makeBox(10, 10, 6, Vector(20, 0, 2))      # 2..8, crossed by z = 5
+high_ = Part.makeBox(10, 10, 2, Vector(40, 0, 6))     # 6..8, above the cut
+shp = Part.makeCompound([low_, mid_, high_])
+check(kinds() == {"below": [2, 8, 8]}, "no cut plane: every top face, from above: %s" % kinds())
+check(kinds(cut_on=True, cut=5.0) == {"below": [2], "cut": [5]}, "cut at 5: %s" % kinds(cut_on=True, cut=5.0))
+check(kinds(cut_on=True, cut=5.0, depth=2.0) == {"cut": [5]}, "depth 2 hides the low box: %s" % kinds(cut_on=True, cut=5.0, depth=2.0))
+ab = kinds(cut_on=True, cut=5.0, above=4.0)
+check(ab.get("above") == [8, 8], "above 4 adds two dashed outlines: %s" % ab)
+s_ = dict(PM.DEFAULTS, cut_on=True, cut=3.5, depth=1.0)
+d4 = App.newDocument("planrange")
+PM.save(d4, s_)
+check(PM.load(d4) == s_, "the view range is stored in the document")
+App.closeDocument(d4.Name)
+
 print("")
 if fails:
     print("%d FAILURE(S)" % len(fails))

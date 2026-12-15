@@ -620,6 +620,13 @@ class PlanView(QtWidgets.QWidget):
 
         tb.addSeparator()
 
+        act_range = QtWidgets.QAction("View range...", self)
+        act_range.setToolTip(
+            "Model objects on the plan: show / hide, elevation of the cut plane, "
+            "depth of projection below it, what to show above it")
+        act_range.triggered.connect(self.open_view_range_dialog)
+        tb.addAction(act_range)
+
         return tb
 
     def _build_mode_bar(self):
@@ -813,11 +820,37 @@ class PlanView(QtWidgets.QWidget):
         bus.subscribe("section_preview",   self._on_section_preview,   self)
         bus.subscribe("view_reset",        self._on_view_reset,        self)
         bus.subscribe("cs_changed",        self._on_cs_changed,        self)
+        bus.subscribe("model_changed",     self._on_model_changed,     self)
         try:
             from InfraGeology import GeologyFeature as _GF
             _GF.add_listener(self._geo_changed)
         except Exception:
             pass
+
+    def _on_model_changed(self, event):
+        """A shape or its visibility changed: redraw the model layer, once."""
+        t = getattr(self, "_model_timer", None)
+        if t is None:
+            t = self._model_timer = QtCore.QTimer(self)
+            t.setSingleShot(True)
+            t.setInterval(300)
+            t.timeout.connect(self._redraw_model)
+        t.start()
+
+    def _redraw_model(self):
+        self._scene.redraw_model()
+        self._annot.convert_now()
+        self._annot.refresh()
+
+    def open_view_range_dialog(self):
+        from Views.PlanModel import ViewRangeDialog
+        dlg = getattr(self, "_range_dialog", None)
+        if dlg is None:
+            dlg = self._range_dialog = ViewRangeDialog(self)
+        dlg.load()
+        dlg.show()
+        dlg.raise_()
+        return dlg
 
     def _geo_changed(self, model):
         """A geology model changed (boreholes edited, section made): redraw."""
@@ -1176,6 +1209,7 @@ class PlanScene(QtWidgets.QGraphicsScene):
         self.setSceneRect(-1e6, -1e6, 2e6, 2e6)
 
         # Layer groups (drawn bottom to top)
+        self._layer_model     = self.createItemGroup([])
         self._layer_offset    = self.createItemGroup([])
         self._layer_alignment = self.createItemGroup([])
         self._layer_construction = self.createItemGroup([])   # tangents to the PI: not printed
@@ -1203,6 +1237,7 @@ class PlanScene(QtWidgets.QGraphicsScene):
 
         # Recreate layer groups after clear(); restore fixed scene rect
         self.setSceneRect(-1e6, -1e6, 2e6, 2e6)
+        self._layer_model     = self.createItemGroup([])
         self._layer_offset    = self.createItemGroup([])
         self._layer_alignment = self.createItemGroup([])
         self._layer_construction = self.createItemGroup([])   # tangents to the PI: not printed
@@ -1219,9 +1254,19 @@ class PlanScene(QtWidgets.QGraphicsScene):
             self._draw_alignment(obj)
             self._draw_sections(obj)
         self._draw_geology(alignment)
+        self.redraw_model()
         self._preview_items = []
         self._drag_items = []
         self._redraw_previews()
+
+    def redraw_model(self):
+        """The visible 3D model cut and projected by the view range (never fatal)."""
+        try:
+            from Views import PlanModel
+            doc = getattr(self._alignment, "Document", None) or App.ActiveDocument
+            PlanModel.draw(self, doc, self._layer_model)
+        except Exception as e:
+            App.Console.PrintWarning("[Plan] model layer: %s\n" % e)
 
     def _draw_geology(self, active):
         """Boreholes and section lines of the geology models (never fatal)."""
