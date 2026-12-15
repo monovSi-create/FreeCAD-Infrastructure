@@ -173,3 +173,40 @@ class InfrastructureWorkbench(Gui.Workbench):
 
 
 Gui.addWorkbench(InfrastructureWorkbench())
+
+
+class GeologyWorkbench(Gui.Workbench):
+    """Geological model: boreholes, soil layers, sections and layer solids.
+    Separate from the Infrastructure workbench but in the same document, so
+    the solids can be cut by the sections and bodies of the infrastructure."""
+    MenuText = "Geology"
+    ToolTip  = "Geological model: boreholes, soil layers, editable sections, solids"
+    Icon     = "geology_workbench.svg"
+
+    _CMDS = [
+        "Geo_NewModel",
+        "Geo_EditBoreholes",
+        "Geo_Build",
+        "Separator",
+        "Geo_NewSections",
+        "Geo_SectionAlongAxis",
+        "Geo_OpenSection",
+    ]
+
+    def Initialize(self):
+        from InfraGeology.GeologyCommands import register_commands
+        register_commands()
+        self.appendToolbar("Geology", [c for c in self._CMDS if c != "Separator"])
+        self.appendMenu("Geology", self._CMDS)
+
+    def Activated(self):
+        pass
+
+    def Deactivated(self):
+        pass
+
+    def GetClassName(self):
+        return "Gui::PythonWorkbench"
+
+
+Gui.addWorkbench(GeologyWorkbench())

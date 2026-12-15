@@ -39,6 +39,9 @@ Three scripted regression tests live in `tests/`; each takes a couple of seconds
 - `smoke_extrude.py` — solids made from drawn figures: `Contours` (pure: densify, resample / match contours, `decompose` into trapezoids, gap and range maths), `ProfileSolid.Gaps`, `AcrossSolid` (exact volume, curved alignment, valid solid), `LoftSolid` (direct / follow alignment, reference profile, order, different point counts), save + reopen.
 - `smoke_body.py` - bodies (`Body.py`): contact of the axis with figures, Solid / Shell / Surface, horizontal and parallel profiles, user profile touch check, ranges = independent objects, curved axis, overlay data, save + reopen.
 - `smoke_derived.py` — the FreeCAD object side: derived alignment follows its source on recompute, zones / frozen parts / link survive save + reopen, partial detach, "detach whole" gives an editable independent alignment.
+- `smoke_geology_core.py` - geology maths with no FreeCAD (also runs under plain `python`): `GeoData` (contacts of a log with skipped layers, validation, CSV round trip, layer rename / insert shifting manual points), `Interp` (tps / linear / idw exact at the points, plane reproduced, numpy = pure python), `Horizons` (stack never crosses, pinch-outs), `SolidMesh` (watertight meshes, layers fill the box exactly), `SectionGeo` (profile, lens, move / add / remove points, paths).
+- `smoke_geology.py` - geology objects: build of solids / horizons / columns, valid solids whose volumes sum to the box, edit on a section rebuilds everything, rename / remove a layer, sections (straight and bent), save + reopen. Takes about 40 s (OCC).
+- `smoke_geology_gui.py` - headless Qt (`QT_QPA_PLATFORM=offscreen`): borehole editor tables, section dialog, section editor (add / drag / undo / delete a point, listener).
 ```bash
 "/c/Program Files/FreeCAD 1.0/bin/freecadcmd.exe" C:/FreeCAD_Mod/infrastructure/tests/smoke_profile.py
 ```
@@ -110,6 +113,20 @@ Only the explicitly reloaded module is refreshed — deep imports are not re-exe
   - `Deactivated()` — detaches both observers (mirrors `Activated()`)
   - `setupContextMenu()` — builds the Infrastructure submenu via `ContextMenu/InfraContextMenu.py`
 - Icons are SVG files in `Icons/`; commands reference them in `GetResources()` as `"Pixmap": os.path.join(icons_dir, "name.svg")`
+
+### Geology workbench (`InfraGeology/`, `Views/GeoDialogs.py`, `Views/GeoSectionView.py`)
+
+A SECOND workbench `GeologyWorkbench` (class at the end of `InitGui.py`, commands `Geo_*`) for ground models; its objects live in the same document, so layer solids can be cut by infrastructure bodies and sections.
+
+**Model.** The ground is a stack of soil layers (one global order, top to bottom) cut by HORIZONS: horizon k = top of layer k, horizon n = flat base. A borehole = collar (x, y, z), depth, water depth and a log of intervals `(layer, from, to)`; a layer missing from a log has thickness 0 there (pinch-out / lens). `GeoData.borehole_contacts` turns a log into known horizon elevations (the bottom of the LAST interval is only the end of the hole, not a contact). Manual points (`data["control"]`) are extra elevations of a horizon placed from sections. Data = JSON in `GeologyModel.Data`; `GeoData` is pure.
+
+**Surfaces.** `Interp.Interpolator` (thin plate spline default, `linear`, `idw`; exact at the points; numpy when importable). `Horizons.Surfaces.stack_many` makes the horizons of a point list ordered: `z_k = min(raw_k, z_(k-1))`, thickness under `EPS` snapped to 0 - that is where lenses end. A manual point within `MERGE_DIST` of a borehole is dropped (measured data win).
+
+**Solids.** `SolidMesh` = rectangular grid, two triangles per cell, ALL horizons piecewise linear on the same triangles, so neighbours share their horizon exactly and a layer mesh is watertight (pinched nodes share ONE vertex of the top and the bottom mesh, thickness is linear and >= 0 in every triangle, so no clipping is needed; the pinch-out line follows triangle edges, resolution = grid cell). `GeologyFeature.solid_from_mesh` = `Shape.makeShapeFromMesh` + `Part.Solid(Part.Shell)`; `removeSplitter` only with `MergeFaces` (3x slower). Grid = `GridStep` (0 = 24 cells across); about 1-2 s per layer at that size. Objects: `GeologyModel` (data, settings, `Problems`), `GeoHorizon`, `GeoLayer` (+ `Volume3D`, `Mass`), `GeoBoreholes`, `GeoSection`; all link `Model`, so a change of `Data` rebuilds everything; `compute(model)` caches surfaces and grids per data signature. `build_all` creates what is missing (idempotent) and groups it in a folder.
+
+**Sections and editing.** `SectionGeo` is pure: any polyline path, `profile`, `layer_polygons`, boreholes projected with their offset, `add_point` / `move_point` / `lens(layer, s, thickness)`, paths (`path_between`, `neighbour_pairs`, `all_pairs`, `grid_paths`, `line_through`). `Views/GeoSectionView.py`: layers filled, boreholes as columns, measured contacts as locked diamonds, manual points as handles; drag / double click adds / RMB menu / Del / Ctrl+Z; the view edits a working copy live (cheap pure maths) and writes into the model on release, `Rebuild 3D on every change` recomputes the solids. `GF.add_listener` redraws open views when `save_data` runs. **Traps:** `QTest.mouseMove` sends a move WITHOUT the button, so a drag test must send a `QMouseEvent` with `LeftButton` held; geology objects recompute through links, so edit `Data` via `GF.save_data`, never by touching shapes.
+
+Not done: the plan view of boreholes / section lines inside the Plan View, layers repeated in one log (a layer appears once in the stack), drawing boreholes from the 3D view, FE export (Midas / Plaxis STEP is possible from the solids), smoothing of the faceted solids, mass from saturated weight below the water table.
 
 ### Core Modules
 
