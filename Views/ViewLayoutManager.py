@@ -259,8 +259,8 @@ class ViewLayoutManager:
     def _make_quad(self, alignment):
         """
         2x2 grid of all four views:
-            [ Plan    | Profile ]
-            [ Section | 3D      ]
+            [ Plan    | Section ]
+            [ Profile | 3D      ]
         """
         from PySide2 import QtWidgets, QtCore
 
@@ -268,11 +268,11 @@ class ViewLayoutManager:
 
         top = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         top.addWidget(_make_view_widget("plan",    alignment))
-        top.addWidget(_make_view_widget("profile", alignment))
+        top.addWidget(_make_view_widget("section", alignment))
         top.setSizes([500, 500])
 
         bottom = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
-        bottom.addWidget(_make_view_widget("section", alignment))
+        bottom.addWidget(_make_view_widget("profile", alignment))
         bottom.addWidget(_make_view_widget("3d",      alignment))
         bottom.setSizes([500, 500])
 
