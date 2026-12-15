@@ -73,6 +73,8 @@ class ProfileView(QtWidgets.QWidget):
 
     def __init__(self, alignment=None, parent=None):
         super().__init__(parent)
+        from Views.Widgets import guard_delete_keys
+        guard_delete_keys(self)
         self.setWindowTitle("Profile View")
         self.setMinimumSize(400, 250)
 
@@ -478,8 +480,32 @@ class ProfileView(QtWidgets.QWidget):
         self._view.setFocus(Qt.OtherFocusReason)
         self._status.setText("  %s: click on the profile  |  Esc = cancel" % prompt)
 
+    def _end_place(self, count):
+        self._pick = None
+        self._view.setCursor(Qt.ArrowCursor)
+        try:
+            self._clear_add_preview()
+        except AttributeError:
+            pass
+        self._status.setText("  %d block(s) inserted" % count)
+
+    def start_place_block(self, blk, alignment, doc=None, source=None, copy=False):
+        """Insert block instances in the profile (station + elevation)."""
+        from Views.BlockPlacement import PlacementSession
+        self._cancel_pick(False)
+        session = PlacementSession("profile", blk, alignment, self._view,
+                                   doc or App.ActiveDocument,
+                                   finished=self._end_place, source=source, copy=copy)
+        self._pick = {"callback": lambda v: None, "alignment": alignment, "session": session}
+        self._view.setCursor(Qt.CrossCursor)
+        self._view.setFocus(Qt.OtherFocusReason)
+        self._status.setText("  Insert block: click = insert, type = exact values, Esc = cancel")
+        return session
+
     def _cancel_pick(self, notify=True):
         pick, self._pick = self._pick, None
+        if pick is not None and pick.get("session") is not None:
+            pick["session"].finish()
         self._scene._pick_s = None
         self._view.viewport().update()
         if pick is not None:
@@ -487,7 +513,14 @@ class ProfileView(QtWidgets.QWidget):
             if notify:
                 pick["callback"](None)
 
-    def _pick_move(self, sx):
+    def _pick_move(self, sx, sy=None):
+        sess = self._pick.get("session") if self._pick else None
+        if sess is not None:
+            wpos = self._view.mapFromScene(QtCore.QPointF(sx, sy or 0.0))
+            sess.move(wpos, s=max(0.0, float(sx)), z=-(sy or 0.0) / self._vexag())
+            self._scene._pick_s = max(0.0, min(float(self._scene._total), float(sx)))
+            self._view.viewport().update()
+            return
         self._scene._pick_s = max(0.0, min(float(self._scene._total), float(sx)))
         self._status.setText("  %s   (s = %.3f)" % (
             self._cm_label(self._scene._pick_s), self._scene._pick_s + float(self._scene._start)))
@@ -502,6 +535,9 @@ class ProfileView(QtWidgets.QWidget):
 
     def _pick_click(self, sx):
         pick = self._pick
+        if pick.get("session") is not None:
+            pick["session"].on_click()
+            return
         local = max(0.0, min(float(self._scene._total), float(sx)))
         self._pick = None
         self._scene._pick_s = None
@@ -1859,7 +1895,10 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
 
     def keyPressEvent(self, event):
         if getattr(self.parent(), "_pick", None) is not None:
-            if event.key() == Qt.Key_Escape:
+            sess = self.parent()._pick.get("session")
+            if sess is not None:
+                sess.on_key(event)
+            elif event.key() == Qt.Key_Escape:
                 self.parent()._cancel_pick()
             event.accept()
             return
@@ -1962,7 +2001,7 @@ class ProfileGraphicsView(QtWidgets.QGraphicsView):
         pt = self.mapToScene(event.pos())
         self.coord_changed.emit(pt.x(), pt.y())
         if getattr(self.parent(), "_pick", None) is not None:
-            self.parent()._pick_move(pt.x())
+            self.parent()._pick_move(pt.x(), pt.y())
             event.accept()
             return
         if getattr(self.parent(), "_fig_on", False):

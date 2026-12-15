@@ -6,6 +6,17 @@ import sys
 import FreeCAD as App
 import FreeCADGui as Gui
 
+# On a hard crash (access violation) write the Python stack of every thread to
+# <user data>/infra_crash_trace.log: FreeCAD's own crash.log shows only the
+# native libraries, not which Python line was running.  The file must stay open.
+try:
+    import faulthandler
+    _FAULT_LOG = open(os.path.join(App.getUserAppDataDir(), "infra_crash_trace.log"),
+                      "w", encoding="utf-8")
+    faulthandler.enable(file=_FAULT_LOG, all_threads=True)
+except Exception:
+    pass
+
 # Safe path detection - __file__ may not be defined in all FreeCAD load contexts
 try:
     INFRA_PATH = os.path.dirname(os.path.abspath(__file__))
@@ -66,6 +77,10 @@ class InfrastructureWorkbench(Gui.Workbench):
         reg_profile()
         from InfraSolids.SolidCommands import register_commands as reg_solids
         reg_solids()
+        from InfraBlocks.BlockCommands import register_commands as reg_blocks, BLOCK_COMMANDS
+        reg_blocks()
+        from InfraParts.PartCommands import register_commands as reg_parts, PART_COMMANDS
+        reg_parts()
 
         self.appendToolbar("Alignment", [
             "Infra_CreateAlignment_Interactive",
@@ -87,6 +102,12 @@ class InfrastructureWorkbench(Gui.Workbench):
                                       "Infra_OpenBody",
                                       "Infra_ExtrudeAlongProfile",
                                       "Infra_ArrayAlongPath"])
+        self.appendToolbar("Templates", ["Infra_NewSectionTemplate",
+                                         "Infra_EditSectionTemplate",
+                                         "Infra_SolidFromTemplate",
+                                         "Infra_SetTargets"])
+        self.appendToolbar("Blocks", BLOCK_COMMANDS)
+        self.appendToolbar("Parts", PART_COMMANDS)
 
         self.appendMenu("Infrastructure", [
             "Infra_CreateAlignment_Interactive",
@@ -104,7 +125,13 @@ class InfrastructureWorkbench(Gui.Workbench):
             "Infra_OpenBody",
             "Infra_ExtrudeAlongProfile",
             "Infra_ArrayAlongPath",
-        ])
+            "Separator",
+            "Infra_NewSectionTemplate",
+            "Infra_EditSectionTemplate",
+            "Infra_SolidFromTemplate",
+            "Infra_SetTargets",
+            "Separator",
+        ] + BLOCK_COMMANDS + ["Infra_UpdateBlockInstance", "Separator"] + PART_COMMANDS)
 
         views_menu = ["Infrastructure", "Views"]
         self.appendMenu(views_menu, MENU_SINGLE)
@@ -144,6 +171,8 @@ class InfrastructureWorkbench(Gui.Workbench):
             if not selection:
                 return
 
+            self._block_context_menu(selection, menu)
+
             has_infra = any(
                 hasattr(obj, "Proxy") and
                 getattr(obj.Proxy, "PROXY_TYPE", "") in (
@@ -167,6 +196,28 @@ class InfrastructureWorkbench(Gui.Workbench):
             App.Console.PrintError(
                 "[Infrastructure] Context menu error: %s\n" % str(e)
             )
+
+    def _block_context_menu(self, selection, menu):
+        """Block entries for any solid: Make block / Insert block. Instances
+        have their own menu (BlockViewProvider.setupContextMenu)."""
+        try:
+            from InfraBlocks import Blocks as B
+            obj = selection[0]
+            if len(selection) != 1 or not hasattr(obj, "Shape") or B.is_instance(obj):
+                return
+            if not hasattr(menu, "addAction"):
+                return
+            menu.addSeparator()
+            if B.is_block(obj):
+                menu.addAction("Insert block...",
+                               lambda: Gui.runCommand("Infra_InsertBlock"))
+                menu.addAction("Block definition...",
+                               lambda: Gui.runCommand("Infra_MakeBlock"))
+            else:
+                menu.addAction("Make block...",
+                               lambda: Gui.runCommand("Infra_MakeBlock"))
+        except Exception as e:
+            App.Console.PrintError("[Infrastructure] block menu: %s\n" % e)
 
     def GetClassName(self):
         return "Gui::PythonWorkbench"
@@ -210,3 +261,10 @@ class GeologyWorkbench(Gui.Workbench):
 
 
 Gui.addWorkbench(GeologyWorkbench())
+
+# diagnostics: log deletions of alignments / profiles (InfraModel/DeletionLog.py)
+try:
+    from InfraModel import DeletionLog as _DeletionLog
+    _DeletionLog.attach()
+except Exception as _e:
+    App.Console.PrintWarning("[Infrastructure] deletion log: %s\n" % _e)

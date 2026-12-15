@@ -176,6 +176,11 @@ class InfraModel:
 
         return results
 
+    def get_block_instances(self, block=None):
+        """Block instances of the document (of one definition if given)."""
+        return [o for o in self._doc.Objects
+                if _is_block_instance(o) and (block is None or o.Block is block)]
+
     def get_sections_in_range(self, alignment_obj, s_start, s_end):
         """
         Return sections within a station range [s_start, s_end].
@@ -461,3 +466,7 @@ def _is_section(obj):
 def _is_profile(obj):
     return(hasattr(obj, "Proxy") and
            getattr(obj.Proxy, "PROXY_TYPE","") == "ProfileFeature")
+
+def _is_block_instance(obj):
+    return (hasattr(obj, "Proxy") and
+            getattr(obj.Proxy, "PROXY_TYPE", "") == "InfraBlockInstance")

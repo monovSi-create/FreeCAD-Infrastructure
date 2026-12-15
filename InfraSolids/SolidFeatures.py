@@ -30,6 +30,9 @@ from FreeCAD import Vector
 
 from InfraSolids import PathFrames as PF
 from InfraSolids import Assembly as AS
+from InfraSolids import Elements as EL
+from InfraSolids import Layout
+from InfraSolids import TargetSources as TS
 
 MAX_SECTIONS = 2000
 MAX_COPIES = 5000
@@ -59,6 +62,66 @@ def ensure_assembly_properties(obj):
                         "assembly (name, fill, properties, volume), read-only")
         obj.ShapeInfo = "[]"
         obj.setEditorMode("ShapeInfo", 1)
+    if "Template" not in names:
+        # global: a solid moved into a body (App::Part) keeps its template
+        obj.addProperty("App::PropertyLinkGlobal", "Template", "Assembly",
+                        "Section template (made in the template designer); "
+                        "when set its assembly replaces AssemblyData")
+
+
+def assembly_of(obj):
+    """The assembly a solid is built from: its template's, else its own."""
+    tpl = getattr(obj, "Template", None)
+    if tpl is not None and "AssemblyData" in getattr(tpl, "PropertiesList", []):
+        return _json(tpl.AssemblyData, {})
+    return _json(getattr(obj, "AssemblyData", ""), {})
+
+
+def ensure_target_properties(obj):
+    if "TargetData" not in obj.PropertiesList:
+        obj.addProperty("App::PropertyString", "TargetData", "Targets",
+                        "JSON {template target: {obj, sub}}")
+        obj.TargetData = "{}"
+        obj.addProperty("App::PropertyLinkListGlobal", "TargetLinks", "Targets",
+                        "Objects assigned to the targets (recompute dependency)")
+        obj.addProperty("App::PropertyStringList", "BuildProblems", "Targets",
+                        "Problems met while building (read-only)")
+        obj.setEditorMode("BuildProblems", 1)
+
+
+def target_assignments(obj):
+    """{target: (object, sub)} of a solid; deleted objects are left out."""
+    out = {}
+    if "TargetData" not in getattr(obj, "PropertiesList", []):
+        return out
+    for name, rec in _json(obj.TargetData, {}).items():
+        o = obj.Document.getObject(rec.get("obj", "")) if isinstance(rec, dict) else None
+        if o is not None:
+            out[name] = (o, rec.get("sub", ""))
+    return out
+
+
+def set_targets(obj, assignments):
+    """assignments {target: (object, sub) or None}; replaces them all.
+    An object built from this solid is refused (dependency loop)."""
+    ensure_target_properties(obj)
+    data, links = {}, []
+    for name, got in assignments.items():
+        if not got or got[0] is None:
+            continue
+        o, sub = got
+        if o == obj or obj in o.OutListRecursive:
+            raise ValueError("%s depends on this solid and cannot be its target" % o.Label)
+        data[name] = {"obj": o.Name, "sub": sub or ""}
+        if o not in links:
+            links.append(o)
+    obj.TargetLinks = links
+    obj.TargetData = json.dumps(data)
+
+
+def target_sources(obj):
+    decls = assembly_of(obj).get("targets") or {}
+    return TS.Sources(target_assignments(obj), decls)
 
 
 def ensure_gap_property(obj):
@@ -111,6 +174,14 @@ def bim_properties(obj):
         return {}
 
 
+def section_offset(obj):
+    """(n, dz) shift of a solid's section: its own OffsetN / OffsetZ plus
+    CtxN / CtxZ, the insertion of the assemblies it sits in (written by
+    InfraParts/Assemblies.propagate; absent outside assemblies)."""
+    return (float(getattr(obj, "OffsetN", 0.0)) + float(getattr(obj, "CtxN", 0.0)),
+            float(getattr(obj, "OffsetZ", 0.0)) + float(getattr(obj, "CtxZ", 0.0)))
+
+
 def _start(profile):
     try:
         return float(profile.ParentAxis.StartStation)
@@ -161,15 +232,17 @@ class ProfileSolidFeature:
         ensure_assembly_properties(obj)
         ensure_gap_property(obj)
         ensure_kind_property(obj)
+        ensure_target_properties(obj)
 
     def execute(self, obj):
+        ensure_target_properties(obj)
         ensure_kind_property(obj)
         ensure_bim_properties(obj)
         ensure_assembly_properties(obj)
         ensure_gap_property(obj)
         prof = obj.Profile
         pts = [(v.x, v.y) for v in obj.SectionPoints]
-        assembly = _json(obj.AssemblyData, {})
+        assembly = assembly_of(obj)
         if prof is None or (len(pts) < (2 if obj.BodyKind == "Surface" else 3) and not assembly):
             obj.Shape = Part.Shape()
             obj.Volume3D = 0.0
@@ -182,7 +255,13 @@ class ProfileSolidFeature:
             shape = Part.Shape()
         obj.Shape = shape
         try:
-            obj.Volume3D = abs(float(shape.Volume)) if (not shape.isNull() and obj.BodyKind == "Solid") else 0.0
+            if shape.isNull():
+                obj.Volume3D = 0.0
+            elif assembly:
+                # only the solids: open surfaces of the template add nothing
+                obj.Volume3D = sum(abs(float(x.Volume)) for x in shape.Solids)
+            else:
+                obj.Volume3D = abs(float(shape.Volume)) if obj.BodyKind == "Solid" else 0.0
         except Exception:
             obj.Volume3D = 0.0
 
@@ -213,11 +292,12 @@ class ProfileSolidFeature:
         obj.ShapeInfo = "[]"
         solids = []
         kind = obj.BodyKind
+        on, oz = section_offset(obj)
         for frames in pieces:
             frames = _thin(frames, MAX_SECTIONS)
             wires = []
             for f in frames:
-                ring = [f.point(n + obj.OffsetN, dz + obj.OffsetZ) for n, dz in pts]
+                ring = [f.point(n + on, dz + oz) for n, dz in pts]
                 wires.append(Part.makePolygon(ring if kind == "Surface" else ring + [ring[0]]))
             if len(wires) < 2:
                 continue
@@ -231,6 +311,11 @@ class ProfileSolidFeature:
         if not solids:
             return Part.Shape()
         return solids[0] if len(solids) == 1 else Part.makeCompound(solids)
+
+    def onChanged(self, obj, prop):
+        # a solid depends on the block definitions its template places
+        if prop in ("Template", "AssemblyData") and "Restore" not in obj.State:
+            EL.sync_block_links(obj)
 
     def __getstate__(self):
         return {"type": self.PROXY_TYPE}
@@ -250,47 +335,117 @@ def _build_assembly(obj, prof, assembly, pieces):
     (a rule that changes the topology - an `if`, a loop count - starts a new
     solid). ShapeInfo lists them with fill and properties."""
     overrides = _json(obj.AssemblyOverrides, {})
+    on, oz = section_offset(obj)
     solids, info = [], []
+    sources = target_sources(obj)
+    problems = []
+
+    def evaluate(f):
+        context = _frame_context(prof, f)
+        context["targets"] = sources.at(prof, f, on, oz)
+        r = AS.evaluate(assembly, context, overrides)
+        for e in r["errors"]:
+            if e not in problems and len(problems) < 30:
+                problems.append(e)
+        return r
+    st = _start(prof)
+    ends = [f.s for frames in pieces for f in (frames[0], frames[-1])]
+    lo, hi = (min(ends), max(ends)) if ends else (0.0, 0.0)
+
+    def loft(name, run, piece=None):
+        """run: [(frame, shape dict, points)] of one solid."""
+        if len(run) < 2:
+            return
+        first = run[0][1]
+        kind = first.get("kind", "Solid")
+        wires = []
+        for f, _sh, pts in run:
+            ring = [f.point(n + on, dz + oz) for n, dz in pts]
+            wires.append(Part.makePolygon(ring if kind == "Surface" else ring + [ring[0]]))
+        solid = Part.makeLoft(wires, kind == "Solid", True)
+        try:
+            if kind == "Solid" and solid.Volume < 0:
+                solid.reverse()
+        except Exception:
+            pass
+        solids.append(solid)
+        try:
+            measure = abs(float(solid.Volume)) if kind == "Solid" else 0.0
+            area = float(solid.Area) if kind != "Solid" else 0.0
+        except Exception:
+            measure = area = 0.0
+        item = {"name": name, "kind": kind, "fill": first["fill"],
+                "properties": first["properties"],
+                "from_s": run[0][0].s + st, "to_s": run[-1][0].s + st,
+                "volume": measure, "area": area}
+        if piece is not None:
+            item["piece"] = piece
+        info.append(item)
+
+    def build_run(name, pairs, piece=None, angle=0.0, pivot=(0.0, 0.0)):
+        """pairs: [(frame, result)]; a change of the vertex count or a frame
+        without the shape ends the solid."""
+        run = []
+        for f, r in pairs:
+            sh = next((x for x in r["shapes"] if x["name"] == name), None)
+            if sh is None or (run and (len(sh["points"]) != len(run[-1][1]["points"])
+                                       or sh.get("kind") != run[-1][1].get("kind"))):
+                loft(name, run, piece)
+                run = []
+            if sh is not None:
+                run.append((f, sh, Layout.rotate(sh["points"], angle, pivot)))
+        loft(name, run, piece)
+
+    elements = {}                   # block element name -> its layout
+    used = []                       # the thinned pieces of the path
     for frames in pieces:
         frames = _thin(frames, MAX_SECTIONS)
-        results = [AS.evaluate(assembly, _frame_context(prof, f), overrides)
-                   for f in frames]
-        names = []
+        used.append(frames)
+        results = [evaluate(f) for f in frames]
+        for r in results:
+            for el in r.get("elements", []):
+                elements.setdefault(el["name"], el["layout"])
+        names = {}                    # name -> layout of its first contour
         for r in results:
             for sh in r["shapes"]:
                 if sh["name"] not in names:
-                    names.append(sh["name"])
-        for name in names:
-            run = []                      # [(frame, shape dict)]
-            def flush():
-                if len(run) >= 2:
-                    wires = []
-                    for f, sh in run:
-                        ring = [f.point(n + obj.OffsetN, dz + obj.OffsetZ)
-                                for n, dz in sh["points"]]
-                        wires.append(Part.makePolygon(ring + [ring[0]]))
-                    solid = Part.makeLoft(wires, True, True)
-                    try:
-                        if solid.Volume < 0:
-                            solid.reverse()
-                    except Exception:
-                        pass
-                    solids.append(solid)
-                    first = run[0][1]
-                    info.append({"name": name, "fill": first["fill"],
-                                 "properties": first["properties"],
-                                 "from_s": run[0][0].s + _start(prof),
-                                 "to_s": run[-1][0].s + _start(prof),
-                                 "volume": abs(float(solid.Volume))})
-                del run[:]
-            for f, r in zip(frames, results):
-                sh = next((x for x in r["shapes"] if x["name"] == name), None)
-                if sh is None or (run and len(sh["points"]) != len(run[-1][1]["points"])):
-                    flush()
-                if sh is not None:
-                    run.append((f, sh))
-            flush()
+                    names[sh["name"]] = sh.get("layout")
+        for name, layout in names.items():
+            if not layout:
+                build_run(name, list(zip(frames, results)))
+                continue
+            if prof.ProfileKind != "Function":
+                raise ValueError("pieces along the axis need a Function profile")
+            a0, b0 = frames[0].s, frames[-1].s
+            for k, a, b in Layout.spans(layout, lo, hi):
+                a, b = max(a, a0), min(b, b0)
+                if b - a <= Layout.EPS:
+                    continue
+                # the ends of the piece, and every sample of the path between
+                ends_of = []
+                for s, own in ((a, frames[0]), (b, frames[-1])):
+                    if abs(s - own.s) < 1e-9:
+                        ends_of.append((own, results[0 if own is frames[0] else -1]))
+                    else:
+                        f = PF.profile_frames_at(prof, [s], obj.Orientation)[0]
+                        ends_of.append((f, evaluate(f)))
+                inside = [(f, r) for f, r in zip(frames, results)
+                          if a + 1e-6 < f.s < b - 1e-6]
+                build_run(name, [ends_of[0]] + inside + [ends_of[1]], piece=k,
+                          angle=Layout.roll_angle(layout, k, a + st),
+                          pivot=layout.get("pivot") or (0.0, 0.0))
+    copies = EL.build(obj, prof, elements, evaluate, lo, hi, used, st, on, oz, problems)
+    tools = [c for c, role, _i in copies if role in ("Cut", "Both")]
+    if tools:
+        EL.cut(solids, info, tools, problems)
+    for copy, role, item in copies:
+        if role in ("Separate", "Both"):
+            solids.append(copy)
+            info.append(item)
     obj.ShapeInfo = json.dumps(info)
+    obj.BuildProblems = problems
+    if problems:
+        App.Console.PrintWarning("[ProfileSolid] %s: %s\n" % (obj.Label, "; ".join(problems[:5])))
     if not solids:
         return Part.Shape()
     return solids[0] if len(solids) == 1 else Part.makeCompound(solids)

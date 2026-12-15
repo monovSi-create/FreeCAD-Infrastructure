@@ -65,6 +65,8 @@ class SectionView(QtWidgets.QWidget):
 
     def __init__(self, alignment=None, parent=None):
         super().__init__(parent)
+        from Views.Widgets import guard_delete_keys
+        guard_delete_keys(self)
         self.setWindowTitle("Section View")
         self.setMinimumSize(400, 300)
 
@@ -648,6 +650,25 @@ class SectionView(QtWidgets.QWidget):
                                 section_view=self, parent=self)
 
     # -- picking an offset with the mouse -----------------------------------
+    def start_place_block(self, blk, alignment, doc=None, source=None, copy=False):
+        """Insert block instances in the section (offset + elevation at the
+        station of the section)."""
+        from Views.BlockPlacement import PlacementSession
+        self._end_place(None)
+        cm_start = float(getattr(alignment, "StartStation", 0.0))
+        local = float(self._spin_station.value()) - cm_start
+        session = PlacementSession("section", blk, alignment, self._view,
+                                   doc or App.ActiveDocument, section_station=local,
+                                   finished=self._end_place, source=source, copy=copy)
+        self._view._place = session
+        self._view.setCursor(Qt.CrossCursor)
+        self._view.setFocus(Qt.OtherFocusReason)
+        return session
+
+    def _end_place(self, count):
+        self._view._place = None
+        self._view.setCursor(Qt.ArrowCursor)
+
     def pick_offset(self, callback, prompt="Pick the offset of the axis"):
         """The next click gives callback(n) (n = offset, + right); a dashed
         vertical line follows the mouse. Esc / RMB gives callback(None)."""
@@ -1223,6 +1244,11 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
             owner._activated()
 
     def keyPressEvent(self, event):
+        sess = getattr(self, "_place", None)
+        if sess is not None:
+            sess.on_key(event)
+            event.accept()
+            return
         if getattr(self, "_pick_cb", None) is not None and event.key() == Qt.Key_Escape:
             self._end_pick(None)
             event.accept()
@@ -1234,6 +1260,14 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
         super().keyPressEvent(event)
 
     def mousePressEvent(self, event):
+        sess = getattr(self, "_place", None)
+        if sess is not None and event.button() in (Qt.LeftButton, Qt.RightButton):
+            if event.button() == Qt.LeftButton:
+                sess.on_click()
+            else:
+                sess.finish()
+            event.accept()
+            return
         if getattr(self, "_pick_cb", None) is not None and event.button() in (Qt.LeftButton, Qt.RightButton):
             self._end_pick(self.mapToScene(event.pos()).x() if event.button() == Qt.LeftButton else None)
             event.accept()
@@ -1309,6 +1343,9 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
             self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - delta.x())
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - delta.y())
         pt = self.mapToScene(event.pos())
+        sess = getattr(self, "_place", None)
+        if sess is not None:
+            sess.move(event.pos(), n=pt.x(), z=-pt.y() / self.parent()._vexag())
         if getattr(self, "_pick_cb", None) is not None:
             self._hover_n = pt.x()
             self.viewport().update()

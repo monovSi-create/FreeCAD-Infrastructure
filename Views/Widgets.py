@@ -6,6 +6,28 @@
 from PySide2 import QtWidgets, QtCore
 
 
+class _KeyGuard(QtCore.QObject):
+    """Keeps the delete keys inside a workbench view.
+
+    FreeCAD binds Del to Std_Delete, which removes the objects SELECTED IN THE
+    MODEL TREE. A view does not claim the key by itself, so Del pressed to
+    delete a point in the plan asked to delete the whole alignment. Accepting
+    ShortcutOverride (it propagates up to the view) gives the key to the
+    widget that has the focus."""
+
+    def eventFilter(self, obj, event):
+        if event.type() == QtCore.QEvent.ShortcutOverride and \
+                event.key() in (QtCore.Qt.Key_Delete, QtCore.Qt.Key_Backspace):
+            event.accept()
+            return True
+        return False
+
+
+def guard_delete_keys(widget):
+    widget._key_guard = _KeyGuard(widget)
+    widget.installEventFilter(widget._key_guard)
+
+
 class NumberSpin(QtWidgets.QDoubleSpinBox):
     """QDoubleSpinBox that takes both '.' and ',' as the decimal mark.
 
