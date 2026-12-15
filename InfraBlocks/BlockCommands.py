@@ -129,7 +129,43 @@ class Cmd_UpdateBlockInstance:
             doc.commitTransaction()
 
 
-BLOCK_COMMANDS = ["Infra_BlockPalette", "Infra_MakeBlock", "Infra_InsertBlock",
+class Cmd_PlaceBlock:
+    """Insert the selected block definition with the mouse in the active Plan /
+    Profile / Section view, or by typed pk / offset / elevation."""
+
+    def GetResources(self):
+        return {"Pixmap": icon_path("block_palette.svg"),
+                "MenuText": "Place block...",
+                "ToolTip": "Insert a block in the Plan, Profile or Section view: the cursor "
+                           "carries it, values can be typed (Ctrl+1/2/3 = fields). The "
+                           "axis coordinate system can be locked."}
+
+    def IsActive(self):
+        return App.ActiveDocument is not None
+
+    def Activated(self):
+        from PySide2 import QtWidgets
+        from Views.BlockPlacement import active_view_for_placement
+        doc = App.ActiveDocument
+        blocks = [o for o in _sel() if B.is_block(o)]
+        if not blocks:
+            defs = B.definitions(doc)
+            if not defs:
+                QtWidgets.QMessageBox.information(
+                    None, "Place block", "Select a block definition first (or make one with "
+                                         "'Make block').")
+                return
+            names = [B.block_title(d) for d in defs]
+            name, ok = QtWidgets.QInputDialog.getItem(None, "Place block", "Block:", names, 0, False)
+            if not ok:
+                return
+            blocks = [defs[names.index(name)]]
+        if not active_view_for_placement(blocks[0], doc):
+            QtWidgets.QMessageBox.information(
+                None, "Place block", "Open a Plan, Profile or Section view of an alignment first.")
+
+
+BLOCK_COMMANDS = ["Infra_BlockPalette", "Infra_MakeBlock", "Infra_InsertBlock", "Infra_PlaceBlock",
                   "Infra_EditBlockInstance", "Infra_ReplaceBlock"]
 
 
@@ -137,6 +173,7 @@ def register_commands():
     Gui.addCommand("Infra_BlockPalette", Cmd_BlockPalette())
     Gui.addCommand("Infra_MakeBlock", Cmd_MakeBlock())
     Gui.addCommand("Infra_InsertBlock", Cmd_InsertBlock())
+    Gui.addCommand("Infra_PlaceBlock", Cmd_PlaceBlock())
     Gui.addCommand("Infra_EditBlockInstance", Cmd_EditBlockInstance())
     Gui.addCommand("Infra_ReplaceBlock", Cmd_ReplaceBlock())
     Gui.addCommand("Infra_UpdateBlockInstance", Cmd_UpdateBlockInstance())

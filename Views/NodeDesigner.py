@@ -87,6 +87,8 @@ class LayoutStrip(QtWidgets.QWidget):
         super().__init__(parent)
         self.designer = designer
         self.rows = []              # [(label, [(k, from, to)], continuous)]
+        self.bands, self.boxes = [], []
+        self._zrange = (-1.0, 1.0)
         self.length = PREVIEW_LENGTH
         self.station = 0.0
         self.setCursor(Qt.PointingHandCursor)
@@ -111,8 +113,19 @@ class LayoutStrip(QtWidgets.QWidget):
             self.rows.append((label, spans, not lay and not is_element))
         self.update()
 
+    SIDE = 120                      # height of the longitudinal view
+
+    def set_side(self, bands, boxes):
+        """Longitudinal view along the axis. bands = [(name, index, [runs])],
+        a run = [(s, z_low, z_high)]; boxes = [(name, s, z_low, z_high, half_length)]."""
+        self.bands, self.boxes = bands, boxes
+
     def wanted_height(self):
-        return self.ROW * len(self.rows) + 18
+        return self.ROW * len(self.rows) + 18 + (self.SIDE if self.bands or self.boxes else 0)
+
+    def _zy(self, z, top, height):
+        lo, hi = self._zrange
+        return top + height - (z - lo) / max(hi - lo, 1e-9) * height
 
     def _x(self, s):
         return self.LEFT + (self.width() - self.LEFT - 10) * s / self.length
@@ -123,8 +136,12 @@ class LayoutStrip(QtWidgets.QWidget):
         p.setPen(QColor(150, 150, 150))
         p.drawRect(self.rect().adjusted(0, 0, -1, -1))
         p.setFont(QFont("Arial", 8))
+        top0 = 0
+        if self.bands or self.boxes:
+            top0 = self.SIDE
+            self._paint_side(p, 6, self.SIDE - 14)
         for row, (label, spans, continuous) in enumerate(self.rows):
-            y = 3 + row * self.ROW
+            y = top0 + 3 + row * self.ROW
             p.setPen(QColor(40, 40, 40))
             p.drawText(QRectF(6, y, self.LEFT - 10, self.ROW), Qt.AlignVCenter,
                        p.fontMetrics().elidedText(label, Qt.ElideRight, self.LEFT - 10))
@@ -132,7 +149,7 @@ class LayoutStrip(QtWidgets.QWidget):
             for k, a, b in spans:
                 r = QRectF(self._x(a), y + 2, max(self._x(b) - self._x(a) - 1, 1.0), self.ROW - 4)
                 p.fillRect(r, color.darker(112) if k % 2 else color)
-        y = 3 + len(self.rows) * self.ROW
+        y = top0 + 3 + len(self.rows) * self.ROW
         p.setPen(QColor(90, 90, 90))
         p.drawText(QRectF(self.LEFT, y, 60, 14), Qt.AlignLeft, "0")
         p.drawText(QRectF(self.width() - 90, y, 80, 14), Qt.AlignRight, "%g m" % self.length)
@@ -140,6 +157,41 @@ class LayoutStrip(QtWidgets.QWidget):
         x = self._x(min(max(self.station, 0.0), self.length))
         p.drawLine(QPointF(x, 1), QPointF(x, y))
         p.end()
+
+    PALETTE = (QColor(150, 120, 190), QColor(120, 160, 120), QColor(190, 150, 90),
+               QColor(110, 150, 190), QColor(190, 110, 130))
+
+    def _paint_side(self, p, top, height):
+        zs = [z for _n, _i, runs in self.bands for run in runs for _s, a, b in run for z in (a, b)]
+        zs += [z for _n, _s, a, b, _h in self.boxes for z in (a, b)]
+        lo, hi = (min(zs), max(zs)) if zs else (-1.0, 1.0)
+        pad = max(hi - lo, 0.2) * 0.08
+        self._zrange = (lo - pad, hi + pad)
+        p.setPen(QColor(200, 200, 200))
+        p.drawLine(QPointF(self.LEFT, self._zy(0.0, top, height)),
+                   QPointF(self.width() - 10, self._zy(0.0, top, height)))
+        p.setPen(QColor(40, 40, 40))
+        p.drawText(QRectF(6, top, self.LEFT - 10, 14), Qt.AlignVCenter, "Along the axis")
+        p.drawText(QRectF(6, top + 14, self.LEFT - 10, 14), Qt.AlignVCenter,
+                   "z %.2f..%.2f" % (lo, hi))
+        for name, idx, runs in self.bands:
+            color = self.PALETTE[idx % len(self.PALETTE)]
+            for run in runs:
+                if len(run) < 2:
+                    continue
+                poly = [QPointF(self._x(s), self._zy(b, top, height)) for s, a, b in run]
+                poly += [QPointF(self._x(s), self._zy(a, top, height)) for s, a, b in reversed(run)]
+                p.setPen(QPen(color.darker(140), 1))
+                p.setBrush(color)
+                p.drawPolygon(QtGui.QPolygonF(poly))
+        p.setBrush(Qt.NoBrush)
+        for name, s, a, b, half in self.boxes:
+            p.setPen(QPen(QColor(30, 110, 110), 1.5))
+            x0, x1 = self._x(s - half), self._x(s + half)
+            p.setBrush(QColor(30, 110, 110, 110))
+            p.drawRect(QRectF(x0, self._zy(b, top, height), max(x1 - x0, 2.0),
+                              max(self._zy(a, top, height) - self._zy(b, top, height), 2.0)))
+        p.setBrush(Qt.NoBrush)
 
     def _pick(self, event):
         span = self.width() - self.LEFT - 10
@@ -610,10 +662,68 @@ class NodeDesigner(QtWidgets.QWidget):
             doc.commitTransaction()
         self._blocks = {}
 
+    SIDE_SAMPLES = 60
+
+    def side_data(self):
+        """The construction along the axis: for every contour the vertical
+        extent at sampled stations (runs split at joints), and the blocks."""
+        length = self.preview_length()
+        n = self.SIDE_SAMPLES
+        stations = sorted({round(length * i / n, 4) for i in range(n + 1)})
+        for sh in self.result["shapes"]:
+            lay = sh.get("layout")
+            if lay:
+                for _k, a, b in Layout.spans(lay, 0.0, length):
+                    stations += [a, b - 1e-4] if b - a > 2e-4 else [a]
+        stations = sorted(set(round(x, 4) for x in stations if 0.0 <= x <= length))
+        runs, names = {}, []
+        for s in stations:
+            ctx = dict(self.context)
+            ctx["s"] = s + self.station_shift()
+            try:
+                r = AS.evaluate(self.asm, ctx, self.overrides if self.mode == MODE_TEST else None)
+            except Exception:
+                continue
+            seen = set()
+            for sh in r["shapes"]:
+                lay = sh.get("layout")
+                piece = Layout.piece_at(lay, s, 0.0, length) if lay else (0, 0.0, length)
+                if piece is None or not sh["points"]:
+                    continue
+                if sh["name"] not in names:
+                    names.append(sh["name"])
+                try:
+                    pts = Layout.placed(sh, piece[0], piece[1] + self.station_shift()) if lay \
+                        else sh["points"]
+                except AS.ExprError:
+                    pts = sh["points"]
+                zs = [p[1] for p in pts]
+                cur = runs.setdefault(sh["name"], [])
+                if not cur or cur[-1][2] != piece[0]:
+                    cur.append([[], None, piece[0]])
+                cur[-1][0].append((s, min(zs), max(zs)))
+                seen.add(sh["name"])
+        bands = [(nm, names.index(nm), [r[0] for r in runs[nm]]) for nm in names]
+        boxes = []
+        for el in self.result.get("elements", []):
+            shape = self.block_shape(el["block"])
+            if shape is None or shape.isNull():
+                continue
+            from InfraSolids import Elements as EL
+            for _k, s in Layout.positions(el.get("layout"), 0.0, length):
+                for (nn, dz), ang in zip(el["points"], el["angles"]):
+                    box = shape.BoundBox
+                    out = EL.section_outline(shape, ang, el["yaw"], el["facing"])
+                    zz = [dz + q[1] for q in out] or [dz]
+                    boxes.append((el["name"], s, min(zz), max(zz),
+                                  max(box.XLength, box.YLength) / 2.0))
+        return bands, boxes
+
     def _update_strip(self):
         shapes = self.result["shapes"]
-        show = self.mode == MODE_TEST and self.laid_out()
+        show = self.mode == MODE_TEST and (self.laid_out() or bool(shapes))
         if show:
+            self.strip.set_side(*self.side_data())
             self.strip.set_data(shapes, self.result.get("elements", []),
                                 self.preview_length(), self.context["s"])
             self._stage.place_strip()

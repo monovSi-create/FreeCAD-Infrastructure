@@ -346,8 +346,33 @@ class PlanView(QtWidgets.QWidget):
         self._view.setFocus(Qt.OtherFocusReason)
         self._status.setText("  %s: click on the alignment  |  Esc = cancel" % prompt)
 
+    def _end_place(self, count):
+        self._pick = None
+        self._view.setCursor(Qt.ArrowCursor)
+        try:
+            self._clear_add_preview()
+        except AttributeError:
+            pass
+        self._status.setText("  %d block(s) inserted" % count)
+
+    def start_place_block(self, blk, alignment, doc=None):
+        """Insert block instances: the cursor carries the object (see
+        Views/BlockPlacement). Esc Esc / RMB ends."""
+        from Views.BlockPlacement import PlacementSession
+        self._cancel_pick()
+        session = PlacementSession("plan", blk, alignment, self._view,
+                                   doc or App.ActiveDocument,
+                                   finished=self._end_place)
+        self._pick = {"alignment": alignment, "callback": lambda v: None, "session": session}
+        self._view.setCursor(Qt.CrossCursor)
+        self._view.setFocus(Qt.OtherFocusReason)
+        self._status.setText("  Insert block: click = insert, type = exact values, Esc = cancel")
+        return session
+
     def _cancel_pick(self, notify=True):
         pick, self._pick = self._pick, None
+        if pick is not None and pick.get("session") is not None:
+            pick["session"].finish()
         self._clear_add_preview()
         if pick is not None:
             self._view.setCursor(Qt.ArrowCursor)
@@ -370,6 +395,10 @@ class PlanView(QtWidgets.QWidget):
     def _pick_move(self, wx, wy):
         """Preview: a cross mark at the station under the cursor."""
         self._clear_add_preview()
+        sess = self._pick.get("session")
+        if sess is not None:
+            self._place_move(sess, wx, wy)
+            return
         if self._pick["alignment"] is None:
             return
         try:
@@ -388,8 +417,32 @@ class PlanView(QtWidgets.QWidget):
         self._status.setText("  %s   (s = %.3f)" % (
             cm.station_label(s), s + cm.start_station()))
 
+    def _place_move(self, sess, wx, wy):
+        wpos = self._view.mapFromScene(QtCore.QPointF(wx, -wy))
+        sess.move(wpos, x=wx, y=wy)
+        if sess.cm is None:
+            return
+        try:
+            ls, n = INS_foot(sess, wx, wy)
+            pt = sess.cm.point_on_axis(ls)
+        except Exception:
+            return
+        pen = QPen(QColor(220, 0, 0), 1.5)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.DashLine)
+        shown = sess.world if sess.detached else (wx, wy)
+        for item in (self._scene.addLine(pt.x, -pt.y, shown[0], -shown[1], pen),):
+            item.setZValue(70)
+            self._add_preview_items.append(item)
+        mark = self._scene.addEllipse(shown[0] - 0.5, -shown[1] - 0.5, 1.0, 1.0, pen)
+        mark.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+        self._add_preview_items.append(mark)
+
     def _pick_click(self, wx, wy):
         pick = self._pick
+        if pick.get("session") is not None:
+            pick["session"].on_click()
+            return
         if pick["alignment"] is None:
             self._pick = None
             self._view.setCursor(Qt.ArrowCursor)
@@ -1664,6 +1717,11 @@ class PlanScene(QtWidgets.QGraphicsScene):
 #  PlanGraphicsView - handles pan, zoom, mouse events
 # -------------------------------------------------------------------------
 
+def INS_foot(sess, wx, wy):
+    from InfraBlocks import Insertion
+    return Insertion.foot(sess.cm, wx, wy)
+
+
 class PlanGraphicsView(QtWidgets.QGraphicsView):
     """
     QGraphicsView with:
@@ -1982,7 +2040,10 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
             return
 
         if getattr(plan_view, "_pick", None) is not None:
-            if event.key() == Qt.Key_Escape:
+            sess = plan_view._pick.get("session")
+            if sess is not None:
+                sess.on_key(event)
+            elif event.key() == Qt.Key_Escape:
                 plan_view._cancel_pick()
             event.accept()
             return

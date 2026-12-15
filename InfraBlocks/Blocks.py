@@ -593,6 +593,11 @@ class BlockInstanceFeature:
             return
         src = obj.Private or blk
         sh = _local_shape(src, blk)
+        try:                    # locked to an axis: follow it
+            from InfraBlocks import Insertion
+            Insertion.refresh(obj)
+        except Exception as e:
+            App.Console.PrintWarning("[Blocks] insertion: %s\n" % e)
         pl = App.Placement(obj.Placement)
         obj.Shape = sh
         obj.Placement = pl
@@ -623,6 +628,11 @@ class BlockInstanceFeature:
                 return
         except Exception:
             pass
+        if prop == "Placement" and "InsertData" in obj.PropertiesList and obj.InsertData:
+            from InfraBlocks import Insertion
+            if Insertion.data_of(obj) and not obj.Placement.isSame(
+                    Insertion.expected(obj) or obj.Placement, 1e-6):
+                Insertion.unbind(obj)       # moved by hand: the lock is released
         if prop in param_map(obj):
             set_override(obj, prop, getattr(obj, prop))
         elif prop == "InstanceName":
