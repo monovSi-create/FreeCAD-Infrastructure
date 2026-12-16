@@ -24,6 +24,7 @@
 #   plan               "Scale 1:"
 #   profile / section  "Horizontal scale 1:" above "Vertical scale 1:"
 
+from InfraI18n import tr as _tr
 import json
 
 from PySide2 import QtWidgets, QtCore, QtGui
@@ -153,7 +154,7 @@ class ScaleField(QtWidgets.QFrame):
         self.lock.setAutoRaise(True)
         self.lock.setFixedSize(20, 20)
         self.lock.setIcon(_lock_icon(False))
-        self.lock.setToolTip("Lock the scale: zooming the view is disabled")
+        self.lock.setToolTip(_tr("Lock the scale: zooming the view is disabled"))
         self.lock.toggled.connect(self.lock_toggled)
         row.addWidget(self.lock)
         self.setToolTip(tooltip)
@@ -206,15 +207,15 @@ class ScaleOverlay(QtCore.QObject):
         self._exag = exaggeration or (lambda: 1.0)
         vp = view.viewport()
         if self._plan:
-            self.h = ScaleField("Scale ", "Drawing scale of the plan. Zooming "
-                                "with the wheel does not change it.", vp)
+            self.h = ScaleField(_tr("Scale "), _tr("Drawing scale of the plan. Zooming "
+                                "with the wheel does not change it."), vp)
             self.v = None
             self._n = [PLAN_DEFAULT]
         else:
-            self.h = ScaleField("Horizontal scale ", "Horizontal scale 1:N. "
-                                "Zooming with the wheel does not change it.", vp)
-            self.v = ScaleField("Vertical scale ", "Vertical scale 1:N. "
-                                "Zooming with the wheel does not change it.", vp)
+            self.h = ScaleField(_tr("Horizontal scale "), _tr("Horizontal scale 1:N. "
+                                "Zooming with the wheel does not change it."), vp)
+            self.v = ScaleField(_tr("Vertical scale "), _tr("Vertical scale 1:N. "
+                                "Zooming with the wheel does not change it."), vp)
             self.v.changed.connect(self.set_v)
             self._n = [OTHER_DEFAULT, OTHER_DEFAULT]
         self.h.changed.connect(self.set_h)

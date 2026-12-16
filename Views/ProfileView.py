@@ -25,6 +25,8 @@
 #    │         └── LabelLayer    - PK labels, elevation labels
 #    └── status bar - cursor s, z coords
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import math
 import FreeCAD as App
 import FreeCADGui as Gui
@@ -75,7 +77,7 @@ class ProfileView(QtWidgets.QWidget):
         super().__init__(parent)
         from Views.Widgets import guard_delete_keys
         guard_delete_keys(self)
-        self.setWindowTitle("Profile View")
+        self.setWindowTitle(_tr("Profile View"))
         self.setMinimumSize(400, 250)
 
         self._alignment       = alignment
@@ -141,7 +143,7 @@ class ProfileView(QtWidgets.QWidget):
         layout.addLayout(row, 1)
 
         self._status = QtWidgets.QLabel(
-            "  PK: --  s: --  z: --"
+            _tr("  PK: --  s: --  z: --")
         )
         self._status.setFixedHeight(22)
         self._status.setStyleSheet(
@@ -162,14 +164,14 @@ class ProfileView(QtWidgets.QWidget):
         row.setSpacing(8)
         self._tabs = QtWidgets.QTabBar()
         self._tabs.setDrawBase(False)
-        self._tabs.addTab("Drawing")
-        self._tabs.addTab("Edit profile")
-        self._tabs.setToolTip("Drawing: view the profiles.\n"
-                              "Edit profile: create and edit them.")
+        self._tabs.addTab(_tr("Drawing"))
+        self._tabs.addTab(_tr("Edit profile"))
+        self._tabs.setToolTip(_tr("Drawing: view the profiles.\n"
+                              "Edit profile: create and edit them."))
         self._tabs.currentChanged.connect(
             lambda i: self.set_editing(i == 1))
         row.addWidget(self._tabs)
-        self._lbl_mode = QtWidgets.QLabel("Mode: DRAWING")
+        self._lbl_mode = QtWidgets.QLabel(_tr("Mode: DRAWING"))
         self._lbl_mode.setStyleSheet("color: #333; font-size: 11px; font-weight: bold;")
         row.addWidget(self._lbl_mode, 1)
         return bar
@@ -200,11 +202,11 @@ class ProfileView(QtWidgets.QWidget):
         elif action == "clear":
             obj = self._current_profile()
             if obj is None:
-                self._status.setText("Select a PVI of a profile first.")
+                self._status.setText(_tr("Select a PVI of a profile first."))
                 return
             ans = QtWidgets.QMessageBox.question(
-                self, "Delete geometry",
-                "Delete every point of '%s' and draw it again?" % obj.Label,
+                self, _tr("Delete geometry"),
+                _tr("Delete every point of '%s' and draw it again?") % obj.Label,
                 QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
                 QtWidgets.QMessageBox.No)
             if ans == QtWidgets.QMessageBox.Yes:
@@ -217,45 +219,45 @@ class ProfileView(QtWidgets.QWidget):
 
         # The axis shown in this view (the coordinate system is at the right end)
         from Views.AxisSelector import AxisSelector
-        tb.addWidget(QtWidgets.QLabel(" Axis: "))
+        tb.addWidget(QtWidgets.QLabel(_tr(" Axis: ")))
         self._axis_selector = AxisSelector(self)
         tb.addWidget(self._axis_selector)
         tb.addSeparator()
 
-        act_fit = QtWidgets.QAction("Fit All", self)
+        act_fit = QtWidgets.QAction(_tr("Fit All"), self)
         act_fit.setShortcut("F")
         act_fit.triggered.connect(self._fit_all)
         tb.addAction(act_fit)
 
         tb.addSeparator()
 
-        act_zi = QtWidgets.QAction("Zoom +", self)
+        act_zi = QtWidgets.QAction(_tr("Zoom +"), self)
         act_zi.triggered.connect(lambda: self._scale.wheel_zoom(self._view, 1.25))
         tb.addAction(act_zi)
 
-        act_zo = QtWidgets.QAction("Zoom -", self)
+        act_zo = QtWidgets.QAction(_tr("Zoom -"), self)
         act_zo.triggered.connect(lambda: self._scale.wheel_zoom(self._view, 0.8))
         tb.addAction(act_zo)
 
         tb.addSeparator()
 
         # Vertical exaggeration
-        tb.addWidget(QtWidgets.QLabel("  V.Exag: "))
+        tb.addWidget(QtWidgets.QLabel(_tr("  V.Exag: ")))
         self._spin_vexag = QtWidgets.QDoubleSpinBox()
         self._spin_vexag.setRange(1.0, 100.0)
         self._spin_vexag.setValue(1.0)
         self._spin_vexag.setSingleStep(1.0)
         self._spin_vexag.setFixedWidth(60)
         self._spin_vexag.setToolTip(
-            "Vertical exaggeration factor.\n"
-            "Profile Z is multiplied by this value for display."
+            _tr("Vertical exaggeration factor.\n"
+            "Profile Z is multiplied by this value for display.")
         )
         self._spin_vexag.valueChanged.connect(self._on_vexag_changed)
         tb.addWidget(self._spin_vexag)
 
         tb.addSeparator()
 
-        self._act_sections = QtWidgets.QAction("Sections", self)
+        self._act_sections = QtWidgets.QAction(_tr("Sections"), self)
         self._act_sections.setCheckable(True)
         self._act_sections.setChecked(True)
         self._act_sections.toggled.connect(
@@ -263,78 +265,78 @@ class ProfileView(QtWidgets.QWidget):
         )
         tb.addAction(self._act_sections)
 
-        self._act_inter = QtWidgets.QAction("Intersections", self)
+        self._act_inter = QtWidgets.QAction(_tr("Intersections"), self)
         self._act_inter.setCheckable(True)
         self._act_inter.setChecked(True)
-        self._act_inter.setToolTip("Show where model objects cut the "
-                                   "development space of this alignment")
+        self._act_inter.setToolTip(_tr("Show where model objects cut the "
+                                   "development space of this alignment"))
         self._act_inter.toggled.connect(self._toggle_intersections)
         tb.addAction(self._act_inter)
 
-        self._act_axisz = QtWidgets.QAction("Axis Z", self)
+        self._act_axisz = QtWidgets.QAction(_tr("Axis Z"), self)
         self._act_axisz.setCheckable(True)
         self._act_axisz.setChecked(False)
         self._act_axisz.setToolTip(
-            "Show the Z coordinate of the alignment's own vertices (the axis "
+            _tr("Show the Z coordinate of the alignment's own vertices (the axis "
             "in space). It is not a profile; for a plan-only alignment it is "
-            "a flat line at 0.")
+            "a flat line at 0."))
         self._act_axisz.toggled.connect(self._toggle_axis_z)
         tb.addAction(self._act_axisz)
 
-        self._act_fig = QtWidgets.QAction("Figures", self)
+        self._act_fig = QtWidgets.QAction(_tr("Figures"), self)
         self._act_fig.setCheckable(True)
         self._act_fig.setToolTip(
-            "Draw figures (outlines in station / elevation) on the profile. They "
+            _tr("Draw figures (outlines in station / elevation) on the profile. They "
             "are pulled ACROSS the alignment by 'Create solid...' (mode Across). "
-            "Right click / Esc ends a figure")
+            "Right click / Esc ends a figure"))
         self._act_fig.toggled.connect(self.set_figures_mode)
         tb.addAction(self._act_fig)
-        self._fig_combo = QtWidgets.QComboBox()
+        self._fig_combo = _combo()
         for text, key in FIGURE_TOOLS_LIST:
             self._fig_combo.addItem(text, key)
-        self._fig_combo.setToolTip("Figure tool")
+        self._fig_combo.setToolTip(_tr("Figure tool"))
         self._fig_combo.currentIndexChanged.connect(self._on_fig_tool)
         tb.addWidget(self._fig_combo)
-        act_body = QtWidgets.QAction("Create body...", self)
-        act_body.setToolTip("Make a body: figures of a cross section pulled along an "
-                            "offset axis (the offset is picked in the Section View)")
+        act_body = QtWidgets.QAction(_tr("Create body..."), self)
+        act_body.setToolTip(_tr("Make a body: figures of a cross section pulled along an "
+                            "offset axis (the offset is picked in the Section View)"))
         act_body.triggered.connect(lambda: self._open_create_body())
         tb.addAction(act_body)
 
-        self._act_section = QtWidgets.QAction("Section", self)
+        self._act_section = QtWidgets.QAction(_tr("Section"), self)
         self._act_section.setCheckable(True)
         self._act_section.setToolTip(
-            "Create cross sections: click on the profile, the section is made "
+            _tr("Create cross sections: click on the profile, the section is made "
             "at that station. Drag a section mark to move it, right click it "
-            "for its settings. Esc / right click = off")
+            "for its settings. Esc / right click = off"))
         self._act_section.toggled.connect(lambda on: self._sec_io.set_tool(on))
         tb.addAction(self._act_section)
 
-        self._act_grades = QtWidgets.QAction("Grades", self)
+        self._act_grades = QtWidgets.QAction(_tr("Grades"), self)
         self._act_grades.setCheckable(True)
         self._act_grades.setChecked(True)
-        self._act_grades.setToolTip("Show / hide the grade values of all profiles "
-                                    "(the same as 'Show grades' in Display settings)")
+        self._act_grades.setToolTip(_tr("Show / hide the grade values of all profiles "
+                                    "(the same as 'Show grades' in Display settings)"))
         self._act_grades.toggled.connect(self._toggle_grades)
         tb.addAction(self._act_grades)
 
-        self._act_grid = QtWidgets.QAction("Grid", self)
+        self._act_grid = QtWidgets.QAction(_tr("Grid"), self)
         self._act_grid.setCheckable(True)
         self._act_grid.setChecked(True)
         self._act_grid.toggled.connect(lambda v: self._view.set_grid(v))
         tb.addAction(self._act_grid)
 
-        self._act_elev = QtWidgets.QAction("Elevations", self)
+        self._act_elev = QtWidgets.QAction(_tr("Elevations"), self)
         self._act_elev.setCheckable(True)
         self._act_elev.setChecked(True)
-        self._act_elev.setToolTip("Elevation values along the left and right edges")
+        self._act_elev.setToolTip(_tr("Elevation values along the left and right edges"))
         self._act_elev.toggled.connect(lambda v: self._view.set_elevation_labels(v))
         tb.addAction(self._act_elev)
 
-        self._act_dist = QtWidgets.QAction("Distances", self)
+        self._act_dist = QtWidgets.QAction(_tr("Distances"), self)
         self._act_dist.setCheckable(True)
         self._act_dist.setChecked(True)
-        self._act_dist.setToolTip("Station / distance values along the top and bottom edges")
+        self._act_dist.setToolTip(_tr("Station / distance values along the top and bottom edges"))
         self._act_dist.toggled.connect(lambda v: self._view.set_distance_labels(v))
         tb.addAction(self._act_dist)
 
@@ -343,7 +345,7 @@ class ProfileView(QtWidgets.QWidget):
         spacer = QtWidgets.QWidget()
         spacer.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
         tb.addWidget(spacer)
-        tb.addWidget(QtWidgets.QLabel(" CS: "))
+        tb.addWidget(QtWidgets.QLabel(_tr(" CS: ")))
         self._cs_selector = CoordSystemSelector(self)
         tb.addWidget(self._cs_selector)
         return tb
@@ -441,7 +443,7 @@ class ProfileView(QtWidgets.QWidget):
                 self.set_editing(False)
             self._fig_host.reload()
             self._fig_host.redraw()
-            self._status.setText("Figures: click points of the outline, right click / Esc ends it")
+            self._status.setText(_tr("Figures: click points of the outline, right click / Esc ends it"))
         else:
             self._fig_edit.reset()
             self._fig_host.redraw()
@@ -470,7 +472,7 @@ class ProfileView(QtWidgets.QWidget):
             QtCore.QTimer.singleShot(30, self._fit_all)
 
     # -- picking a station with the mouse (like PlanView.pick_station) ----------
-    def pick_station(self, alignment, callback, prompt="Pick a station"):
+    def pick_station(self, alignment, callback, prompt=_tr("Pick a station")):
         """The next click on the profile gives callback(ABSOLUTE station);
         Esc / RMB gives callback(None)."""
         self._cancel_pick(False)
@@ -478,7 +480,7 @@ class ProfileView(QtWidgets.QWidget):
         self._scene._pick_s = None
         self._view.setCursor(Qt.CrossCursor)
         self._view.setFocus(Qt.OtherFocusReason)
-        self._status.setText("  %s: click on the profile  |  Esc = cancel" % prompt)
+        self._status.setText(_tr("  %s: click on the profile  |  Esc = cancel") % prompt)
 
     def _end_place(self, count):
         self._pick = None
@@ -487,7 +489,7 @@ class ProfileView(QtWidgets.QWidget):
             self._clear_add_preview()
         except AttributeError:
             pass
-        self._status.setText("  %d block(s) inserted" % count)
+        self._status.setText(_tr("  %d block(s) inserted") % count)
 
     def start_place_block(self, blk, alignment, doc=None, source=None, copy=False):
         """Insert block instances in the profile (station + elevation)."""
@@ -499,7 +501,7 @@ class ProfileView(QtWidgets.QWidget):
         self._pick = {"callback": lambda v: None, "alignment": alignment, "session": session}
         self._view.setCursor(Qt.CrossCursor)
         self._view.setFocus(Qt.OtherFocusReason)
-        self._status.setText("  Insert block: click = insert, type = exact values, Esc = cancel")
+        self._status.setText(_tr("  Insert block: click = insert, type = exact values, Esc = cancel"))
         return session
 
     def _cancel_pick(self, notify=True):
@@ -522,7 +524,7 @@ class ProfileView(QtWidgets.QWidget):
             self._view.viewport().update()
             return
         self._scene._pick_s = max(0.0, min(float(self._scene._total), float(sx)))
-        self._status.setText("  %s   (s = %.3f)" % (
+        self._status.setText(_tr("  %s   (s = %.3f)") % (
             self._cm_label(self._scene._pick_s), self._scene._pick_s + float(self._scene._start)))
         self._view.viewport().update()
 
@@ -732,7 +734,7 @@ class ProfileView(QtWidgets.QWidget):
         self._tabs.setTabEnabled(1, self._alignment is not None)
         self._tabs.blockSignals(False)
         self._panel.setVisible(self._editing)
-        self._lbl_mode.setText("Mode: EDIT" if self._editing else "Mode: DRAWING")
+        self._lbl_mode.setText(_tr("Mode: EDIT") if self._editing else _tr("Mode: DRAWING"))
         self._rebuild_scene()
         self._sync_kind_combo()
         if self._editing:
@@ -767,7 +769,7 @@ class ProfileView(QtWidgets.QWidget):
         if not found:
             return None
         names = [o.Label for o in found]
-        name, ok = QtWidgets.QInputDialog.getItem(self, "Profile", "Which profile?", names, 0, False)
+        name, ok = QtWidgets.QInputDialog.getItem(self, _tr("Profile"), _tr("Which profile?"), names, 0, False)
         return found[names.index(name)] if ok else None
 
     def _profiles(self):
@@ -781,7 +783,7 @@ class ProfileView(QtWidgets.QWidget):
         """The table view of a profile (one window per profile)."""
         profile = profile or self._profile_for_dialog()
         if profile is None:
-            self._status.setText("There is no profile yet - create one first.")
+            self._status.setText(_tr("There is no profile yet - create one first."))
             return None
         from Views.ProfileTable import ProfileTableDialog
         if not hasattr(self, "_table_dialogs"):
@@ -803,7 +805,7 @@ class ProfileView(QtWidgets.QWidget):
     def open_style_dialog(self, profile=None):
         profile = profile or self._profile_for_dialog()
         if profile is None:
-            self._status.setText("There is no profile yet - create one first.")
+            self._status.setText(_tr("There is no profile yet - create one first."))
             return None
         from Views.ProfileStyleDialog import ProfileStyleDialog
         self._style_dialog = ProfileStyleDialog(profile, parent=self)
@@ -849,13 +851,13 @@ class ProfileView(QtWidgets.QWidget):
     def _add_points(self):
         obj = self._current_profile()
         if obj is None:
-            self._status.setText("Select a PVI of a profile first (or create a new profile).")
+            self._status.setText(_tr("Select a PVI of a profile first (or create a new profile)."))
             return
         self._edit_mode.begin_add(obj)
 
     def _curve(self, kind):
         if self._edit_mode is None or self._edit_mode.selected()[0] is None:
-            self._status.setText("Select a PVI first (click it), then choose a curve.")
+            self._status.setText(_tr("Select a PVI first (click it), then choose a curve."))
             return
         self._status.setText(self._edit_mode.apply_curve(kind))
 
@@ -1564,7 +1566,7 @@ class ProfileScene(QtWidgets.QGraphicsScene):
     def _draw_empty_hint(self):
         font = QFont("Arial", 14)
         text = self.addText(
-            "No alignment loaded.\nSelect an InfraAlignment.", font
+            _tr("No alignment loaded.\nSelect an InfraAlignment."), font
         )
         text.setDefaultTextColor(QColor(180, 180, 180))
         text.setPos(0, -20)

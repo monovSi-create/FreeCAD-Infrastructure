@@ -12,6 +12,8 @@
 #
 # The panel only emits signals; ProfileView / ProfileEditMode act on them.
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 from PySide2 import QtWidgets, QtCore, QtGui
 from PySide2.QtCore import Qt
 
@@ -109,7 +111,7 @@ class ProfileToolPanel(QtWidgets.QWidget):
             self._kind.blockSignals(False)
 
     def set_profile_name(self, text):
-        self._title.setText(text or "No profile selected")
+        self._title.setText(text or _tr("No profile selected"))
 
     # ------------------------------------------------------------------
     def _build(self):
@@ -136,7 +138,7 @@ class ProfileToolPanel(QtWidgets.QWidget):
         self._wheel_guard = _WheelGuard(self)
 
         # -- figures ----------------------------------------------------
-        box = QtWidgets.QGroupBox("Figure")
+        box = QtWidgets.QGroupBox(_tr("Figure"))
         grid = QtWidgets.QGridLayout(box)
         grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(6)
@@ -145,16 +147,16 @@ class ProfileToolPanel(QtWidgets.QWidget):
         self._busy = False
         self._buttons = {}
         tools = (
-            (PT_LINE, "Line: click on empty space to add a PVI (a Function "
+            (PT_LINE, _tr("Line: click on empty space to add a PVI (a Function "
                       "profile keeps them in station order, a Polyline joins "
                       "the end nearest to the click). Click a PVI to select "
-                      "it, click it again to drag it"),
-            (PT_PARABOLA, "Parabola: click a PVI, enter the length"),
-            (PT_ARC, "Arc: click a PVI, enter the radius"),
-            (PT_TRANSITION, "Transition curves: click a PVI, enter the "
-                            "radius and the transition length"),
-            (PT_DELETE, "Delete a figure: click a line or a curve. The "
-                        "profile is simply broken there"),
+                      "it, click it again to drag it")),
+            (PT_PARABOLA, _tr("Parabola: click a PVI, enter the length")),
+            (PT_ARC, _tr("Arc: click a PVI, enter the radius")),
+            (PT_TRANSITION, _tr("Transition curves: click a PVI, enter the "
+                            "radius and the transition length")),
+            (PT_DELETE, _tr("Delete a figure: click a line or a curve. The "
+                        "profile is simply broken there")),
         )
         for i, (tool, tip) in enumerate(tools):
             b = QtWidgets.QToolButton()
@@ -171,33 +173,34 @@ class ProfileToolPanel(QtWidgets.QWidget):
         root.addWidget(box)
 
         # -- profile ----------------------------------------------------
-        pbox = QtWidgets.QGroupBox("Profile")
+        pbox = QtWidgets.QGroupBox(_tr("Profile"))
         pv = QtWidgets.QVBoxLayout(pbox)
         pv.setSpacing(8)
-        self._title = QtWidgets.QLabel("No profile selected")
+        self._title = QtWidgets.QLabel(_tr("No profile selected"))
         self._title.setStyleSheet("font-weight: bold;")
         pv.addWidget(self._title)
-        pv.addWidget(QtWidgets.QLabel("Kind"))
-        self._kind = QtWidgets.QComboBox()
+        pv.addWidget(QtWidgets.QLabel(_tr("Kind")))
+        self._kind = _combo()
         self._kind.addItems(["Function", "Polyline"])
         self._kind.setToolTip(
-            "Function: z = f(s), vertical jumps allowed.\n"
-            "Polyline: any layout in the development plane.")
-        self._kind.currentTextChanged.connect(self.kind_changed.emit)
+            _tr("Function: z = f(s), vertical jumps allowed.\n"
+            "Polyline: any layout in the development plane."))
+        self._kind.currentTextChanged.connect(
+            lambda _t: self.kind_changed.emit(self._kind.currentText()))
         pv.addWidget(self._kind)
         for action, text, tip in (
-            ("table", "Table view...",
-             "Open the selected profile as a table: PVI, curves, grades, K; "
-             "build a profile row by row"),
-            ("style", "Display settings...",
-             "Colour, width and line type of the profile, PVI marks, and the "
-             "look of the elevations, grades, stations and curve data"),
-            ("new_profile", "New profile",
-             "Create a profile on this alignment and start adding points"),
-            ("clear", "Delete all geometry",
-             "Delete every point of the selected profile and draw it again"),
-            ("remove_curve", "No curve",
-             "Remove the curve from the selected PVI"),
+            ("table", _tr("Table view..."),
+             _tr("Open the selected profile as a table: PVI, curves, grades, K; "
+             "build a profile row by row")),
+            ("style", _tr("Display settings..."),
+             _tr("Colour, width and line type of the profile, PVI marks, and the "
+             "look of the elevations, grades, stations and curve data")),
+            ("new_profile", _tr("New profile"),
+             _tr("Create a profile on this alignment and start adding points")),
+            ("clear", _tr("Delete all geometry"),
+             _tr("Delete every point of the selected profile and draw it again")),
+            ("remove_curve", _tr("No curve"),
+             _tr("Remove the curve from the selected PVI")),
         ):
             b = QtWidgets.QPushButton(text)
             b.setToolTip(tip)

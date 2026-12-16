@@ -2,25 +2,27 @@
 # Infrastructure Workbench - Views/NodeHelp.py
 #
 # Texts of the tooltips of the node editor: one for a node, one for each input
-# and output. The descriptions are in node_help.json (UTF-8; Russian text cannot
-# live in a .py file here). No Qt: returns rich-text strings.
+# and output. The descriptions are in node_help_<language>.json (UTF-8), one
+# file per interface language (see InfraI18n). No Qt: returns rich-text strings.
 
 import html
 import json
 import os
 
+import InfraI18n
 from InfraSolids import Graph as G
 
-_data = None
+_data = {}
 
 
 def data():
-    global _data
-    if _data is None:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "node_help.json")
+    lang = InfraI18n.language()
+    if lang not in _data:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "node_help_%s.json" % lang)
         with open(path, encoding="utf-8") as f:
-            _data = json.load(f)
-    return _data
+            _data[lang] = json.load(f)
+    return _data[lang]
 
 
 def _label(key):
@@ -32,7 +34,7 @@ def _type(ptype):
 
 
 def _esc(text):
-    return html.escape(str(text))
+    return html.escape(str(text), quote=False)
 
 
 def port_text(node_type, name, output):

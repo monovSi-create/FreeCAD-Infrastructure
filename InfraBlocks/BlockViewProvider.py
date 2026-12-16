@@ -5,6 +5,7 @@
 # dialog, right-click menu (edit / reset / update / replace), the colour of
 # the material, and deletion of the private copy together with the instance.
 
+from InfraI18n import tr as _tr
 import os
 import re
 
@@ -86,12 +87,12 @@ class BlockInstanceViewProvider:
             menu.addAction(act)
             return act
 
-        add("Edit block instance...", lambda: self.doubleClicked(vobj), "block_instance.svg")
-        act = add("Reset parameters to the block", lambda: _run(B.reset_overrides, obj))
+        add(_tr("Edit block instance..."), lambda: self.doubleClicked(vobj), "block_instance.svg")
+        act = add(_tr("Reset parameters to the block"), lambda: _run(B.reset_overrides, obj))
         act.setEnabled(bool(B.overrides(obj)))
-        add("Update from block definition", lambda: _run(B.update_from_definition, obj))
-        add("Replace block...", lambda: _replace(obj), "replace_block.svg")
-        add("Select block definition", lambda: _select_definition(obj), "block.svg")
+        add(_tr("Update from block definition"), lambda: _run(B.update_from_definition, obj))
+        add(_tr("Replace block..."), lambda: _replace(obj), "replace_block.svg")
+        add(_tr("Select block definition"), lambda: _select_definition(obj), "block.svg")
         return False
 
     def onDelete(self, vobj, subelements):

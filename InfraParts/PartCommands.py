@@ -5,6 +5,7 @@
 #   Infra_EditPart         part dialog of the selected part
 #   Infra_AddPartElements  elements along the path of the selected part
 
+from InfraI18n import tr as _tr
 import FreeCAD as App
 import FreeCADGui as Gui
 
@@ -26,10 +27,10 @@ def selected_part():
 class Cmd_NewPart:
     def GetResources(self):
         return {"Pixmap": icon_path("part.svg"),
-                "MenuText": "New linear part...",
-                "ToolTip": "A part of one material: a section template extruded along a "
+                "MenuText": _tr("New linear part..."),
+                "ToolTip": _tr("A part of one material: a section template extruded along a "
                            "profile (or an existing solid), to which elements along the "
-                           "path are fused or cut"}
+                           "path are fused or cut")}
 
     def IsActive(self):
         return App.ActiveDocument is not None
@@ -42,9 +43,9 @@ class Cmd_NewPart:
 class Cmd_EditPart:
     def GetResources(self):
         return {"Pixmap": icon_path("part.svg"),
-                "MenuText": "Edit part...",
-                "ToolTip": "Name, material, template parameters of this part, extent and "
-                           "elements of the selected part"}
+                "MenuText": _tr("Edit part..."),
+                "ToolTip": _tr("Name, material, template parameters of this part, extent and "
+                           "elements of the selected part")}
 
     def IsActive(self):
         return selected_part() is not None
@@ -57,10 +58,10 @@ class Cmd_EditPart:
 class Cmd_AddPartElements:
     def GetResources(self):
         return {"Pixmap": icon_path("part_array.svg"),
-                "MenuText": "Add elements along the part...",
-                "ToolTip": "Blocks (or solids) along the path of the selected part with a "
+                "MenuText": _tr("Add elements along the part..."),
+                "ToolTip": _tr("Blocks (or solids) along the path of the selected part with a "
                            "spacing or at stations, hung on a template point; fused, cut, "
-                           "separate or kept as cutters for an assembly"}
+                           "separate or kept as cutters for an assembly")}
 
     def IsActive(self):
         return selected_part() is not None
@@ -86,10 +87,10 @@ def selected_assembly():
 class Cmd_NewAssembly:
     def GetResources(self):
         return {"Pixmap": icon_path("assembly.svg"),
-                "MenuText": "New assembly...",
-                "ToolTip": "A construction of separate bodies with their own materials along "
+                "MenuText": _tr("New assembly..."),
+                "ToolTip": _tr("A construction of separate bodies with their own materials along "
                            "a profile: bodies from section templates, elements of blocks, "
-                           "copies of other parts / assemblies, cavities cut by other bodies"}
+                           "copies of other parts / assemblies, cavities cut by other bodies")}
 
     def IsActive(self):
         return App.ActiveDocument is not None
@@ -102,9 +103,9 @@ class Cmd_NewAssembly:
 class Cmd_EditAssembly:
     def GetResources(self):
         return {"Pixmap": icon_path("assembly.svg"),
-                "MenuText": "Edit assembly...",
-                "ToolTip": "Members, their insertion, replace, cuts and quantities of the "
-                           "selected assembly (or of the assembly of the selected member)"}
+                "MenuText": _tr("Edit assembly..."),
+                "ToolTip": _tr("Members, their insertion, replace, cuts and quantities of the "
+                           "selected assembly (or of the assembly of the selected member)")}
 
     def IsActive(self):
         return selected_assembly() is not None

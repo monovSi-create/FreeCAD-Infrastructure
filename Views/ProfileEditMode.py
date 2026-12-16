@@ -36,6 +36,7 @@
 # renumber the points under the user. Drag is clamped between the neighbours
 # instead, which keeps PVI indices stable for the whole gesture.
 
+from InfraI18n import tr as _tr
 import json
 import math
 
@@ -218,11 +219,11 @@ class ProfileEditMode:
 
     def on_tool_changed(self, tool):
         hints = {
-            "delete": "Delete: click a line or a curve - the profile is "
-                      "broken there",
-            "parabola": "Parabola: click a PVI",
-            "arc": "Arc: click a PVI",
-            "transition": "Transition curves: click a PVI",
+            "delete": _tr("Delete: click a line or a curve - the profile is "
+                      "broken there"),
+            "parabola": _tr("Parabola: click a PVI"),
+            "arc": _tr("Arc: click a PVI"),
+            "transition": _tr("Transition curves: click a PVI"),
         }
         self._pview._status.setText(hints.get(tool, ""))
 
@@ -253,14 +254,14 @@ class ProfileEditMode:
     def _on_delete_pick(self, event):
         hit = self._figure_at(event.pos())
         if hit is None:
-            self._pview._status.setText("No figure here.")
+            self._pview._status.setText(_tr("No figure here."))
             return True
         obj, chain, k = hit
         kind = obj.ProfileKind
         pts = G.normalize_points(list(obj.PVIPoints), kind)
         res = GP.delete_figure(chain, k, pts, self._curves(obj), self._gaps(obj))
         if res is None:
-            self._pview._status.setText("That figure cannot be deleted.")
+            self._pview._status.setText(_tr("That figure cannot be deleted."))
             return True
         self._reset_selection()
         new_pts, curves, gaps = res
@@ -270,12 +271,12 @@ class ProfileEditMode:
             self._pview._panel.set_tool("line")
             self.begin_add(obj)
             self._pview._status.setText(
-                "Everything is deleted - draw the profile again: click to "
-                "add points (RMB / Esc = finish).")
+                _tr("Everything is deleted - draw the profile again: click to "
+                "add points (RMB / Esc = finish)."))
         elif gaps:
-            self._pview._status.setText("Figure deleted - the profile is broken there.")
+            self._pview._status.setText(_tr("Figure deleted - the profile is broken there."))
         else:
-            self._pview._status.setText("Figure deleted with its points.")
+            self._pview._status.setText(_tr("Figure deleted with its points."))
         return True
 
     def clear_profile(self, obj):
@@ -297,7 +298,7 @@ class ProfileEditMode:
         pts = self._pts(obj)
         sug = E.suggest_curve(pts, idx, kind)
         if sug is None:
-            self._pview._status.setText("A curve needs a PVI with a neighbour on both sides.")
+            self._pview._status.setText(_tr("A curve needs a PVI with a neighbour on both sides."))
             return True
         cur = self._curves(obj).get(str(idx))
         values = self._ask(kind, sug, cur)
@@ -327,7 +328,7 @@ class ProfileEditMode:
         pv = self._pview
         obj = pv._current_profile()
         if obj is None:
-            pv._status.setText("Select a profile first (click one of its points).")
+            pv._status.setText(_tr("Select a profile first (click one of its points)."))
             return True
         try:
             pts, curves = self._construct(obj, scene_x, scene_y, tool)
@@ -336,7 +337,7 @@ class ProfileEditMode:
             return True
         self._reset_selection()
         self._write(obj, pts, curves)
-        pv._status.setText("%s drawn from the last point - click again to go on." % tool.capitalize())
+        pv._status.setText(_tr("%s drawn from the last point - click again to go on.") % tool.capitalize())
         return True
 
     def _update_curve_preview(self, scene_x, scene_y, tool):
@@ -362,7 +363,7 @@ class ProfileEditMode:
             for a, b in zip(piece[:-1], piece[1:]):
                 self._add_preview_line(a[0], self._z_to_scene_y(a[1]),
                                        b[0], self._z_to_scene_y(b[1]), pen)
-        pv._status.setText("Click: draw a %s from the last point of '%s'" % (tool, obj.Label))
+        pv._status.setText(_tr("Click: draw a %s from the last point of '%s'") % (tool, obj.Label))
 
     def _ortho(self, ref, s, z):
         """Shift held: the new point lies on the horizontal or the vertical
@@ -409,8 +410,8 @@ class ProfileEditMode:
         if obj is None:
             self._add_preview_handle(s, y, COLOR_PREVIEW)
             pv._status.setText(
-                "Click: the first point of a new profile" if not pv._profiles()
-                else "Select a profile first (click one of its points)")
+                _tr("Click: the first point of a new profile") if not pv._profiles()
+                else _tr("Select a profile first (click one of its points)"))
             return
         pts = self._pts(obj)
         if obj.ProfileKind == "Polyline" and len(pts) >= 2:
@@ -426,11 +427,11 @@ class ProfileEditMode:
                 neigh.append(pts[pos - 1])
             if pos < len(pts):
                 neigh.append(pts[pos])
-            where = "station order"
+            where = _tr("station order")
         for p in neigh:
             self._add_preview_line(float(p[0]), self._z_to_scene_y(p[1]), s, y, pen)
         self._add_preview_handle(s, y, COLOR_PREVIEW)
-        pv._status.setText("Click: add a PVI to '%s' (%s)  s=%.2f  z=%.3f"
+        pv._status.setText(_tr("Click: add a PVI to '%s' (%s)  s=%.2f  z=%.3f")
                            % (obj.Label, where, s, z))
 
     def _auto_add(self, scene_x, scene_y):
@@ -442,7 +443,7 @@ class ProfileEditMode:
         obj = pv._current_profile()
         if obj is None:
             if pv._profiles():
-                pv._status.setText("Select a profile first (click one of its points).")
+                pv._status.setText(_tr("Select a profile first (click one of its points)."))
                 return True
             obj = pv._create_profile(pv._panel_kind())
         pts = self._pts(obj)
@@ -479,18 +480,18 @@ class ProfileEditMode:
         self._gview.setCursor(Qt.CrossCursor)
         self._refresh_handles()
         self._pview._status.setText(
-            "Add PVI to '%s'  |  LMB = add  |  RMB / Esc = finish" % obj.Label)
+            _tr("Add PVI to '%s'  |  LMB = add  |  RMB / Esc = finish") % obj.Label)
 
     def apply_curve(self, kind, **params):
         """Put a vertical curve on the selected PVI; missing parameters get
         sensible defaults. Returns a status text."""
         obj, idx = self._sel_obj, self._sel_idx
         if obj is None or idx is None:
-            return "Select a PVI first."
+            return _tr("Select a PVI first.")
         pts = self._pts(obj)
         sug = E.suggest_curve(pts, idx, kind)
         if sug is None:
-            return "A curve needs a PVI with a neighbour on both sides."
+            return _tr("A curve needs a PVI with a neighbour on both sides.")
         sug.update(params)
         curves = E.set_curve(self._curves(obj), idx, kind, **sug)
         self._write(obj, pts, curves)
@@ -500,16 +501,16 @@ class ProfileEditMode:
     def remove_curve(self):
         obj, idx = self._sel_obj, self._sel_idx
         if obj is None or idx is None:
-            return "Select a PVI first."
+            return _tr("Select a PVI first.")
         self._write(obj, self._pts(obj), E.remove_curve(self._curves(obj), idx))
-        return "Curve removed from PVI %d." % idx
+        return _tr("Curve removed from PVI %d.") % idx
 
     def _curve_menu(self, obj, idx):
         menu = QtWidgets.QMenu(self._pview)
         acts = {}
         for kind in (E.CURVE_PARABOLA, E.CURVE_ARC, E.CURVE_TRANSITION):
             acts[menu.addAction("%s..." % kind)] = kind
-        rm = menu.addAction("Remove curve")
+        rm = menu.addAction(_tr("Remove curve"))
         rm.setEnabled(E.curve_kind(self._curves(obj), idx) is not None)
         chosen = menu.exec_(QtGui.QCursor.pos())
         if chosen is None:
@@ -522,7 +523,7 @@ class ProfileEditMode:
         pts = self._pts(obj)
         sug = E.suggest_curve(pts, idx, kind)
         if sug is None:
-            self._pview._status.setText("A curve needs a PVI with a neighbour on both sides.")
+            self._pview._status.setText(_tr("A curve needs a PVI with a neighbour on both sides."))
             return
         values = self._ask(kind, sug, E.curve_kind(self._curves(obj), idx) and
                            self._curves(obj).get(str(idx)))
@@ -532,11 +533,11 @@ class ProfileEditMode:
 
     def _ask(self, kind, sug, current):
         dlg = QtWidgets.QDialog(self._pview)
-        dlg.setWindowTitle("%s vertical curve" % kind)
+        dlg.setWindowTitle(_tr("%s vertical curve") % kind)
         form = QtWidgets.QFormLayout(dlg)
         spins = {}
-        labels = {"length": "Length (horizontal), m", "radius": "Radius, m",
-                  "spiral": "Transition length, m"}
+        labels = {"length": _tr("Length (horizontal), m"), "radius": _tr("Radius, m"),
+                  "spiral": _tr("Transition length, m")}
         cur = current or {}
         init = {"length": cur.get("length"), "radius": cur.get("radius"),
                 "spiral": cur.get("spiral_in")}
@@ -685,12 +686,12 @@ class ProfileEditMode:
                 self._state = INSERT_PVI
                 self._gview.setCursor(Qt.CrossCursor)
                 self._pview._status.setText(
-                    "Insert PVI into '%s'  |  LMB = place  |  ESC = cancel"
+                    _tr("Insert PVI into '%s'  |  LMB = place  |  ESC = cancel")
                     % self._sel_obj.Label
                 )
                 return True
             self._pview._status.setText(
-                "Select a PVI first, then press I to insert into that profile."
+                _tr("Select a PVI first, then press I to insert into that profile.")
             )
             return False
 
@@ -781,7 +782,7 @@ class ProfileEditMode:
         self._sel_obj, self._sel_idx = rec["obj"], rec["idx"]
         self._refresh_handles()
         self._pview._status.setText(
-            "Drag: %s of the curve at PVI %d  |  release = apply  |  Esc = cancel"
+            _tr("Drag: %s of the curve at PVI %d  |  release = apply  |  Esc = cancel")
             % ("length" if rec["kind"] == E.CURVE_PARABOLA else "radius", rec["idx"]))
 
     def _curve_with(self, obj, idx, kind, params):
@@ -823,10 +824,10 @@ class ProfileEditMode:
             pts = self._pts(obj)
             g = E._grades(pts, idx)
             k = (params["length"] / (abs(g[1] - g[0]) * 100.0)) if g and abs(g[1] - g[0]) > 1e-9 else 0.0
-            text = "Parabola L = %.2f m   K = %.1f" % (params["length"], k)
+            text = _tr("Parabola L = %.2f m   K = %.1f") % (params["length"], k)
         else:
             text = "%s R = %.2f m" % (kind, params["radius"])
-        self._pview._status.setText("%s  |  release = apply  |  Esc = cancel" % text)
+        self._pview._status.setText(_tr("%s  |  release = apply  |  Esc = cancel") % text)
 
     def _commit_curve_drag(self):
         d, self._cdrag = self._cdrag, None
@@ -837,7 +838,7 @@ class ProfileEditMode:
             return
         obj, idx, kind = d["obj"], d["idx"], d["kind"]
         self._write(obj, self._pts(obj), self._curve_with(obj, idx, kind, d["params"]))
-        self._pview._status.setText("%s at PVI %d: %s" % (kind, idx, ", ".join(
+        self._pview._status.setText(_tr("%s at PVI %d: %s") % (kind, idx, ", ".join(
             "%s=%g" % kv for kv in sorted(d["params"].items()))))
 
     def _begin_drag(self, event, obj, idx):
@@ -854,8 +855,8 @@ class ProfileEditMode:
         self._state = DRAG_PVI
 
         self._pview._status.setText(
-            "Dragging PVI %d  |  Shift = elevation only  |  "
-            "Ctrl = station only  |  release to finish  |  ESC = cancel" % idx
+            _tr("Dragging PVI %d  |  Shift = elevation only  |  "
+            "Ctrl = station only  |  release to finish  |  ESC = cancel") % idx
         )
 
     def _station_bounds(self, pvi, idx):
@@ -980,7 +981,7 @@ class ProfileEditMode:
 
         self._add_preview_handle(s, y, COLOR_PREVIEW)
         self._pview._status.setText(
-            "Insert PVI at s=%.2f m  z=%.3f m  |  LMB = place  |  ESC = cancel"
+            _tr("Insert PVI at s=%.2f m  z=%.3f m  |  LMB = place  |  ESC = cancel")
             % (s, z)
         )
 
@@ -1016,7 +1017,7 @@ class ProfileEditMode:
         self._write(obj, pts, curves, gaps)
 
         self._pview._status.setText(
-            ("Add PVI to '%s'  |  LMB = add  |  RMB / Esc = finish" % obj.Label)
+            (_tr("Add PVI to '%s'  |  LMB = add  |  RMB / Esc = finish") % obj.Label)
             if self._persistent else self._selection_text(obj, pos))
 
     # -------------------------------------------------------------------------
@@ -1032,7 +1033,7 @@ class ProfileEditMode:
         pts = self._pts(obj)
         if len(pts) <= 2:
             self._pview._status.setText(
-                "Need at least 2 PVI - delete the profile object instead."
+                _tr("Need at least 2 PVI - delete the profile object instead.")
             )
             return
         if idx >= len(pts):
@@ -1048,7 +1049,7 @@ class ProfileEditMode:
 
         self._write(obj, pts, curves, gaps)
 
-        self._pview._status.setText("PVI %d deleted." % idx)
+        self._pview._status.setText(_tr("PVI %d deleted.") % idx)
 
     # -------------------------------------------------------------------------
     #  Visual handles
@@ -1133,7 +1134,7 @@ class ProfileEditMode:
                 item.setPen(QPen(COLOR_CURVE_HANDLE, 2))
                 item.setBrush(QBrush(QColor(30, 150, 255, 90)))
                 item.setZValue(41)
-                item.setToolTip("Drag: %s" % ("length" if kind == E.CURVE_PARABOLA else "radius"))
+                item.setToolTip(_tr("Drag: %s") % (_tr("length") if kind == E.CURVE_PARABOLA else _tr("radius")))
                 self._scene.addItem(item)
                 self._curve_handles.append({"item": item, "pos": pos, "obj": obj,
                                             "idx": idx, "kind": kind})
@@ -1406,7 +1407,7 @@ class ProfileEditMode:
                     pass
 
         self._refresh_handles()
-        self._pview._status.setText("Finished adding points." if was_adding else "")
+        self._pview._status.setText(_tr("Finished adding points.") if was_adding else "")
 
 
 # -------------------------------------------------------------------------

@@ -19,6 +19,7 @@
 #   Scene XY == World XY (meters).
 #   Qt Y axis is flipped (down = positive) so we negate Y when drawing.
 
+from InfraI18n import tr as _tr
 import math
 import FreeCAD as App
 import FreeCADGui as Gui
@@ -77,7 +78,7 @@ class PlanView(QtWidgets.QWidget):
         super().__init__(parent)
         from Views.Widgets import guard_delete_keys
         guard_delete_keys(self)
-        self.setWindowTitle("Plan View")
+        self.setWindowTitle(_tr("Plan View"))
         self.setMinimumSize(400, 300)
 
         # Initialize all attributes before _build_ui / _subscribe_bus so that
@@ -164,12 +165,12 @@ class PlanView(QtWidgets.QWidget):
             return
         from InfraAlignment.DerivedAlignment import is_derived
         if is_derived(obj):
-            self._status.setText("'%s' follows its parent - detach it first" % obj.Label)
+            self._status.setText(_tr("'%s' follows its parent - detach it first") % obj.Label)
             return
         if action == "clear":
             ans = QtWidgets.QMessageBox.question(
-                self, "Delete geometry",
-                "Delete the whole geometry of '%s' and draw it again?" % obj.Label,
+                self, _tr("Delete geometry"),
+                _tr("Delete the whole geometry of '%s' and draw it again?") % obj.Label,
                 QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
                 QtWidgets.QMessageBox.No)
             if ans == QtWidgets.QMessageBox.Yes:
@@ -199,7 +200,7 @@ class PlanView(QtWidgets.QWidget):
             if (em._find_handle(wx, wy) is not None
                     or em._find_segment(wx, wy) is not None
                     or em._find_arc_handle(wx, wy) is not None):
-                self._status.setText("Click: select (click again to drag)")
+                self._status.setText(_tr("Click: select (click again to drag)"))
                 return
         from InfraAlignment import AlignmentConstruction as C
         green = QColor(30, 160, 60, 230)
@@ -223,10 +224,10 @@ class PlanView(QtWidgets.QWidget):
 
         if len(pts) == 0:
             ring((wx, wy))
-            self._status.setText("Click: the first point of the alignment")
+            self._status.setText(_tr("Click: the first point of the alignment"))
             return
         if len(pts) == 1:
-            p0, t, where = pts[0][:2], None, "the point"
+            p0, t, where = pts[0][:2], None, _tr("the point")
         else:
             d0 = (pts[0][0] - wx) ** 2 + (pts[0][1] - wy) ** 2
             d1 = (pts[-1][0] - wx) ** 2 + (pts[-1][1] - wy) ** 2
@@ -247,8 +248,8 @@ class PlanView(QtWidgets.QWidget):
                 shown = True
         if not shown:
             add_line(p0, (wx, wy))
-        self._status.setText("Click: build from the %s of the alignment "
-                             "(%s)" % (where, "arc" if tool == "arc" else "line"))
+        self._status.setText(_tr("Click: build from the %s of the alignment "
+                             "(%s)") % (where, "arc" if tool == "arc" else "line"))
 
     def auto_extend(self, wx, wy):
         """A click with a drawing tool in Edit mode: the figure joins the end
@@ -260,7 +261,7 @@ class PlanView(QtWidgets.QWidget):
             return False
         from InfraAlignment.DerivedAlignment import is_derived
         if is_derived(obj):
-            self._status.setText("'%s' follows its parent - detach it first" % obj.Label)
+            self._status.setText(_tr("'%s' follows its parent - detach it first") % obj.Label)
             return True
         pts = list(obj.Points)
         if len(pts) >= 2:
@@ -291,8 +292,8 @@ class PlanView(QtWidgets.QWidget):
         from Views.ViewSyncBus import get_bus
         get_bus().notify_alignment_changed(obj)
         self.restart_drawing(obj)
-        self._status.setText("Geometry deleted - draw the alignment again "
-                             "(click to place points).")
+        self._status.setText(_tr("Geometry deleted - draw the alignment again "
+                             "(click to place points)."))
 
     def start_extend_at_start(self, obj):
         """Build BEFORE the first point. The alignment is reversed for the
@@ -306,8 +307,8 @@ class PlanView(QtWidgets.QWidget):
                          "start": float(obj.StartStation)}
         T.reverse_data(obj)
         self.start_add_points(obj)
-        self._status.setText("Extending at the START: click new points "
-                             "(Esc Esc / RMB = finish)")
+        self._status.setText(_tr("Extending at the START: click new points "
+                             "(Esc Esc / RMB = finish)"))
 
     def _finish_prepend(self):
         info, self._prepend = self._prepend, None
@@ -319,8 +320,8 @@ class PlanView(QtWidgets.QWidget):
         added = T.extend_start_finish(obj, info["length"], info["start"])
         from Views.ViewSyncBus import get_bus
         get_bus().notify_alignment_changed(obj)
-        self._status.setText("Extended at start by %.3f m; new start station "
-                             "%.3f" % (added, float(obj.StartStation)))
+        self._status.setText(_tr("Extended at start by %.3f m; new start station "
+                             "%.3f") % (added, float(obj.StartStation)))
 
     def _stop_add_points(self):
         if self._builder is not None:
@@ -336,7 +337,7 @@ class PlanView(QtWidgets.QWidget):
     #  Picking a station on an alignment (used by the offset / detach dialogs)
     # -------------------------------------------------------------------------
 
-    def pick_station(self, alignment, callback, prompt="Pick a station"):
+    def pick_station(self, alignment, callback, prompt=_tr("Pick a station")):
         """Next click on the plan is projected onto `alignment`; callback gets
         the ABSOLUTE station (includes StartStation). RMB / Esc cancels
         (callback(None))."""
@@ -344,7 +345,7 @@ class PlanView(QtWidgets.QWidget):
         self._pick = {"alignment": alignment, "callback": callback}
         self._view.setCursor(Qt.CrossCursor)
         self._view.setFocus(Qt.OtherFocusReason)
-        self._status.setText("  %s: click on the alignment  |  Esc = cancel" % prompt)
+        self._status.setText(_tr("  %s: click on the alignment  |  Esc = cancel") % prompt)
 
     def _end_place(self, count):
         self._pick = None
@@ -353,7 +354,7 @@ class PlanView(QtWidgets.QWidget):
             self._clear_add_preview()
         except AttributeError:
             pass
-        self._status.setText("  %d block(s) inserted" % count)
+        self._status.setText(_tr("  %d block(s) inserted") % count)
 
     def start_place_block(self, blk, alignment, doc=None, source=None, copy=False):
         """Insert block instances: the cursor carries the object (see
@@ -366,7 +367,7 @@ class PlanView(QtWidgets.QWidget):
         self._pick = {"alignment": alignment, "callback": lambda v: None, "session": session}
         self._view.setCursor(Qt.CrossCursor)
         self._view.setFocus(Qt.OtherFocusReason)
-        self._status.setText("  Insert block: click = insert, type = exact values, Esc = cancel")
+        self._status.setText(_tr("  Insert block: click = insert, type = exact values, Esc = cancel"))
         return session
 
     def _cancel_pick(self, notify=True):
@@ -379,11 +380,11 @@ class PlanView(QtWidgets.QWidget):
             if notify:
                 pick["callback"](None)
 
-    def pick_point(self, callback, prompt="Pick a point"):
+    def pick_point(self, callback, prompt=_tr("Pick a point")):
         """Next click gives callback((x, y)) in world coordinates; RMB / Esc
         gives callback(None)."""
         self.pick_station(None, callback, prompt)
-        self._status.setText("  %s: click on the plan  |  Esc = cancel" % prompt)
+        self._status.setText(_tr("  %s: click on the plan  |  Esc = cancel") % prompt)
 
     def _pick_station_at(self, wx, wy):
         from CoordinateManager.CoordinateManager import CoordinateManager
@@ -414,7 +415,7 @@ class PlanView(QtWidgets.QWidget):
                                    pt.x + nrm.x * half, -(pt.y + nrm.y * half), pen)
         item.setZValue(70)
         self._add_preview_items.append(item)
-        self._status.setText("  %s   (s = %.3f)" % (
+        self._status.setText(_tr("  %s   (s = %.3f)") % (
             cm.station_label(s), s + cm.start_station()))
 
     def _place_move(self, sess, wx, wy):
@@ -473,16 +474,16 @@ class PlanView(QtWidgets.QWidget):
     def show_alignment_menu(self, alignment, global_pos):
         from InfraAlignment.DerivedAlignment import is_derived
         menu = QtWidgets.QMenu(self)
-        menu.addAction("Edit alignment").triggered.connect(
+        menu.addAction(_tr("Edit alignment")).triggered.connect(
             lambda: self.edit_alignment(alignment))
-        menu.addAction("Create offset alignment...").triggered.connect(
+        menu.addAction(_tr("Create offset alignment...")).triggered.connect(
             lambda: self.open_offset_dialog(alignment))
-        menu.addAction("Table view...").triggered.connect(
+        menu.addAction(_tr("Table view...")).triggered.connect(
             lambda: self.open_table_dialog(alignment))
-        menu.addAction("Display settings...").triggered.connect(
+        menu.addAction(_tr("Display settings...")).triggered.connect(
             lambda: self.open_style_dialog(alignment))
         if is_derived(alignment):
-            menu.addAction("Detach from parent...").triggered.connect(
+            menu.addAction(_tr("Detach from parent...")).triggered.connect(
                 lambda: self.open_detach_dialog(alignment))
         menu.exec_(global_pos)
 
@@ -551,7 +552,7 @@ class PlanView(QtWidgets.QWidget):
         layout.addLayout(row, 1)
 
         # -- Status bar -------------------------------------------------------
-        self._status = QtWidgets.QLabel("  X: --  Y: --  |  PK: --  n: --")
+        self._status = QtWidgets.QLabel(_tr("  X: --  Y: --  |  PK: --  n: --"))
         self._status.setFixedHeight(22)
         self._status.setStyleSheet(
             "background: #f0f0f0; color: #444; "
@@ -567,8 +568,8 @@ class PlanView(QtWidgets.QWidget):
         tb.setStyleSheet("QToolBar { border-bottom: 1px solid #ddd; }")
 
         # Fit all
-        act_fit = QtWidgets.QAction("Fit All", self)
-        act_fit.setToolTip("Fit all objects in view (F)")
+        act_fit = QtWidgets.QAction(_tr("Fit All"), self)
+        act_fit.setToolTip(_tr("Fit all objects in view (F)"))
         act_fit.setShortcut("F")
         act_fit.triggered.connect(self._fit_all)
         tb.addAction(act_fit)
@@ -576,54 +577,54 @@ class PlanView(QtWidgets.QWidget):
         tb.addSeparator()
 
         # Zoom in / out
-        act_zi = QtWidgets.QAction("Zoom +", self)
+        act_zi = QtWidgets.QAction(_tr("Zoom +"), self)
         act_zi.triggered.connect(lambda: self._scale.wheel_zoom(self._view, 1.25))
         tb.addAction(act_zi)
 
-        act_zo = QtWidgets.QAction("Zoom -", self)
+        act_zo = QtWidgets.QAction(_tr("Zoom -"), self)
         act_zo.triggered.connect(lambda: self._scale.wheel_zoom(self._view, 0.8))
         tb.addAction(act_zo)
 
         tb.addSeparator()
 
         # Grid toggle
-        self._act_grid = QtWidgets.QAction("Grid", self)
+        self._act_grid = QtWidgets.QAction(_tr("Grid"), self)
         self._act_grid.setCheckable(True)
         self._act_grid.setChecked(True)
         self._act_grid.toggled.connect(self._toggle_grid)
         tb.addAction(self._act_grid)
 
         # Stations toggle
-        self._act_stations = QtWidgets.QAction("Stations", self)
+        self._act_stations = QtWidgets.QAction(_tr("Stations"), self)
         self._act_stations.setCheckable(True)
         self._act_stations.setChecked(True)
         self._act_stations.toggled.connect(self._toggle_stations)
         tb.addAction(self._act_stations)
 
-        self._act_section = QtWidgets.QAction("Section", self)
+        self._act_section = QtWidgets.QAction(_tr("Section"), self)
         self._act_section.setCheckable(True)
         self._act_section.setToolTip(
-            "Create cross sections: click on the plan, the section is made at "
+            _tr("Create cross sections: click on the plan, the section is made at "
             "the nearest station of the alignment. Drag a section mark to move "
-            "it, right click it for its settings. Esc / right click = off")
+            "it, right click it for its settings. Esc / right click = off"))
         self._act_section.toggled.connect(lambda on: self._sec_io.set_tool(on))
         tb.addAction(self._act_section)
 
-        self._act_tangents = QtWidgets.QAction("Tangents", self)
+        self._act_tangents = QtWidgets.QAction(_tr("Tangents"), self)
         self._act_tangents.setCheckable(True)
         self._act_tangents.setChecked(True)
         self._act_tangents.setToolTip(
-            "Show the straights continued to the vertices of the curves "
-            "(dashed, translucent, construction layer - not printed)")
+            _tr("Show the straights continued to the vertices of the curves "
+            "(dashed, translucent, construction layer - not printed)"))
         self._act_tangents.toggled.connect(self._toggle_tangents)
         tb.addAction(self._act_tangents)
 
         tb.addSeparator()
 
-        act_range = QtWidgets.QAction("View range...", self)
+        act_range = QtWidgets.QAction(_tr("View range..."), self)
         act_range.setToolTip(
-            "Model objects on the plan: show / hide, elevation of the cut plane, "
-            "depth of projection below it, what to show above it")
+            _tr("Model objects on the plan: show / hide, elevation of the cut plane, "
+            "depth of projection below it, what to show above it"))
         act_range.triggered.connect(self.open_view_range_dialog)
         tb.addAction(act_range)
 
@@ -642,11 +643,11 @@ class PlanView(QtWidgets.QWidget):
 
         self._tabs = QtWidgets.QTabBar()
         self._tabs.setDrawBase(False)
-        self._tabs.addTab("Drawing")
-        self._tabs.addTab("Edit alignment")
+        self._tabs.addTab(_tr("Drawing"))
+        self._tabs.addTab(_tr("Edit alignment"))
         self._tabs.setToolTip(
-            "Drawing: the alignment is one more coordinate system.\n"
-            "Edit alignment: construct and edit the active alignment.")
+            _tr("Drawing: the alignment is one more coordinate system.\n"
+            "Edit alignment: construct and edit the active alignment."))
         self._tabs.currentChanged.connect(self._on_tab_changed)
         row.addWidget(self._tabs)
 
@@ -655,7 +656,7 @@ class PlanView(QtWidgets.QWidget):
                                      "font-weight: bold;")
         row.addWidget(self._lbl_mode, 1)
 
-        row.addWidget(QtWidgets.QLabel("CS:"))
+        row.addWidget(QtWidgets.QLabel(_tr("CS:")))
         self._cs_selector = CoordSystemSelector(self)
         row.addWidget(self._cs_selector)
         self._update_mode_ui()
@@ -692,30 +693,30 @@ class PlanView(QtWidgets.QWidget):
         for new in created:
             bus.publish(ViewEvent("object_added", source=None, object=new))
         bus.notify_alignment_changed(a)
-        self._status.setText("Split into %d alignments." % (len(created) + 1))
+        self._status.setText(_tr("Split into %d alignments.") % (len(created) + 1))
         return True
 
     def _ask_split(self, a, n):
         """Ask whether to split an alignment left in n parts (True = split)."""
         box = QtWidgets.QMessageBox(self)
         box.setIcon(QtWidgets.QMessageBox.Warning)
-        box.setWindowTitle("Alignment in parts")
-        box.setText("Alignment '%s' was left in %d parts (a figure was "
-                    "deleted)." % (a.Label, n))
+        box.setWindowTitle(_tr("Alignment in parts"))
+        box.setText(_tr("Alignment '%s' was left in %d parts (a figure was "
+                    "deleted).") % (a.Label, n))
         box.setInformativeText(
-            "If you leave now it will be split into %d alignments, each "
+            _tr("If you leave now it will be split into %d alignments, each "
             "with its own stationing. To keep one alignment, go back and "
-            "join the parts (right-click the dashed gap)." % n)
-        split = box.addButton("Split into %d alignments" % n,
+            "join the parts (right-click the dashed gap).") % n)
+        split = box.addButton(_tr("Split into %d alignments") % n,
                               QtWidgets.QMessageBox.AcceptRole)
-        keep = box.addButton("Keep editing", QtWidgets.QMessageBox.RejectRole)
+        keep = box.addButton(_tr("Keep editing"), QtWidgets.QMessageBox.RejectRole)
         box.setDefaultButton(keep)
         box.exec_()
         return box.clickedButton() is split
 
     def show_gap_menu(self, alignment, gap_index, global_pos):
         menu = QtWidgets.QMenu(self)
-        act = menu.addAction("Close gap with a line")
+        act = menu.addAction(_tr("Close gap with a line"))
         if menu.exec_(global_pos) is act:
             from InfraAlignment import AlignmentGaps as AG
             AG.close_gap(alignment, gap_index)
@@ -789,10 +790,10 @@ class PlanView(QtWidgets.QWidget):
         self._tabs.blockSignals(False)
         name = self._alignment.Label if self._alignment is not None else "-"
         if edit:
-            self._lbl_mode.setText("Mode: EDIT  -  alignment '%s'" % name)
+            self._lbl_mode.setText(_tr("Mode: EDIT  -  alignment '%s'") % name)
         else:
-            self._lbl_mode.setText("Mode: DRAWING  -  alignment '%s' is a "
-                                   "coordinate system" % name)
+            self._lbl_mode.setText(_tr("Mode: DRAWING  -  alignment '%s' is a "
+                                   "coordinate system") % name)
         panel = getattr(self, "_panel", None)   # not built yet on first call
         if panel is not None:
             panel.setVisible(edit)
@@ -1435,7 +1436,7 @@ class PlanScene(QtWidgets.QGraphicsScene):
             line = self.addLine(x1, -y1, x2, -y2, pen)
             line.setZValue(12)
             line.setData(2, "%s:%s" % (alignment.Name, idx))
-            line.setToolTip("Gap - right-click to close it with a line")
+            line.setToolTip(_tr("Gap - right-click to close it with a line"))
             self._layer_alignment.addToGroup(line)
 
     def _is_active(self, alignment):

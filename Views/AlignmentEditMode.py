@@ -24,6 +24,7 @@
 # Coordinate system:
 #   scene_x = world_x,   scene_y = -world_y  (Qt Y flipped)
 
+from InfraI18n import tr as _tr
 import math
 import json
 
@@ -145,8 +146,8 @@ class AlignmentEditMode:
             self._obj = None
             if self.enabled and obj is not None:
                 self._pview._status.setText(
-                    "'%s' follows its parent alignment - use 'Detach from "
-                    "parent' to edit it by hand" % obj.Label)
+                    _tr("'%s' follows its parent alignment - use 'Detach from "
+                    "parent' to edit it by hand") % obj.Label)
             return
         # Preserve selection when refreshing the same alignment (e.g. after drag commit).
         old_sel = self._sel_pt_idx if (obj is not None and obj is self._obj) else None
@@ -165,7 +166,7 @@ class AlignmentEditMode:
                 self._sel_pt_idx = old_sel
                 self._refresh_handles()
                 self._pview._status.setText(
-                    "PI %d  |  Del = delete  |  click + drag = move  |  ESC = deselect" % old_sel
+                    _tr("PI %d  |  Del = delete  |  click + drag = move  |  ESC = deselect") % old_sel
                 )
 
     def refresh(self):
@@ -309,7 +310,7 @@ class AlignmentEditMode:
                 # Enter arc preview mode
                 self._state = ARC_PREVIEW
                 self._pview._status.setText(
-                    "Move cursor to set radius  |  LMB = confirm  |  ESC = cancel"
+                    _tr("Move cursor to set radius  |  LMB = confirm  |  ESC = cancel")
                 )
                 return True
             elif self._state == SEG_SELECTED and self._sel_seg_idx is not None:
@@ -317,7 +318,7 @@ class AlignmentEditMode:
                 self._state = INSERT_SEG
                 self._gview.setCursor(Qt.CrossCursor)
                 self._pview._status.setText(
-                    "LMB = insert point on segment  |  ESC = cancel"
+                    _tr("LMB = insert point on segment  |  ESC = cancel")
                 )
                 return True
             else:
@@ -327,7 +328,7 @@ class AlignmentEditMode:
                 self._sel_seg2_idx = None
                 self._gview.setCursor(Qt.CrossCursor)
                 self._pview._status.setText(
-                    "LMB = add point at end  |  ESC = finish"
+                    _tr("LMB = add point at end  |  ESC = finish")
                 )
                 return True
 
@@ -388,7 +389,7 @@ class AlignmentEditMode:
                 self._drag_start = (world_x, world_y)  # press position for threshold
                 self._state      = DRAG_POINT
                 self._pview._status.setText(
-                    "Dragging PI %d  |  release to finish  |  ESC = cancel" % pt_idx
+                    _tr("Dragging PI %d  |  release to finish  |  ESC = cancel") % pt_idx
                 )
             else:
                 # First click (or different handle): select only, no drag yet
@@ -399,7 +400,7 @@ class AlignmentEditMode:
                 self._state = IDLE
                 self._refresh_handles()
                 self._pview._status.setText(
-                    "PI %d  |  Del = delete  |  click + drag = move  |  ESC = deselect" % pt_idx
+                    _tr("PI %d  |  Del = delete  |  click + drag = move  |  ESC = deselect") % pt_idx
                 )
             return True
 
@@ -440,7 +441,7 @@ class AlignmentEditMode:
                 self._sel_pt_idx   = None
                 self._state = TWO_SEG
                 self._pview._status.setText(
-                    "I = insert arc  |  ESC = cancel"
+                    _tr("I = insert arc  |  ESC = cancel")
                 )
                 self._draw_seg_highlights()
                 return True
@@ -451,7 +452,7 @@ class AlignmentEditMode:
         self._sel_pt_idx   = None
         self._state = SEG_SELECTED
         self._pview._status.setText(
-            "I = insert point  |  click adjacent segment = arc mode  |  ESC = cancel"
+            _tr("I = insert point  |  click adjacent segment = arc mode  |  ESC = cancel")
         )
         self._clear_preview()
         self._refresh_handles()
@@ -614,7 +615,7 @@ class AlignmentEditMode:
 
         pts = list(self._obj.Points)
         if len(pts) <= 2:
-            self._pview._status.setText("Need at least 2 PI points.")
+            self._pview._status.setText(_tr("Need at least 2 PI points."))
             return
 
         pts.pop(idx)
@@ -747,8 +748,8 @@ class AlignmentEditMode:
 
     def _show_context_menu(self, seg_idx):
         menu = QtWidgets.QMenu(self._pview)
-        act_edit = menu.addAction("Edit Geometry...")
-        act_offset = menu.addAction("Create offset alignment...")
+        act_edit = menu.addAction(_tr("Edit Geometry..."))
+        act_offset = menu.addAction(_tr("Create offset alignment..."))
 
         act_remove_arc = None
         if seg_idx is not None:
@@ -756,7 +757,7 @@ class AlignmentEditMode:
             params = self._read_curve_params()
             if str(pi_idx) in params:
                 act_remove_arc = menu.addAction(
-                    "Remove Arc at PI %d" % pi_idx
+                    _tr("Remove Arc at PI %d") % pi_idx
                 )
 
         chosen = menu.exec_(QtGui.QCursor.pos())
@@ -944,7 +945,7 @@ class AlignmentEditMode:
             item.setPen(QPen(COLOR_RADIUS_HANDLE, 2))
             item.setBrush(QBrush(QColor(30, 150, 255, 90)))
             item.setZValue(52)
-            item.setToolTip("Drag: radius (in = larger, out = smaller)")
+            item.setToolTip(_tr("Drag: radius (in = larger, out = smaller)"))
             self._scene.addItem(item)
 
             rec = dict(g)
@@ -972,7 +973,7 @@ class AlignmentEditMode:
                     sq.setPen(QPen(COLOR_CLOTHOID_HANDLE, 2))
                     sq.setBrush(QBrush(QColor(60, 180, 75, 90)))
                     sq.setZValue(53)
-                    sq.setToolTip("Drag: clothoid length (RMB: remove)")
+                    sq.setToolTip(_tr("Drag: clothoid length (RMB: remove)"))
                     self._scene.addItem(sq)
                     self._cl_handles.append({
                         "item": sq, "group": g, "side": side, "end": end,
@@ -1004,8 +1005,8 @@ class AlignmentEditMode:
         self._sel_pt_idx = None
         self._refresh_handles()
         self._pview._status.setText(
-            "R=%.1f m  |  drag in = larger radius, out = smaller  |  "
-            "release = apply  |  ESC = cancel" % handle["radius"]
+            _tr("R=%.1f m  |  drag in = larger radius, out = smaller  |  "
+            "release = apply  |  ESC = cancel") % handle["radius"]
         )
 
     def _radius_info(self, h, radius):
@@ -1065,7 +1066,7 @@ class AlignmentEditMode:
         lbl.setZValue(62)
         self._preview.append(lbl)
         self._pview._status.setText(
-            "R=%.1f m  |  release = apply  |  ESC = cancel" % radius
+            _tr("R=%.1f m  |  release = apply  |  ESC = cancel") % radius
         )
 
     def _commit_radius_drag(self):
@@ -1096,10 +1097,10 @@ class AlignmentEditMode:
     #  Clothoid: insertion by two clicks, length by dragging the end handles
     # -------------------------------------------------------------------------
 
-    _CLOTHOID_HINT = ("Clothoid: click a line, then the adjacent arc  |  "
+    _CLOTHOID_HINT = (_tr("Clothoid: click a line, then the adjacent arc  |  "
                       "drag the green squares to change a clothoid (other tools: "
                       "Ctrl+1 / Ctrl+2 to move points and radius)  |  "
-                      "RMB on a square = remove")
+                      "RMB on a square = remove"))
 
     def on_tool_changed(self, tool):
         """Called by PlanView when the shape tool changes (not constructing)."""
@@ -1109,8 +1110,8 @@ class AlignmentEditMode:
         if tool == TOOL_CLOTHOID:
             hint = self._CLOTHOID_HINT
         elif tool == TOOL_DELETE:
-            hint = ("Delete: click a line or an arc  |  the alignment stays "
-                    "open until you join the parts or leave Edit mode")
+            hint = (_tr("Delete: click a line or an arc  |  the alignment stays "
+                    "open until you join the parts or leave Edit mode"))
         self._pview._status.setText(hint)
 
     def _on_delete_pick(self, world_x, world_y):
@@ -1118,7 +1119,7 @@ class AlignmentEditMode:
         elements = self._elements()
         k = self._find_element(elements, world_x, world_y)
         if k is None:
-            self._pview._status.setText("No figure here.")
+            self._pview._status.setText(_tr("No figure here."))
             return True
         self._clear_preview()
         obj = self._obj
@@ -1126,21 +1127,21 @@ class AlignmentEditMode:
             n = AG.part_count(obj) if len(obj.Points) >= 2 else 1
             empty = len(obj.Points) < 2
             if empty:
-                msg = ("Everything is deleted - draw the alignment again: "
-                       "click to place points (stations are rebuilt).")
+                msg = (_tr("Everything is deleted - draw the alignment again: "
+                       "click to place points (stations are rebuilt)."))
             elif n > 1:
                 msg = ("Figure deleted - the alignment is in %d parts. Join "
                        "them (right-click the dashed gap) or it will be split "
                        "into %d alignments when you leave Edit mode." % (n, n))
             else:
-                msg = "Figure deleted with its points."
+                msg = _tr("Figure deleted with its points.")
             _notify_changed(obj)          # may unbind this edit mode
             self._pview._panel.set_tool("line")     # one deletion, then draw on
             self._pview._status.setText(msg)
             if empty:
                 self._pview.restart_drawing(obj)
         else:
-            self._pview._status.setText("That figure cannot be deleted.")
+            self._pview._status.setText(_tr("That figure cannot be deleted."))
         return True
 
     def _find_element(self, elements, world_x, world_y):
@@ -1187,7 +1188,7 @@ class AlignmentEditMode:
             self._cl_first = k
             self._highlight_element(elements[k])
             self._pview._status.setText(
-                "Clothoid: now click the adjacent line or arc  |  ESC = cancel"
+                _tr("Clothoid: now click the adjacent line or arc  |  ESC = cancel")
             )
             return True
         first = self._cl_first
@@ -1231,17 +1232,17 @@ class AlignmentEditMode:
         status = self._pview._status
         kinds = [type(elements[x]) for x in (i, j)]
         if ClothoidElement in kinds:
-            status.setText("That is already a transition curve - drag its "
-                           "green squares to change it.")
+            status.setText(_tr("That is already a transition curve - drag its "
+                           "green squares to change it."))
             return
         arcs = [x for x in (i, j) if isinstance(elements[x], ArcElement)]
         lines = [x for x in (i, j) if isinstance(elements[x], LineElement)]
         if len(arcs) == 2:
-            status.setText("A clothoid goes between a line and an arc "
-                           "(arc-to-arc transitions are not supported).")
+            status.setText(_tr("A clothoid goes between a line and an arc "
+                           "(arc-to-arc transitions are not supported)."))
             return
         if len(arcs) != 1 or len(lines) != 1:
-            status.setText("Pick two neighbouring figures: a line and an arc.")
+            status.setText(_tr("Pick two neighbouring figures: a line and an arc."))
             return
         ai, li = arcs[0], lines[0]
         arc = elements[ai]
@@ -1259,15 +1260,15 @@ class AlignmentEditMode:
                         or (li in self._line_run(elements, ai + 2)
                             and ai + 1 < len(elements)
                             and isinstance(elements[ai + 1], ClothoidElement)))
-            status.setText("These two already have a transition curve - drag "
-                           "its green squares to change it." if shielded else
-                           "Pick two neighbouring figures: a line and an arc.")
+            status.setText(_tr("These two already have a transition curve - drag "
+                           "its green squares to change it.") if shielded else
+                           _tr("Pick two neighbouring figures: a line and an arc."))
             return
 
         group = next((g for g in self._curve_groups(elements) if g["arc"] is arc), None)
         if group is None:
-            status.setText("This arc is not a curve of the point list - cannot "
-                           "attach a clothoid.")
+            status.setText(_tr("This arc is not a curve of the point list - cannot "
+                           "attach a clothoid."))
             return
         other = group["l_out"] if side == "in" else group["l_in"]
         room = G.max_spiral_length(group["pi"], group["t_in"], group["t_out"],
@@ -1280,9 +1281,9 @@ class AlignmentEditMode:
             # frees straight length on both sides.
             fitted = self._radius_that_fits(group, side, other)
             if fitted is None:
-                status.setText("No room for a clothoid here (the straights "
+                status.setText(_tr("No room for a clothoid here (the straights "
                                "next to the arc are too short or the arc "
-                               "turns too little).")
+                               "turns too little)."))
                 return
             new_r, length = fitted
             params = self._read_curve_params()
@@ -1292,13 +1293,13 @@ class AlignmentEditMode:
             params[str(group["pi_idx"])] = entry
             self._write_curve_params(params)
             self._set_spiral(group["pi_idx"], side, length)
-            status.setText("Clothoid inserted, L=%.1f m; radius reduced %.1f -> "
-                           "%.1f m to make room." % (length, old_r, new_r))
+            status.setText(_tr("Clothoid inserted, L=%.1f m; radius reduced %.1f -> "
+                           "%.1f m to make room.") % (length, old_r, new_r))
             return
         length = min(G.default_spiral_length(group["radius"]), room)
         self._set_spiral(group["pi_idx"], side, length)
-        status.setText("Clothoid inserted, L=%.1f m  |  drag the green squares "
-                       "to change it." % length)
+        status.setText(_tr("Clothoid inserted, L=%.1f m  |  drag the green squares "
+                       "to change it.") % length)
 
     @staticmethod
     def _radius_that_fits(group, side, other):
@@ -1334,10 +1335,10 @@ class AlignmentEditMode:
 
     def _clothoid_context_menu(self, handle):
         menu = QtWidgets.QMenu(self._pview)
-        act = menu.addAction("Remove transition curve (clothoid)")
+        act = menu.addAction(_tr("Remove transition curve (clothoid)"))
         if menu.exec_(QtGui.QCursor.pos()) == act:
             self._set_spiral(handle["group"]["pi_idx"], handle["side"], 0.0)
-            self._pview._status.setText("Clothoid removed.")
+            self._pview._status.setText(_tr("Clothoid removed."))
 
     def _begin_clothoid_drag(self, handle):
         g = handle["group"]
@@ -1347,8 +1348,8 @@ class AlignmentEditMode:
         self._sel_pt_idx = None
         self._refresh_handles()
         self._pview._status.setText(
-            "Clothoid L=%.1f m  |  drag = change the length  |  "
-            "release = apply  |  ESC = cancel" % self._cl_value
+            _tr("Clothoid L=%.1f m  |  drag = change the length  |  "
+            "release = apply  |  ESC = cancel") % self._cl_value
         )
 
     def _update_clothoid_drag(self, world_x, world_y):
@@ -1392,7 +1393,7 @@ class AlignmentEditMode:
         lbl.setZValue(62)
         self._preview.append(lbl)
         self._pview._status.setText(
-            "Clothoid L=%.1f m  |  release = apply  |  ESC = cancel" % length
+            _tr("Clothoid L=%.1f m  |  release = apply  |  ESC = cancel") % length
         )
 
     def _commit_clothoid_drag(self):

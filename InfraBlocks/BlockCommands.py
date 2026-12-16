@@ -9,6 +9,7 @@
 #   Infra_UpdateBlockInstance re-read the definition (new parameters,
 #                             geometry edits reach private copies)
 
+from InfraI18n import tr as _tr
 import FreeCAD as App
 import FreeCADGui as Gui
 
@@ -23,9 +24,9 @@ def _sel():
 class Cmd_BlockPalette:
     def GetResources(self):
         return {"Pixmap": icon_path("block_palette.svg"),
-                "MenuText": "Block palette",
-                "ToolTip": "Blocks of this document, of the open documents and of "
-                           "the library folder: insert, replace, make"}
+                "MenuText": _tr("Block palette"),
+                "ToolTip": _tr("Blocks of this document, of the open documents and of "
+                           "the library folder: insert, replace, make")}
 
     def IsActive(self):
         return True
@@ -38,9 +39,9 @@ class Cmd_BlockPalette:
 class Cmd_MakeBlock:
     def GetResources(self):
         return {"Pixmap": icon_path("make_block.svg"),
-                "MenuText": "Make block...",
-                "ToolTip": "Make the selected solid (PartDesign Body, Part object ...) "
-                           "a block: name, material, unit, insertion point, parameters"}
+                "MenuText": _tr("Make block..."),
+                "ToolTip": _tr("Make the selected solid (PartDesign Body, Part object ...) "
+                           "a block: name, material, unit, insertion point, parameters")}
 
     def IsActive(self):
         s = _sel()
@@ -54,8 +55,8 @@ class Cmd_MakeBlock:
 class Cmd_InsertBlock:
     def GetResources(self):
         return {"Pixmap": icon_path("block_instance.svg"),
-                "MenuText": "Insert block...",
-                "ToolTip": "Insert the selected block definition (or choose one)"}
+                "MenuText": _tr("Insert block..."),
+                "ToolTip": _tr("Insert the selected block definition (or choose one)")}
 
     def IsActive(self):
         return App.ActiveDocument is not None
@@ -76,9 +77,9 @@ class Cmd_InsertBlock:
 class Cmd_EditBlockInstance:
     def GetResources(self):
         return {"Pixmap": icon_path("block_instance.svg"),
-                "MenuText": "Edit block instance...",
-                "ToolTip": "Name, material, position, rotation and parameters "
-                           "of the selected instance"}
+                "MenuText": _tr("Edit block instance..."),
+                "ToolTip": _tr("Name, material, position, rotation and parameters "
+                           "of the selected instance")}
 
     def IsActive(self):
         s = _sel()
@@ -92,10 +93,10 @@ class Cmd_EditBlockInstance:
 class Cmd_ReplaceBlock:
     def GetResources(self):
         return {"Pixmap": icon_path("replace_block.svg"),
-                "MenuText": "Replace block...",
-                "ToolTip": "Selected instances take another block; position, "
+                "MenuText": _tr("Replace block..."),
+                "ToolTip": _tr("Selected instances take another block; position, "
                            "rotation, name and matching parameters stay. Select a "
-                           "definition too to use it without a dialog."}
+                           "definition too to use it without a dialog.")}
 
     def IsActive(self):
         return any(B.is_instance(o) for o in _sel())
@@ -109,10 +110,10 @@ class Cmd_ReplaceBlock:
 
 class Cmd_UpdateBlockInstance:
     def GetResources(self):
-        return {"MenuText": "Update from block definition",
-                "ToolTip": "Re-read the definition of the selected instances: new "
+        return {"MenuText": _tr("Update from block definition"),
+                "ToolTip": _tr("Re-read the definition of the selected instances: new "
                            "parameters, and geometry edits of the definition reach "
-                           "instances that have their own copy"}
+                           "instances that have their own copy")}
 
     def IsActive(self):
         return any(B.is_instance(o) for o in _sel())
@@ -135,10 +136,10 @@ class Cmd_PlaceBlock:
 
     def GetResources(self):
         return {"Pixmap": icon_path("block_palette.svg"),
-                "MenuText": "Place block...",
-                "ToolTip": "Insert a block in the Plan, Profile or Section view: the cursor "
+                "MenuText": _tr("Place block..."),
+                "ToolTip": _tr("Insert a block in the Plan, Profile or Section view: the cursor "
                            "carries it, values can be typed (Ctrl+1/2/3 = fields). The "
-                           "axis coordinate system can be locked."}
+                           "axis coordinate system can be locked.")}
 
     def IsActive(self):
         return App.ActiveDocument is not None
@@ -152,17 +153,17 @@ class Cmd_PlaceBlock:
             defs = B.definitions(doc)
             if not defs:
                 QtWidgets.QMessageBox.information(
-                    None, "Place block", "Select a block definition first (or make one with "
-                                         "'Make block').")
+                    None, _tr("Place block"), _tr("Select a block definition first (or make one with "
+                                         "'Make block')."))
                 return
             names = [B.block_title(d) for d in defs]
-            name, ok = QtWidgets.QInputDialog.getItem(None, "Place block", "Block:", names, 0, False)
+            name, ok = QtWidgets.QInputDialog.getItem(None, _tr("Place block"), _tr("Block:"), names, 0, False)
             if not ok:
                 return
             blocks = [defs[names.index(name)]]
         if not active_view_for_placement(blocks[0], doc):
             QtWidgets.QMessageBox.information(
-                None, "Place block", "Open a Plan, Profile or Section view of an alignment first.")
+                None, _tr("Place block"), _tr("Open a Plan, Profile or Section view of an alignment first."))
 
 
 class _MoveCopy:
@@ -181,23 +182,23 @@ class _MoveCopy:
                 if getattr(getattr(o, "Proxy", None), "PROXY_TYPE", "") == "InfraBlockInstance"][0]
         if not active_view_for_placement(inst.Block, doc, source=inst, copy=self.copy):
             QtWidgets.QMessageBox.information(
-                None, "Block", "Open a Plan, Profile or Section view of an alignment first.")
+                None, _tr("Block"), _tr("Open a Plan, Profile or Section view of an alignment first."))
 
 
 class Cmd_MoveBlock(_MoveCopy):
     def GetResources(self):
-        return {"Pixmap": icon_path("block_palette.svg"), "MenuText": "Move block...",
-                "ToolTip": "Move the selected block instance with the mouse or typed "
-                           "pk / offset / elevation (the insertion point is the base point)"}
+        return {"Pixmap": icon_path("block_palette.svg"), "MenuText": _tr("Move block..."),
+                "ToolTip": _tr("Move the selected block instance with the mouse or typed "
+                           "pk / offset / elevation (the insertion point is the base point)")}
 
 
 class Cmd_CopyBlock(_MoveCopy):
     copy = True
 
     def GetResources(self):
-        return {"Pixmap": icon_path("block_palette.svg"), "MenuText": "Copy block...",
-                "ToolTip": "Insert copies of the selected block instance (same parameters) "
-                           "with the mouse or typed values; Esc ends"}
+        return {"Pixmap": icon_path("block_palette.svg"), "MenuText": _tr("Copy block..."),
+                "ToolTip": _tr("Insert copies of the selected block instance (same parameters) "
+                           "with the mouse or typed values; Esc ends")}
 
 
 BLOCK_COMMANDS = ["Infra_BlockPalette", "Infra_MakeBlock", "Infra_InsertBlock", "Infra_PlaceBlock",

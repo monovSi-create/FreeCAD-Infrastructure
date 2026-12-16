@@ -11,6 +11,7 @@
 #   owner.on_input_double(id, port)        owner.on_canvas_menu(pos, global)
 #   owner.toggle_mode()                    owner.zoom_geometry(factor)
 
+from InfraI18n import tr as _tr
 from PySide2 import QtWidgets, QtCore, QtGui
 from PySide2.QtCore import Qt, QPointF, QRectF
 from PySide2.QtGui import QColor, QPen, QBrush, QPainterPath, QFont
@@ -301,7 +302,7 @@ class NodeView(QtWidgets.QGraphicsView):
         if t == "group":
             g = (asm.get("groups") or {}).get(G.field(node, "group")) or {}
             return g.get("title", "Custom node")
-        name = G.NODE_TYPES.get(t, (t,))[0]
+        name = _tr(G.NODE_TYPES.get(t, (t,))[0])
         own = G.field(node, "name")
         return "%s  %s" % (own, "(%s)" % name.lower()) if own else name
 
@@ -315,7 +316,7 @@ class NodeView(QtWidgets.QGraphicsView):
         if t == "logic":
             return "a %s b" % G.field(node, "op")
         if t in ("filter", "filter_points"):
-            return "keep if %s" % G.field(node, "expr")
+            return _tr("keep if %s") % G.field(node, "expr")
         if t == "loop_while":
             return "while %s: x = %s" % (G.field(node, "expr"), G.field(node, "fnext"))
         if t == "loop_points":
@@ -323,7 +324,7 @@ class NodeView(QtWidgets.QGraphicsView):
         if t == "python":
             code = str(G.field(node, "code") or "")
             if not PY.is_allowed(code):
-                return "code is not allowed yet"
+                return _tr("code is not allowed yet")
             return next((x.strip() for x in code.splitlines()
                          if x.strip() and not x.strip().startswith("#")), "")
         if t == "element":
@@ -348,11 +349,11 @@ class NodeView(QtWidgets.QGraphicsView):
             carry = node.get("fields", {}).get("carry") or {}
             mode = G.loop_of(node)
             if mode == G.LOOP_EACH:
-                text = "for each: %s" % node["fields"].get("each")
+                text = _tr("for each: %s") % node["fields"].get("each")
             elif mode == G.LOOP_WHILE:
-                text = "repeat while: %s" % node["fields"].get("while")
+                text = _tr("repeat while: %s") % node["fields"].get("while")
             else:
-                text = "repeat: %s" % _value_text(count)
+                text = _tr("repeat: %s") % _value_text(count)
             if carry:
                 text += "  (%s)" % ", ".join("%s<-%s" % kv for kv in carry.items())
             return text

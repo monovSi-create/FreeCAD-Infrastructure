@@ -20,6 +20,8 @@
 #
 # The data logic is in InfraAlignment/LayoutTable.py (pure, tested).
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import json
 import math
 
@@ -34,13 +36,13 @@ from InfraAlignment.AlignmentElements import deserialize_elements
 from InfraAlignment.AlignmentStyle import format_station
 from Views.Widgets import NumberSpin, LengthSpin
 
-PI_COLUMNS = ["#", "X", "Y", "Radius", "Spiral in", "Spiral out",
-              "PK of PI", "Deflection", "Tangent", "Built R"]
+PI_COLUMNS = ["#", "X", "Y", _tr("Radius"), _tr("Spiral in"), _tr("Spiral out"),
+              "PK of PI", _tr("Deflection"), _tr("Tangent"), _tr("Built R")]
 _EDITABLE = {1: "x", 2: "y", 3: "radius", 4: "spiral_in", 5: "spiral_out"}
 
-ELEMENT_COLUMNS = ["#", "Type", "Start PK", "End PK", "Length", "Radius",
-                   "Start X", "Start Y", "End X", "End Y", "Bearing in",
-                   "Bearing out", "Delta", "Tangent", "A", "Turn"]
+ELEMENT_COLUMNS = ["#", _tr("Type"), _tr("Start PK"), _tr("End PK"), _tr("Length"), _tr("Radius"),
+                   _tr("Start X"), _tr("Start Y"), _tr("End X"), _tr("End Y"), _tr("Bearing in"),
+                   _tr("Bearing out"), _tr("Delta"), _tr("Tangent"), "A", _tr("Turn")]
 
 _GREY = QtGui.QColor(238, 238, 238)
 _WARN = QtGui.QColor(255, 224, 170)
@@ -80,7 +82,7 @@ class _StraightDialog(QtWidgets.QDialog):
 
     def __init__(self, bearing, need_start, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Straight by bearing and length")
+        self.setWindowTitle(_tr("Straight by bearing and length"))
         form = QtWidgets.QFormLayout(self)
         self.x = self.y = None
         if need_start:
@@ -89,21 +91,21 @@ class _StraightDialog(QtWidgets.QDialog):
             for sp in (self.x, self.y):
                 sp.setRange(-1e9, 1e9)
                 sp.setDecimals(3)
-            form.addRow("Start X", self.x)
-            form.addRow("Start Y", self.y)
+            form.addRow(_tr("Start X"), self.x)
+            form.addRow(_tr("Start Y"), self.y)
         self.bearing = NumberSpin()
         self.bearing.setRange(0.0, 360.0)
         self.bearing.setDecimals(4)
-        self.bearing.setSuffix(" deg")
+        self.bearing.setSuffix(_tr(" deg"))
         self.bearing.setValue(bearing if bearing is not None else 0.0)
-        self.bearing.setToolTip("Azimuth: 0 = North, clockwise")
-        form.addRow("Bearing", self.bearing)
+        self.bearing.setToolTip(_tr("Azimuth: 0 = North, clockwise"))
+        form.addRow(_tr("Bearing"), self.bearing)
         self.length = LengthSpin()
         self.length.setRange(0.001, 1e7)
         self.length.setDecimals(3)
         self.length.setValue(100.0)
-        self.length.setSuffix(" m")
-        form.addRow("Length", self.length)
+        self.length.setSuffix(_tr(" m"))
+        form.addRow(_tr("Length"), self.length)
         box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         box.accepted.connect(self.accept)
@@ -116,45 +118,45 @@ class _CurveDialog(QtWidgets.QDialog):
 
     def __init__(self, need_bearing, bearing, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Curve by radius")
+        self.setWindowTitle(_tr("Curve by radius"))
         form = QtWidgets.QFormLayout(self)
         self.bearing = None
         if need_bearing:
             self.bearing = NumberSpin()
             self.bearing.setRange(0.0, 360.0)
             self.bearing.setDecimals(4)
-            self.bearing.setSuffix(" deg")
+            self.bearing.setSuffix(_tr(" deg"))
             self.bearing.setValue(bearing or 0.0)
-            form.addRow("Start bearing", self.bearing)
+            form.addRow(_tr("Start bearing"), self.bearing)
         self.radius = LengthSpin()
         self.radius.setRange(0.1, 1e7)
         self.radius.setDecimals(3)
         self.radius.setValue(200.0)
-        self.radius.setSuffix(" m")
-        form.addRow("Radius", self.radius)
-        self.by = QtWidgets.QComboBox()
+        self.radius.setSuffix(_tr(" m"))
+        form.addRow(_tr("Radius"), self.radius)
+        self.by = _combo()
         self.by.addItems(["Arc length", "Deflection angle"])
         self.size = NumberSpin()
         self.size.setRange(0.001, 1e7)
         self.size.setDecimals(3)
         self.size.setValue(100.0)
         self.by.currentIndexChanged.connect(self._by_changed)
-        form.addRow("Given by", self.by)
-        form.addRow("Value", self.size)
-        self.side = QtWidgets.QComboBox()
+        form.addRow(_tr("Given by"), self.by)
+        form.addRow(_tr("Value"), self.size)
+        self.side = _combo()
         self.side.addItems(["left", "right"])
-        form.addRow("Turns to the", self.side)
+        form.addRow(_tr("Turns to the"), self.side)
         self.s_in = LengthSpin()
         self.s_out = LengthSpin()
         for sp in (self.s_in, self.s_out):
             sp.setRange(0.0, 1e6)
             sp.setDecimals(3)
-            sp.setSuffix(" m")
-        form.addRow("Spiral in", self.s_in)
-        form.addRow("Spiral out", self.s_out)
+            sp.setSuffix(_tr(" m"))
+        form.addRow(_tr("Spiral in"), self.s_in)
+        form.addRow(_tr("Spiral out"), self.s_out)
         note = QtWidgets.QLabel(
-            "With transitions a short straight is added after the curve - "
-            "they need room on the exit tangent.")
+            _tr("With transitions a short straight is added after the curve - "
+            "they need room on the exit tangent."))
         note.setWordWrap(True)
         note.setStyleSheet("color: #666; font-size: 11px;")
         form.addRow(note)
@@ -166,7 +168,7 @@ class _CurveDialog(QtWidgets.QDialog):
         self._by_changed(0)
 
     def _by_changed(self, i):
-        self.size.setSuffix(" m" if i == 0 else " deg")
+        self.size.setSuffix(_tr(" m") if i == 0 else _tr(" deg"))
         if i == 1:
             self.size.setRange(0.001, 169.0)
             self.size.setValue(min(self.size.value(), 60.0))
@@ -189,7 +191,7 @@ class AlignmentTableDialog(QtWidgets.QDialog):
         self._dirty = False
         self._loading = False
         self._applying = False
-        self.setWindowTitle("Table view - %s" % alignment.Label)
+        self.setWindowTitle(_tr("Table view - %s") % alignment.Label)
         self.resize(900, 560)
         self.setWindowFlag(Qt.Window, True)
 
@@ -198,11 +200,11 @@ class AlignmentTableDialog(QtWidgets.QDialog):
         self._title = QtWidgets.QLabel("<b>%s</b>" % alignment.Label)
         head.addWidget(self._title)
         head.addSpacing(16)
-        head.addWidget(QtWidgets.QLabel("Start station:"))
+        head.addWidget(QtWidgets.QLabel(_tr("Start station:")))
         self._start = LengthSpin()
         self._start.setRange(-1e9, 1e9)
         self._start.setDecimals(3)
-        self._start.setSuffix(" m")
+        self._start.setSuffix(_tr(" m"))
         self._start.valueChanged.connect(self._mark_dirty)
         head.addWidget(self._start)
         self._info = QtWidgets.QLabel("")
@@ -216,25 +218,25 @@ class AlignmentTableDialog(QtWidgets.QDialog):
         self._pi.itemChanged.connect(self._on_item_changed)
         self._pi.itemSelectionChanged.connect(self._on_selected)
         self._pi.horizontalHeader().setStretchLastSection(True)
-        self._tabs.addTab(self._pi, "Vertices (PI)")
+        self._tabs.addTab(self._pi, _tr("Vertices (PI)"))
         self._el = QtWidgets.QTableWidget(0, len(ELEMENT_COLUMNS))
         self._el.setHorizontalHeaderLabels(_headers(ELEMENT_COLUMNS, (4, 5, 6, 7, 8, 9, 13, 14)))
         self._el.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self._el.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self._el.horizontalHeader().setStretchLastSection(True)
         self._el.itemSelectionChanged.connect(self._on_element_selected)
-        self._tabs.addTab(self._el, "Elements")
+        self._tabs.addTab(self._el, _tr("Elements"))
         lay.addWidget(self._tabs, 1)
 
         # -- buttons --------------------------------------------------------
         row = QtWidgets.QHBoxLayout()
         self._buttons = []
         for text, tip, slot in (
-            ("Add row", "Add a vertex after the selected row (or at the end)", self.add_row),
-            ("Insert before", "Insert a vertex before the selected row", self.insert_row),
-            ("Delete", "Delete the selected rows (Del)", self.delete_rows),
-            ("Up", "Move the selected row up", lambda: self.move_row(-1)),
-            ("Down", "Move the selected row down", lambda: self.move_row(1)),
+            (_tr("Add row"), _tr("Add a vertex after the selected row (or at the end)"), self.add_row),
+            (_tr("Insert before"), _tr("Insert a vertex before the selected row"), self.insert_row),
+            (_tr("Delete"), _tr("Delete the selected rows (Del)"), self.delete_rows),
+            (_tr("Up"), _tr("Move the selected row up"), lambda: self.move_row(-1)),
+            (_tr("Down"), _tr("Move the selected row down"), lambda: self.move_row(1)),
         ):
             b = QtWidgets.QPushButton(text)
             b.setToolTip(tip)
@@ -243,8 +245,8 @@ class AlignmentTableDialog(QtWidgets.QDialog):
             self._buttons.append(b)
         row.addSpacing(12)
         for text, tip, slot in (
-            ("Straight by bearing...", "Append a straight: bearing and length", self.straight_dialog),
-            ("Curve by radius...", "Append a curve: radius, length or angle, side, transitions", self.curve_dialog),
+            (_tr("Straight by bearing..."), _tr("Append a straight: bearing and length"), self.straight_dialog),
+            (_tr("Curve by radius..."), _tr("Append a curve: radius, length or angle, side, transitions"), self.curve_dialog),
         ):
             b = QtWidgets.QPushButton(text)
             b.setToolTip(tip)
@@ -261,7 +263,7 @@ class AlignmentTableDialog(QtWidgets.QDialog):
         box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Apply
             | QtWidgets.QDialogButtonBox.Reset | QtWidgets.QDialogButtonBox.Close)
-        box.button(QtWidgets.QDialogButtonBox.Reset).setText("Revert")
+        box.button(QtWidgets.QDialogButtonBox.Reset).setText(_tr("Revert"))
         box.button(QtWidgets.QDialogButtonBox.Apply).clicked.connect(self.apply)
         box.button(QtWidgets.QDialogButtonBox.Reset).clicked.connect(self.load)
         box.accepted.connect(self._ok)
@@ -285,9 +287,9 @@ class AlignmentTableDialog(QtWidgets.QDialog):
         from InfraAlignment.DerivedAlignment import is_derived
         from InfraAlignment import AlignmentGaps as AG
         if is_derived(self._obj):
-            return "This alignment follows its parent - detach it to edit the table."
+            return _tr("This alignment follows its parent - detach it to edit the table.")
         if AG.gaps(self._obj):
-            return "The alignment is in parts (a figure was deleted) - join them first."
+            return _tr("The alignment is in parts (a figure was deleted) - join them first.")
         return ""
 
     def load(self, *_):
@@ -326,7 +328,7 @@ class AlignmentTableDialog(QtWidgets.QDialog):
             self._rows, self._elements, self._start.value())
         self._fill_pi()
         total = self._elements[-1].station_end if self._elements else 0.0
-        self._info.setText("   Length %.3f m   |   %d vertices   |   %d elements"
+        self._info.setText(_tr("   Length %.3f m   |   %d vertices   |   %d elements")
                            % (total, len(self._rows), len(self._elements)))
 
     def _fill_pi(self):
@@ -402,7 +404,7 @@ class AlignmentTableDialog(QtWidgets.QDialog):
 
     def _set_dirty(self, on):
         self._dirty = bool(on)
-        self.setWindowTitle("Table view - %s%s" % (self._obj.Label, " *" if on else ""))
+        self.setWindowTitle(_tr("Table view - %s%s") % (self._obj.Label, " *" if on else ""))
 
     def _mark_dirty(self, *_):
         if not self._loading:
@@ -410,8 +412,8 @@ class AlignmentTableDialog(QtWidgets.QDialog):
             self._elements_stale()
 
     def _elements_stale(self):
-        self._status.setText("Edited - press Apply to rebuild the alignment "
-                             "(computed columns show the last applied state).")
+        self._status.setText(_tr("Edited - press Apply to rebuild the alignment "
+                             "(computed columns show the last applied state)."))
         self._status.setStyleSheet("color: #666;")
 
     def _on_item_changed(self, item):
@@ -428,7 +430,7 @@ class AlignmentTableDialog(QtWidgets.QDialog):
                 raise ValueError
         except ValueError:
             item.setBackground(QtGui.QBrush(_BAD))
-            self._status.setText("Row %d: '%s' is not a number." % (i, item.text()))
+            self._status.setText(_tr("Row %d: '%s' is not a number.") % (i, item.text()))
             self._status.setStyleSheet("color: #a00;")
             return
         import InfraUnits as U
@@ -519,14 +521,14 @@ class AlignmentTableDialog(QtWidgets.QDialog):
                 pts = [(dlg.x.value(), dlg.y.value(), 0.0)]
             pts, cur = T.append_line(pts, cur, dlg.bearing.value(), dlg.length.value())
         except ValueError as e:
-            QtWidgets.QMessageBox.warning(self, "Straight", str(e))
+            QtWidgets.QMessageBox.warning(self, _tr("Straight"), str(e))
             return
         self._set_model(pts, cur)
 
     def curve_dialog(self):
         pts, cur = self._model()
         if not pts:
-            QtWidgets.QMessageBox.information(self, "Curve", "Add a straight or a vertex first.")
+            QtWidgets.QMessageBox.information(self, _tr("Curve"), _tr("Add a straight or a vertex first."))
             return
         need_b = len(pts) < 2
         dlg = _CurveDialog(need_b, T.end_bearing(pts), self)
@@ -538,7 +540,7 @@ class AlignmentTableDialog(QtWidgets.QDialog):
                 bearing_deg=dlg.bearing.value() if need_b else None,
                 spiral_in=dlg.s_in.value(), spiral_out=dlg.s_out.value())
         except ValueError as e:
-            QtWidgets.QMessageBox.warning(self, "Curve", str(e))
+            QtWidgets.QMessageBox.warning(self, _tr("Curve"), str(e))
             return
         self._set_model(pts, cur)
 
@@ -558,7 +560,7 @@ class AlignmentTableDialog(QtWidgets.QDialog):
             return False
         problems = T.validate_rows(self._rows)
         if problems:
-            QtWidgets.QMessageBox.warning(self, "Table view", "\n".join(problems))
+            QtWidgets.QMessageBox.warning(self, _tr("Table view"), "\n".join(problems))
             return False
         pts, cur = self._model()
         obj = self._obj
@@ -578,7 +580,7 @@ class AlignmentTableDialog(QtWidgets.QDialog):
             self._status.setText("\n".join(notes))
             self._status.setStyleSheet("color: #a60;")
         else:
-            self._status.setText("Applied.")
+            self._status.setText(_tr("Applied."))
             self._status.setStyleSheet("color: #070;")
         return True
 
@@ -617,7 +619,7 @@ class AlignmentTableDialog(QtWidgets.QDialog):
     def closeEvent(self, event):
         if self._dirty:
             ans = QtWidgets.QMessageBox.question(
-                self, "Table view", "Apply the changes to '%s'?" % self._obj.Label,
+                self, _tr("Table view"), _tr("Apply the changes to '%s'?") % self._obj.Label,
                 QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No
                 | QtWidgets.QMessageBox.Cancel, QtWidgets.QMessageBox.Yes)
             if ans == QtWidgets.QMessageBox.Cancel:

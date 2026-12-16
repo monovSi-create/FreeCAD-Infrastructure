@@ -12,6 +12,7 @@
 #   Problems      read only: what the evaluation at the default situation
 #                 (grade 0) reports, refreshed on recompute
 
+from InfraI18n import tr as _tr
 import json
 import os
 
@@ -135,11 +136,11 @@ class SectionTemplateViewProvider:
 
     def setupContextMenu(self, vobj, menu):
         from PySide2 import QtWidgets
-        act = QtWidgets.QAction("Open template designer", menu)
+        act = QtWidgets.QAction(_tr("Open template designer"), menu)
         act.triggered.connect(lambda: self.doubleClicked(vobj))
         menu.addAction(act)
         if read_assembly(vobj.Object).get("graph") is None:
-            old = QtWidgets.QAction("Open rule designer (old)", menu)
+            old = QtWidgets.QAction(_tr("Open rule designer (old)"), menu)
             old.triggered.connect(lambda: _open_rule_designer(vobj.Object))
             menu.addAction(old)
         return False

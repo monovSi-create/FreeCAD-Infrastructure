@@ -23,6 +23,7 @@
 # stored as PI points + CurveParams (see AlignmentElements), so the result
 # stays editable with the existing PI handles.
 
+from InfraI18n import tr as _tr
 import json
 
 import FreeCAD as App
@@ -163,8 +164,8 @@ class AlignmentBuilder:
         tool = self._tool()
 
         if tool == TOOL_CLOTHOID:
-            self._say("Clothoids are inserted into a finished alignment: "
-                      "Esc Esc to finish, then click a line and the adjacent arc.")
+            self._say(_tr("Clothoids are inserted into a finished alignment: "
+                      "Esc Esc to finish, then click a line and the adjacent arc."))
             return True
 
         # First click of any figure on an empty alignment = start point
@@ -175,7 +176,7 @@ class AlignmentBuilder:
         if tool == TOOL_LINE:
             p = self._line_point(cursor)
             if p is None:
-                self._say("Point must be ahead of the arc end (tangent line).")
+                self._say(_tr("Point must be ahead of the arc end (tangent line)."))
                 return True
             self._commit_points(pts + [(p[0], p[1], pts[-1][2])], self._curves())
             return True
@@ -189,8 +190,8 @@ class AlignmentBuilder:
                 return True
             info = self._arc_info(cursor)
             if not isinstance(info, dict):
-                self._say("Cannot build an arc through these points "
-                          "(collinear or turns more than 170 deg).")
+                self._say(_tr("Cannot build an arc through these points "
+                          "(collinear or turns more than 170 deg)."))
                 return True
             self._commit_arc(info)
             return True
@@ -202,8 +203,8 @@ class AlignmentBuilder:
                 self._commit_points(pts + [(p[0], p[1], pts[-1][2])], self._curves())
             return True
         if not isinstance(info, dict):
-            self._say("End point must be ahead of the start tangent "
-                      "(arc turns less than 170 deg).")
+            self._say(_tr("End point must be ahead of the start tangent "
+                      "(arc turns less than 170 deg)."))
             return True
         self._commit_arc(info)
         return True
@@ -290,8 +291,8 @@ class AlignmentBuilder:
                 return True
             if key in (Qt.Key_3, Qt.Key_NumberSign) or nvk == 0x33:
                 self._pv._panel.set_tool(TOOL_CLOTHOID)
-                self._say("Clothoid tool: finish construction (Esc Esc), then "
-                          "click a line and the adjacent arc.")
+                self._say(_tr("Clothoid tool: finish construction (Esc Esc), then "
+                          "click a line and the adjacent arc."))
                 return True
 
         if key == Qt.Key_Escape:
@@ -309,21 +310,21 @@ class AlignmentBuilder:
         if self._pending:
             self._pending = []
             self._pv._clear_add_preview()
-            self._say("Arc point cancelled.")
+            self._say(_tr("Arc point cancelled."))
             return
         if not self._esc_armed:
             self._esc_armed = True
             self._free_start = True
             self._pv._clear_add_preview()
-            self._say("Tangent binding reset (arcs use 3 points, lines are free). "
-                      "Esc again = finish and switch the tool off.")
+            self._say(_tr("Tangent binding reset (arcs use 3 points, lines are free). "
+                      "Esc again = finish and switch the tool off."))
             return
         self._pv._stop_add_points()
         self._pv._panel.set_tool("none")          # Esc also switches the tool off
 
     def _ask_radius(self):
         value, ok = QtWidgets.QInputDialog.getDouble(
-            self._pv, "Arc radius", "Radius, m (0 = free radius):",
+            self._pv, _tr("Arc radius"), _tr("Radius, m (0 = free radius):"),
             self._radius_lock, 0.0, 1.0e6, 2
         )
         if ok:
@@ -387,19 +388,19 @@ class AlignmentBuilder:
         tool = self._tool()
         if tool == TOOL_ARC:
             if self._tangent() is not None:
-                what = "Arc (tangent)"
+                what = _tr("Arc (tangent)")
                 if self._radius_lock > 0:
                     what += " R=%.1f" % self._radius_lock
-                hint = "click = arc end"
+                hint = _tr("click = arc end")
             elif self._pending:
-                what = "Arc (3 points)"
-                hint = "click = arc end"
+                what = _tr("Arc (3 points)")
+                hint = _tr("click = arc end")
             else:
-                what = "Arc (3 points)"
-                hint = "click = point on arc"
+                what = _tr("Arc (3 points)")
+                hint = _tr("click = point on arc")
             hint += " | R = radius"
         else:
-            what = "Line"
-            hint = "click = add point"
-        self._say("%s: %s | Ctrl+1 Line, Ctrl+2 Arc | Esc = reset tangent, "
-                  "Esc Esc / RMB = finish" % (what, hint))
+            what = _tr("Line")
+            hint = _tr("click = add point")
+        self._say(_tr("%s: %s | Ctrl+1 Line, Ctrl+2 Arc | Esc = reset tangent, "
+                      "Esc Esc / RMB = finish") % (what, hint))

@@ -11,6 +11,8 @@
 # Entry points: make_block_ui(obj), insert_block(blk), edit_instance(inst),
 # replace_instances(insts, blk=None).
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import FreeCAD as App
 
 from PySide2 import QtWidgets, QtCore
@@ -28,7 +30,7 @@ def _main():
 
 
 def material_combo(current=""):
-    cb = QtWidgets.QComboBox()
+    cb = _combo()
     cb.setEditable(True)
     cb.addItem("")
     cb.addItems(B.material_names())
@@ -38,7 +40,7 @@ def material_combo(current=""):
         comp.setFilterMode(QtCore.Qt.MatchContains)
         comp.setCaseSensitivity(QtCore.Qt.CaseInsensitive)
     cb.setEditText(current or "")
-    cb.setToolTip("Material from the FreeCAD material library (density -> mass)")
+    cb.setToolTip(_tr("Material from the FreeCAD material library (density -> mass)"))
     return cb
 
 
@@ -84,38 +86,38 @@ class MakeBlockDialog(QtWidgets.QDialog):
     def __init__(self, obj, parent=None):
         super().__init__(parent or _main())
         self.obj = obj
-        self.setWindowTitle("Block definition - %s" % obj.Label)
+        self.setWindowTitle(_tr("Block definition - %s") % obj.Label)
         lay = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
         lay.addLayout(form)
         was = B.is_block(obj)
         self.name = QtWidgets.QLineEdit(getattr(obj, "InfraBlockName", "") or obj.Label)
-        form.addRow("Block name", self.name)
+        form.addRow(_tr("Block name"), self.name)
         self.category = QtWidgets.QLineEdit(getattr(obj, "BlockCategory", ""))
-        self.category.setPlaceholderText("e.g. Embedded parts")
-        form.addRow("Category", self.category)
+        self.category.setPlaceholderText(_tr("e.g. Embedded parts"))
+        form.addRow(_tr("Category"), self.category)
         self.material = material_combo(getattr(obj, "BlockMaterial", ""))
-        form.addRow("Default material", self.material)
-        self.unit = QtWidgets.QComboBox()
+        form.addRow(_tr("Default material"), self.material)
+        self.unit = _combo()
         self.unit.addItems(B.UNITS)
         self.unit.setCurrentText(B.block_unit(obj) if was else "mm")
-        self.unit.setToolTip("The unit the block is drawn in. The workbench "
+        self.unit.setToolTip(_tr("The unit the block is drawn in. The workbench "
                              "world is in metres: a block drawn in mm is "
-                             "scaled by 0.001 when inserted.")
-        form.addRow("Drawn in", self.unit)
+                             "scaled by 0.001 when inserted."))
+        form.addRow(_tr("Drawn in"), self.unit)
         ins = getattr(obj, "BlockInsert", App.Vector())
         row = QtWidgets.QHBoxLayout()
         self.ix, self.iy, self.iz = _num(ins.x), _num(ins.y), _num(ins.z)
         for lab, w in (("X", self.ix), ("Y", self.iy), ("Z", self.iz)):
             row.addWidget(QtWidgets.QLabel(lab))
             row.addWidget(w)
-        form.addRow("Insertion point (block units)", row)
+        form.addRow(_tr("Insertion point (block units)"), row)
         self.desc = QtWidgets.QLineEdit(getattr(obj, "BlockDescription", ""))
-        form.addRow("Description", self.desc)
+        form.addRow(_tr("Description"), self.desc)
 
         lay.addWidget(QtWidgets.QLabel(
-            "Parameters an instance may change (VarSet properties and "
-            "spreadsheet aliases are ticked by default):"))
+            _tr("Parameters an instance may change (VarSet properties and "
+            "spreadsheet aliases are ticked by default):")))
         self.params = QtWidgets.QListWidget()
         chosen = set(B._load(getattr(obj, "BlockParams", ""), [])) if was else None
         for c in B.candidate_params(obj):
@@ -128,9 +130,9 @@ class MakeBlockDialog(QtWidgets.QDialog):
             self.params.addItem(it)
         if self.params.count() == 0:
             lay.addWidget(QtWidgets.QLabel(
-                "<i>No parameters found. Put the sizes into a VarSet (or "
+                _tr("<i>No parameters found. Put the sizes into a VarSet (or "
                 "spreadsheet aliases) and bind the features to them by "
-                "expressions.</i>"))
+                "expressions.</i>")))
         lay.addWidget(self.params)
         lay.addWidget(_buttons(self))
         self.resize(520, 520)
@@ -158,14 +160,14 @@ class MakeBlockDialog(QtWidgets.QDialog):
 
 def make_block_ui(obj):
     if not hasattr(obj, "Shape"):
-        QtWidgets.QMessageBox.warning(_main(), "Make block",
-                                      "%s has no shape." % obj.Label)
+        QtWidgets.QMessageBox.warning(_main(), _tr("Make block"),
+                                      _tr("%s has no shape.") % obj.Label)
         return None
     if B.is_instance(obj):
         QtWidgets.QMessageBox.warning(
-            _main(), "Make block",
-            "%s is an instance of a block. Select the definition "
-            "(right click > Select block definition)." % obj.Label)
+            _main(), _tr("Make block"),
+            _tr("%s is an instance of a block. Select the definition "
+            "(right click > Select block definition).") % obj.Label)
         return None
     dlg = MakeBlockDialog(obj)
     if dlg.exec_() != QtWidgets.QDialog.Accepted:
@@ -194,7 +196,7 @@ class ParamTable(QtWidgets.QTableWidget):
 
     def __init__(self, parent=None):
         super().__init__(0, 4, parent)
-        self.setHorizontalHeaderLabels(["Parameter", "Block", "This instance", "Changed"])
+        self.setHorizontalHeaderLabels([_tr("Parameter"), _tr("Block"), _tr("This instance"), _tr("Changed")])
         self.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.verticalHeader().setVisible(False)
         self._rows = []
@@ -326,19 +328,19 @@ class InstanceDialog(QtWidgets.QDialog):
         self.inst = inst
         self.blk = inst.Block if inst is not None else blk
         blk = self.blk
-        self.setWindowTitle(("Edit block instance - %s" % inst.Label) if inst
-                            else ("Insert block - %s" % B.block_title(blk)))
+        self.setWindowTitle((_tr("Edit block instance - %s") % inst.Label) if inst
+                            else (_tr("Insert block - %s") % B.block_title(blk)))
         lay = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
         lay.addLayout(form)
-        form.addRow(QtWidgets.QLabel("Block: <b>%s</b> (%s, drawn in %s)" % (
+        form.addRow(QtWidgets.QLabel(_tr("Block: <b>%s</b> (%s, drawn in %s)") % (
             B.block_title(blk), blk.Document.Label, B.block_unit(blk))))
         self.name = QtWidgets.QLineEdit(
             inst.InstanceName if inst else B.block_title(blk))
-        form.addRow("Name in the construction", self.name)
+        form.addRow(_tr("Name in the construction"), self.name)
         self.material = material_combo(
             inst.Material if inst else getattr(blk, "BlockMaterial", ""))
-        form.addRow("Material", self.material)
+        form.addRow(_tr("Material"), self.material)
 
         pl = inst.Placement if inst else App.Placement()
         row = QtWidgets.QHBoxLayout()
@@ -346,7 +348,7 @@ class InstanceDialog(QtWidgets.QDialog):
         for lab, w in (("X", self.px), ("Y", self.py), ("Z", self.pz)):
             row.addWidget(QtWidgets.QLabel(lab))
             row.addWidget(w)
-        form.addRow("Position", row)
+        form.addRow(_tr("Position"), row)
         yaw, pitch, roll = pl.Rotation.toEuler()
         row = QtWidgets.QHBoxLayout()
         self.rz = _num(yaw, -360, 360, 3, " deg")
@@ -355,14 +357,14 @@ class InstanceDialog(QtWidgets.QDialog):
         for lab, w in (("about Z", self.rz), ("about Y", self.ry), ("about X", self.rx)):
             row.addWidget(QtWidgets.QLabel(lab))
             row.addWidget(w)
-        form.addRow("Rotation", row)
+        form.addRow(_tr("Rotation"), row)
 
         lay.addWidget(QtWidgets.QLabel(
-            "Parameters of this instance (the block definition is not changed):"))
+            _tr("Parameters of this instance (the block definition is not changed):")))
         self.table = ParamTable()
         self.table.set_block(blk, inst)
         lay.addWidget(self.table)
-        reset = QtWidgets.QPushButton("Reset all to the block")
+        reset = QtWidgets.QPushButton(_tr("Reset all to the block"))
         reset.clicked.connect(self.table.reset_all)
         lay.addWidget(reset, 0, QtCore.Qt.AlignLeft)
         lay.addWidget(_buttons(self))
@@ -379,7 +381,7 @@ class InstanceDialog(QtWidgets.QDialog):
         try:
             self.changes()
         except ValueError as e:
-            QtWidgets.QMessageBox.warning(self, "Block", "Not a number: %s" % e)
+            QtWidgets.QMessageBox.warning(self, _tr("Block"), _tr("Not a number: %s") % e)
             return
         super().accept()
 
@@ -423,8 +425,8 @@ def insert_block(blk, doc=None):
 
 def edit_instance(inst):
     if inst.Block is None:
-        QtWidgets.QMessageBox.warning(_main(), "Block",
-                                      "%s has lost its block definition." % inst.Label)
+        QtWidgets.QMessageBox.warning(_main(), _tr("Block"),
+                                      _tr("%s has lost its block definition.") % inst.Label)
         return
     dlg = InstanceDialog(inst=inst)
     if dlg.exec_() != QtWidgets.QDialog.Accepted:
@@ -448,7 +450,7 @@ class PickBlockDialog(QtWidgets.QDialog):
         self.setWindowTitle(title)
         lay = QtWidgets.QVBoxLayout(self)
         self.tree = QtWidgets.QTreeWidget()
-        self.tree.setHeaderLabels(["Block", "Category", "Document"])
+        self.tree.setHeaderLabels([_tr("Block"), _tr("Category"), _tr("Document")])
         for doc, defs in B.all_definitions():
             for d in defs:
                 it = QtWidgets.QTreeWidgetItem([B.block_title(d), d.BlockCategory, doc.Label])
@@ -471,11 +473,11 @@ class PickBlockDialog(QtWidgets.QDialog):
 def replace_instances(insts, blk=None):
     insts = [i for i in insts if B.is_instance(i)]
     if not insts:
-        QtWidgets.QMessageBox.information(_main(), "Replace block",
-                                          "Select one or more block instances.")
+        QtWidgets.QMessageBox.information(_main(), _tr("Replace block"),
+                                          _tr("Select one or more block instances."))
         return
     if blk is None:
-        dlg = PickBlockDialog("Replace %d instance(s) with..." % len(insts))
+        dlg = PickBlockDialog(_tr("Replace %d instance(s) with...") % len(insts))
         if dlg.exec_() != QtWidgets.QDialog.Accepted:
             return
         blk = dlg.block()
@@ -494,9 +496,9 @@ def replace_instances(insts, blk=None):
         doc.commitTransaction()
     if report:
         QtWidgets.QMessageBox.information(
-            _main(), "Replace block",
-            "Position, rotation and name are kept. These changed parameters "
-            "have no counterpart in the new block and were dropped:\n\n" +
+            _main(), _tr("Replace block"),
+            _tr("Position, rotation and name are kept. These changed parameters "
+            "have no counterpart in the new block and were dropped:\n\n") +
             "\n".join(report))
 
 

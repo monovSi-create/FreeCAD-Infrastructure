@@ -13,6 +13,8 @@
 # Entry points: new_part(), edit_part(part), add_elements(part, block=None),
 # edit_elements(array).
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import json
 
 import FreeCAD as App
@@ -27,7 +29,7 @@ from Views.Widgets import NumberSpin, LengthSpin
 from Views.BlockDialogs import (material_combo, ParamTable, apply_param_changes,
                                 _buttons, _fmt, _main)
 
-NO_ANCHOR = "(profile point)"
+NO_ANCHOR = _tr("(profile point)")
 
 
 def _ptype(o):
@@ -47,7 +49,7 @@ def _deg(value):
     sp.setRange(-360.0, 360.0)
     sp.setDecimals(2)
     sp.setValue(value)
-    sp.setSuffix(" deg")
+    sp.setSuffix(_tr(" deg"))
     return sp
 
 
@@ -94,7 +96,7 @@ def _run(doc, title, fn):
 
 
 def _warn(parent, text):
-    QtWidgets.QMessageBox.warning(parent, "Part", text)
+    QtWidgets.QMessageBox.warning(parent, _tr("Part"), text)
 
 
 # -------------------------------------------------------------------------
@@ -106,7 +108,7 @@ class TemplateParamTable(QtWidgets.QTableWidget):
 
     def __init__(self, parent=None):
         super().__init__(0, 4, parent)
-        self.setHorizontalHeaderLabels(["Parameter", "Template", "This part", "Changed"])
+        self.setHorizontalHeaderLabels([_tr("Parameter"), _tr("Template"), _tr("This part"), _tr("Changed")])
         self.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.verticalHeader().setVisible(False)
         self._rows = []
@@ -160,37 +162,37 @@ class NewPartDialog(QtWidgets.QDialog):
     def __init__(self, doc, parent=None):
         super().__init__(parent or _main())
         self.doc = doc
-        self.setWindowTitle("New linear part")
+        self.setWindowTitle(_tr("New linear part"))
         lay = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
         lay.addLayout(form)
         self.name = QtWidgets.QLineEdit(_next_label(doc, "Part"))
-        form.addRow("Name", self.name)
+        form.addRow(_tr("Name"), self.name)
         self.material = material_combo("Concrete-Generic")
-        form.addRow("Material", self.material)
+        form.addRow(_tr("Material"), self.material)
 
-        self.mode_tpl = QtWidgets.QRadioButton("Section template along a profile")
-        self.mode_solid = QtWidgets.QRadioButton("An existing solid")
+        self.mode_tpl = QtWidgets.QRadioButton(_tr("Section template along a profile"))
+        self.mode_solid = QtWidgets.QRadioButton(_tr("An existing solid"))
         self.mode_tpl.setChecked(True)
-        form.addRow("Base", self.mode_tpl)
+        form.addRow(_tr("Base"), self.mode_tpl)
         form.addRow("", self.mode_solid)
 
         # template page
-        self.tpl_box = QtWidgets.QGroupBox("Base from a template")
+        self.tpl_box = QtWidgets.QGroupBox(_tr("Base from a template"))
         tf = QtWidgets.QFormLayout(self.tpl_box)
         self.templates = ST.templates(doc)
-        self.tpl = QtWidgets.QComboBox()
+        self.tpl = _combo()
         self.tpl.addItems([t.Label for t in self.templates])
-        tf.addRow("Template", self.tpl)
+        tf.addRow(_tr("Template"), self.tpl)
         self.profs = _profiles(doc)
-        self.prof = QtWidgets.QComboBox()
+        self.prof = _combo()
         self.prof.addItems(["%s (%s)" % (p.Label, getattr(p.ParentAxis, "Label", "?"))
                             for p in self.profs])
-        tf.addRow("Profile", self.prof)
+        tf.addRow(_tr("Profile"), self.prof)
         self.params = TemplateParamTable()
         self.params.setMinimumHeight(120)
         tf.addRow(self.params)
-        self.limit = QtWidgets.QCheckBox("Only between stations")
+        self.limit = QtWidgets.QCheckBox(_tr("Only between stations"))
         row = QtWidgets.QHBoxLayout()
         self.s_from, self.s_to = _len(0.0), _len(100.0)
         row.addWidget(self.limit)
@@ -199,24 +201,24 @@ class NewPartDialog(QtWidgets.QDialog):
         row.addWidget(self.s_to)
         tf.addRow(row)
         self.step = _len(5.0, 0.25, 1000.0)
-        tf.addRow("Section spacing", self.step)
-        self.orient = QtWidgets.QComboBox()
+        tf.addRow(_tr("Section spacing"), self.step)
+        self.orient = _combo()
         self.orient.addItems(list(PF.ORIENTATIONS))
-        tf.addRow("Section plane", self.orient)
+        tf.addRow(_tr("Section plane"), self.orient)
         lay.addWidget(self.tpl_box)
 
         # solid page
-        self.solid_box = QtWidgets.QGroupBox("Base from a solid")
+        self.solid_box = QtWidgets.QGroupBox(_tr("Base from a solid"))
         sf = QtWidgets.QFormLayout(self.solid_box)
         self.solids = _solids(doc)
-        self.solid = QtWidgets.QComboBox()
+        self.solid = _combo()
         self.solid.addItems([o.Label for o in self.solids])
-        sf.addRow("Solid", self.solid)
+        sf.addRow(_tr("Solid"), self.solid)
         self.paths = _paths(doc)
-        self.path = QtWidgets.QComboBox()
+        self.path = _combo()
         self.path.addItems([o.Label for o in self.paths])
-        self.path.setToolTip("Profile or alignment the elements are placed along")
-        sf.addRow("Path for elements", self.path)
+        self.path.setToolTip(_tr("Profile or alignment the elements are placed along"))
+        sf.addRow(_tr("Path for elements"), self.path)
         lay.addWidget(self.solid_box)
 
         lay.addWidget(_buttons(self))
@@ -257,17 +259,17 @@ class NewPartDialog(QtWidgets.QDialog):
     def accept(self):
         if self.mode_tpl.isChecked():
             if not self.templates:
-                return _warn(self, "The document has no section template: make one "
-                                   "with New Section Template.")
+                return _warn(self, _tr("The document has no section template: make one "
+                                   "with New Section Template."))
             if not self.profs:
-                return _warn(self, "The document has no profile.")
+                return _warn(self, _tr("The document has no profile."))
             try:
                 self.params.overrides()
             except ValueError as e:
-                return _warn(self, "Not a number: %s" % e)
+                return _warn(self, _tr("Not a number: %s") % e)
         else:
             if not self.solids:
-                return _warn(self, "The document has no solid to use as the base.")
+                return _warn(self, _tr("The document has no solid to use as the base."))
         super().accept()
 
     def apply(self):
@@ -315,23 +317,23 @@ class PartDialog(QtWidgets.QDialog):
     def __init__(self, part, parent=None):
         super().__init__(parent or _main())
         self.part = part
-        self.setWindowTitle("Part - %s" % part.Label)
+        self.setWindowTitle(_tr("Part - %s") % part.Label)
         lay = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
         lay.addLayout(form)
         self.name = QtWidgets.QLineEdit(part.PartName or part.Label)
-        form.addRow("Name in the construction", self.name)
+        form.addRow(_tr("Name in the construction"), self.name)
         self.material = material_combo(part.Material)
-        form.addRow("Material", self.material)
-        self.detail = QtWidgets.QComboBox()
+        form.addRow(_tr("Material"), self.material)
+        self.detail = _combo()
         self.detail.addItems(list(P.DETAILS))
         self.detail.setCurrentText(part.Detail)
-        self.detail.setToolTip("Fast: no booleans (cuts are not shown), for long parts "
-                               "while designing")
-        form.addRow("Detail", self.detail)
+        self.detail.setToolTip(_tr("Fast: no booleans (cuts are not shown), for long parts "
+                               "while designing"))
+        form.addRow(_tr("Detail"), self.detail)
         base = part.Base
         tpl = getattr(base, "Template", None) if base is not None else None
-        form.addRow("Base", QtWidgets.QLabel(
+        form.addRow(_tr("Base"), QtWidgets.QLabel(
             "%s%s" % (base.Label if base else "-",
                       ("  (template <b>%s</b>)" % tpl.Label) if tpl else "")))
 
@@ -340,16 +342,16 @@ class PartDialog(QtWidgets.QDialog):
         self.params.setMinimumHeight(110)
         if self.params.rowCount():
             lay.addWidget(QtWidgets.QLabel(
-                "Template parameters of this part (the template is not changed):"))
+                _tr("Template parameters of this part (the template is not changed):")))
             lay.addWidget(self.params)
         else:
             self.params.hide()
 
         self.owned_ps = base is not None and part.OwnsBase and "LimitRange" in base.PropertiesList
         if self.owned_ps:
-            box = QtWidgets.QGroupBox("Extent of the base")
+            box = QtWidgets.QGroupBox(_tr("Extent of the base"))
             bf = QtWidgets.QFormLayout(box)
-            self.limit = QtWidgets.QCheckBox("Only between stations")
+            self.limit = QtWidgets.QCheckBox(_tr("Only between stations"))
             self.limit.setChecked(bool(base.LimitRange))
             a, b = P.part_range(part)
             self.s_from, self.s_to = _len(a), _len(b)
@@ -360,17 +362,17 @@ class PartDialog(QtWidgets.QDialog):
             row.addWidget(self.s_to)
             bf.addRow(row)
             self.step = _len(float(base.Step), 0.25, 1000.0)
-            bf.addRow("Section spacing", self.step)
+            bf.addRow(_tr("Section spacing"), self.step)
             self.off_n, self.off_z = _len(float(base.OffsetN)), _len(float(base.OffsetZ))
-            self.off_n.setToolTip("Insertion of the body in the section: across (+ right)")
-            self.off_z.setToolTip("Insertion of the body in the section: up")
-            bf.addRow("Offset across (+ right)", self.off_n)
-            bf.addRow("Offset up", self.off_z)
+            self.off_n.setToolTip(_tr("Insertion of the body in the section: across (+ right)"))
+            self.off_z.setToolTip(_tr("Insertion of the body in the section: up"))
+            bf.addRow(_tr("Offset across (+ right)"), self.off_n)
+            bf.addRow(_tr("Offset up"), self.off_z)
             lay.addWidget(box)
 
-        lay.addWidget(QtWidgets.QLabel("Elements along the path:"))
+        lay.addWidget(QtWidgets.QLabel(_tr("Elements along the path:")))
         self.elems = QtWidgets.QTableWidget(0, 4)
-        self.elems.setHorizontalHeaderLabels(["Name", "Role", "Count", "Placing"])
+        self.elems.setHorizontalHeaderLabels([_tr("Name"), _tr("Role"), _tr("Count"), _tr("Placing")])
         self.elems.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.elems.verticalHeader().setVisible(False)
         self.elems.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
@@ -378,7 +380,7 @@ class PartDialog(QtWidgets.QDialog):
         self.elems.itemDoubleClicked.connect(lambda *_: self._edit())
         lay.addWidget(self.elems)
         row = QtWidgets.QHBoxLayout()
-        for text, fn in (("Add...", self._add), ("Edit...", self._edit), ("Delete", self._delete)):
+        for text, fn in ((_tr("Add..."), self._add), (_tr("Edit..."), self._edit), (_tr("Delete"), self._delete)):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
@@ -429,7 +431,7 @@ class PartDialog(QtWidgets.QDialog):
         a = self._current()
         if a is None:
             return
-        if QtWidgets.QMessageBox.question(self, "Part", "Delete '%s'?" % a.Label) != \
+        if QtWidgets.QMessageBox.question(self, _tr("Part"), _tr("Delete '%s'?") % a.Label) != \
                 QtWidgets.QMessageBox.Yes:
             return
         _run(self.part.Document, "Delete elements", lambda: P.remove_array(self.part, a))
@@ -439,7 +441,7 @@ class PartDialog(QtWidgets.QDialog):
         try:
             self.params.overrides()
         except ValueError as e:
-            return _warn(self, "Not a number: %s" % e)
+            return _warn(self, _tr("Not a number: %s") % e)
         super().accept()
 
     def apply(self):
@@ -479,8 +481,8 @@ class ElementDialog(QtWidgets.QDialog):
         super().__init__(parent or _main())
         self.part, self.array = part, array
         doc = part.Document
-        self.setWindowTitle(("Elements - %s" % array.Label) if array
-                            else "Add elements along the path - %s" % part.Label)
+        self.setWindowTitle((_tr("Elements - %s") % array.Label) if array
+                            else _tr("Add elements along the path - %s") % part.Label)
         lay = QtWidgets.QVBoxLayout(self)
         top = QtWidgets.QHBoxLayout()
         lay.addLayout(top)
@@ -490,20 +492,20 @@ class ElementDialog(QtWidgets.QDialog):
         top.addLayout(right, 1)
 
         # --- source
-        src_box = QtWidgets.QGroupBox("What")
+        src_box = QtWidgets.QGroupBox(_tr("What"))
         sf = QtWidgets.QFormLayout(src_box)
-        self.mode_block = QtWidgets.QRadioButton("Block")
-        self.mode_solid = QtWidgets.QRadioButton("Solid of this document")
+        self.mode_block = QtWidgets.QRadioButton(_tr("Block"))
+        self.mode_solid = QtWidgets.QRadioButton(_tr("Solid of this document"))
         sf.addRow(self.mode_block, self.mode_solid)
         self.blocks = [d for _doc, defs in B.all_definitions() for d in defs]
-        self.block = QtWidgets.QComboBox()
+        self.block = _combo()
         for d in self.blocks:
             self.block.addItem("%s  (%s)" % (B.block_title(d), d.Document.Label))
-        sf.addRow("Block", self.block)
+        sf.addRow(_tr("Block"), self.block)
         self.solids = _solids(doc, exclude=[part.Base])
-        self.solid = QtWidgets.QComboBox()
+        self.solid = _combo()
         self.solid.addItems([o.Label for o in self.solids])
-        sf.addRow("Solid", self.solid)
+        sf.addRow(_tr("Solid"), self.solid)
         self.ptable = ParamTable()
         self.ptable.setMinimumHeight(110)
         sf.addRow(self.ptable)
@@ -512,63 +514,63 @@ class ElementDialog(QtWidgets.QDialog):
         # --- role and name
         rf = QtWidgets.QFormLayout()
         self.name = QtWidgets.QLineEdit(array.Label if array else "")
-        self.name.setPlaceholderText("default: block name and role")
-        rf.addRow("Name", self.name)
-        self.role = QtWidgets.QComboBox()
+        self.name.setPlaceholderText(_tr("default: block name and role"))
+        rf.addRow(_tr("Name"), self.name)
+        self.role = _combo()
         self.role.addItems(list(P.ROLES))
-        self.role.setToolTip("Fuse: united with the part. Cut: subtracted (holes). "
+        self.role.setToolTip(_tr("Fuse: united with the part. Cut: subtracted (holes). "
                              "Separate: own solids of this part. Cutter: not in the part, "
-                             "cuts other bodies in an assembly")
-        rf.addRow("Role", self.role)
+                             "cuts other bodies in an assembly"))
+        rf.addRow(_tr("Role"), self.role)
         left.addLayout(rf)
 
         # --- placing
-        pl_box = QtWidgets.QGroupBox("Where along the path")
+        pl_box = QtWidgets.QGroupBox(_tr("Where along the path"))
         pf = QtWidgets.QFormLayout(pl_box)
-        self.placing = QtWidgets.QComboBox()
+        self.placing = _combo()
         self.placing.addItems(["Spacing", "Stations"])
-        pf.addRow("Placing", self.placing)
+        pf.addRow(_tr("Placing"), self.placing)
         a, b = P.part_range(part)
         self.spacing = _len(5.0, 0.01, 1e6)
-        pf.addRow("Spacing", self.spacing)
+        pf.addRow(_tr("Spacing"), self.spacing)
         self.s_from, self.s_to = _len(a), _len(b)
         row = QtWidgets.QHBoxLayout()
         row.addWidget(self.s_from)
         row.addWidget(QtWidgets.QLabel("-"))
         row.addWidget(self.s_to)
-        pf.addRow("From - to (station)", row)
+        pf.addRow(_tr("From - to (station)"), row)
         self.stations = QtWidgets.QLineEdit()
-        self.stations.setPlaceholderText("e.g. 25; 40,5; 60")
-        pf.addRow("Stations", self.stations)
+        self.stations.setPlaceholderText(_tr("e.g. 25; 40,5; 60"))
+        pf.addRow(_tr("Stations"), self.stations)
         self.off_s = _len(0.0)
-        pf.addRow("Shift along", self.off_s)
+        pf.addRow(_tr("Shift along"), self.off_s)
         right.addWidget(pl_box)
 
         # --- insertion
-        in_box = QtWidgets.QGroupBox("Insertion point in the section and facing")
+        in_box = QtWidgets.QGroupBox(_tr("Insertion point in the section and facing"))
         inf = QtWidgets.QFormLayout(in_box)
-        self.anchor = QtWidgets.QComboBox()
+        self.anchor = _combo()
         self.anchor.setEditable(True)
         self.anchor.addItem(NO_ANCHOR)
         self.anchor.addItems(P.anchor_points(P.host_of(part)))
-        self.anchor.setToolTip("Template point the elements hang on: they follow it "
-                               "when the template parameters change")
-        inf.addRow("Hang on point", self.anchor)
+        self.anchor.setToolTip(_tr("Template point the elements hang on: they follow it "
+                               "when the template parameters change"))
+        inf.addRow(_tr("Hang on point"), self.anchor)
         self.off_n, self.off_z = _len(0.0), _len(0.0)
-        inf.addRow("Offset across (+ right)", self.off_n)
-        inf.addRow("Offset up", self.off_z)
-        self.facing = QtWidgets.QComboBox()
+        inf.addRow(_tr("Offset across (+ right)"), self.off_n)
+        inf.addRow(_tr("Offset up"), self.off_z)
+        self.facing = _combo()
         self.facing.addItem("Custom")
         self.facing.addItems(["Block Z %s" % k.lower() for k in P.FACING])
-        inf.addRow("Facing", self.facing)
+        inf.addRow(_tr("Facing"), self.facing)
         self.rz, self.ry, self.rx = _deg(0.0), _deg(0.0), _deg(0.0)
-        inf.addRow("Turn about vertical", self.rz)
-        inf.addRow("Turn about left axis", self.ry)
-        inf.addRow("Turn about path", self.rx)
-        self.orient = QtWidgets.QComboBox()
+        inf.addRow(_tr("Turn about vertical"), self.rz)
+        inf.addRow(_tr("Turn about left axis"), self.ry)
+        inf.addRow(_tr("Turn about path"), self.rx)
+        self.orient = _combo()
         self.orient.addItems(list(PF.ORIENTATIONS))
-        self.orient.setToolTip("Vertical: upright. Normal: tilted with the profile grade")
-        inf.addRow("Orientation", self.orient)
+        self.orient.setToolTip(_tr("Vertical: upright. Normal: tilted with the profile grade"))
+        inf.addRow(_tr("Orientation"), self.orient)
         right.addWidget(in_box)
 
         lay.addWidget(_buttons(self))
@@ -671,15 +673,15 @@ class ElementDialog(QtWidgets.QDialog):
     def accept(self):
         if self.mode_block.isChecked():
             if self._blk() is None:
-                return _warn(self, "Choose a block (make one with Make block...).")
+                return _warn(self, _tr("Choose a block (make one with Make block...)."))
             try:
                 self.ptable.changes()
             except ValueError as e:
-                return _warn(self, "Not a number: %s" % e)
+                return _warn(self, _tr("Not a number: %s") % e)
         elif not self.solids:
-            return _warn(self, "The document has no solid to copy.")
+            return _warn(self, _tr("The document has no solid to copy."))
         if self.placing.currentText() == "Stations" and not P.parse_stations(self.stations.text()):
-            return _warn(self, "Type the stations, e.g. 25; 40,5; 60")
+            return _warn(self, _tr("Type the stations, e.g. 25; 40,5; 60"))
         super().accept()
 
     def _anchor(self):
@@ -745,14 +747,14 @@ def add_elements(part, block=None, parent=None, single=False):
         return None
     arr = _run(part.Document, "Add elements", dlg.apply)
     if arr is not None and arr.Count == 0:
-        _warn(parent or _main(), "No element was placed: %s" % arr.Problems)
+        _warn(parent or _main(), _tr("No element was placed: %s") % arr.Problems)
     return arr
 
 
 def edit_elements(array, parent=None):
     part = P.part_of(array)
     if part is None:
-        _warn(parent or _main(), "%s is not in a part." % array.Label)
+        _warn(parent or _main(), _tr("%s is not in a part.") % array.Label)
         return None
     dlg = ElementDialog(part, array=array, parent=parent)
     if dlg.exec_() != QtWidgets.QDialog.Accepted:

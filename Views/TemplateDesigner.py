@@ -36,6 +36,8 @@
 # drawn over the others; the selected case is bold, failing cases are red and
 # their problems are listed.
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import json
 import math
 
@@ -205,7 +207,7 @@ class TemplateDesigner(QtWidgets.QWidget):
         self._drag = None              # {"name", "result", "asm"} while dragging
         self._cursor = None
         self._filling = False
-        self.setWindowTitle("Template: %s" % template.Label)
+        self.setWindowTitle(_tr("Template: %s") % template.Label)
         self._build_ui()
         self.refresh(fit=True)
 
@@ -217,17 +219,17 @@ class TemplateDesigner(QtWidgets.QWidget):
 
         top = QtWidgets.QHBoxLayout()
         self._tabs = QtWidgets.QTabBar()
-        self._tabs.addTab("Build")
-        self._tabs.addTab("Check behaviour")
-        self._tabs.setToolTip("Tab on the canvas switches the mode")
+        self._tabs.addTab(_tr("Build"))
+        self._tabs.addTab(_tr("Check behaviour"))
+        self._tabs.setToolTip(_tr("Tab on the canvas switches the mode"))
         self._tabs.currentChanged.connect(lambda i: self.set_mode(MODE_CHECK if i == 1 else MODE_BUILD))
         top.addWidget(self._tabs)
         self._caption = QtWidgets.QLabel()
         self._caption.setStyleSheet("color: #555; padding-left: 10px;")
         top.addWidget(self._caption, 1)
-        self._btn_save = QtWidgets.QPushButton("Save")
-        self._btn_save.setToolTip("Write the template to the document (Ctrl+S); "
-                                  "solids built from it are rebuilt")
+        self._btn_save = QtWidgets.QPushButton(_tr("Save"))
+        self._btn_save.setToolTip(_tr("Write the template to the document (Ctrl+S); "
+                                  "solids built from it are rebuilt"))
         self._btn_save.clicked.connect(self.save)
         top.addWidget(self._btn_save)
         lay.addLayout(top)
@@ -237,13 +239,13 @@ class TemplateDesigner(QtWidgets.QWidget):
         self._tool_group = QtWidgets.QActionGroup(self)
         self._tool_actions = {}
         for key, text, tip in (
-                (TOOL_SELECT, "Select", "Click a point to select it, click it again and drag to move it"),
-                (TOOL_POINT, "Point", "Click on empty space: a new point hanging on the selected one "
-                                      "(absolute when nothing is selected). Shift = horizontal / vertical"),
-                (TOOL_SOLID, "Solid", "Click points in order; click the first one to close"),
-                (TOOL_SHELL, "Shell", "Closed outline without fill: click points, click the first one to close"),
-                (TOOL_SURFACE, "Surface", "Open chain (a surface along the road): click points, "
-                                          "Enter or right button finishes")):
+                (TOOL_SELECT, _tr("Select"), _tr("Click a point to select it, click it again and drag to move it")),
+                (TOOL_POINT, _tr("Point"), _tr("Click on empty space: a new point hanging on the selected one "
+                                      "(absolute when nothing is selected). Shift = horizontal / vertical")),
+                (TOOL_SOLID, _tr("Solid"), _tr("Click points in order; click the first one to close")),
+                (TOOL_SHELL, _tr("Shell"), _tr("Closed outline without fill: click points, click the first one to close")),
+                (TOOL_SURFACE, _tr("Surface"), _tr("Open chain (a surface along the road): click points, "
+                                          "Enter or right button finishes"))):
             act = tb.addAction(text)
             act.setCheckable(True)
             act.setToolTip(tip)
@@ -252,15 +254,15 @@ class TemplateDesigner(QtWidgets.QWidget):
             self._tool_actions[key] = act
         self._tool_actions[TOOL_SELECT].setChecked(True)
         tb.addSeparator()
-        self._act_undo = tb.addAction("Undo", self.undo)
-        self._act_redo = tb.addAction("Redo", self.redo)
+        self._act_undo = tb.addAction(_tr("Undo"), self.undo)
+        self._act_redo = tb.addAction(_tr("Redo"), self.redo)
         tb.addSeparator()
-        tb.addAction("Fit", self.fit)
-        tb.addAction("Import figures...", self.import_figures_dialog).setToolTip(
-            "Copy the figures drawn in a cross section into the template "
-            "(dz measured from the axis elevation at the section)")
+        tb.addAction(_tr("Fit"), self.fit)
+        tb.addAction(_tr("Import figures..."), self.import_figures_dialog).setToolTip(
+            _tr("Copy the figures drawn in a cross section into the template "
+            "(dz measured from the axis elevation at the section)"))
         tb.addSeparator()
-        tb.addWidget(QtWidgets.QLabel(" V.Exag "))
+        tb.addWidget(QtWidgets.QLabel(_tr(" V.Exag ")))
         self._vex = NumberSpin()
         self._vex.setRange(0.1, 50.0)
         self._vex.setDecimals(1)
@@ -302,23 +304,23 @@ class TemplateDesigner(QtWidgets.QWidget):
         v = QtWidgets.QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
 
-        gp = QtWidgets.QGroupBox("Parameters")
+        gp = QtWidgets.QGroupBox(_tr("Parameters"))
         gl = QtWidgets.QVBoxLayout(gp)
         self._params = QtWidgets.QTableWidget(0, 5)
-        self._params.setHorizontalHeaderLabels(["Name", "Value", "Min", "Max", "Description"])
+        self._params.setHorizontalHeaderLabels([_tr("Name"), _tr("Value"), _tr("Min"), _tr("Max"), _tr("Description")])
         self._params.verticalHeader().setVisible(False)
         self._params.horizontalHeader().setStretchLastSection(True)
-        self._params.setToolTip("Value may be a number or an expression of other parameters.\n"
+        self._params.setToolTip(_tr("Value may be a number or an expression of other parameters.\n"
                                 "Min / max are checked by the evaluation and give the cases "
-                                "of the behaviour check.")
+                                "of the behaviour check."))
         self._params.itemChanged.connect(self._on_param_edited)
         self._params.itemSelectionChanged.connect(self._on_param_selected)
         gl.addWidget(self._params)
         row = QtWidgets.QHBoxLayout()
-        b = QtWidgets.QPushButton("Add")
+        b = QtWidgets.QPushButton(_tr("Add"))
         b.clicked.connect(self.add_param)
         row.addWidget(b)
-        b = QtWidgets.QPushButton("Delete")
+        b = QtWidgets.QPushButton(_tr("Delete"))
         b.clicked.connect(self.delete_param)
         row.addWidget(b)
         row.addStretch(1)
@@ -330,12 +332,12 @@ class TemplateDesigner(QtWidgets.QWidget):
         v.addWidget(gp, 1)
 
         # Situation (Build)
-        self._sit = QtWidgets.QGroupBox("Situation of the preview")
+        self._sit = QtWidgets.QGroupBox(_tr("Situation of the preview"))
         f = QtWidgets.QFormLayout(self._sit)
         self._sit_spins = {}
-        for key, label, lo, hi, dec in (("s", "Station s, m", -1e7, 1e7, 2),
-                                        ("grade", "Grade, %", -100.0, 100.0, 2),
-                                        ("z", "Elevation z, m", -1e5, 1e5, 2)):
+        for key, label, lo, hi, dec in (("s", _tr("Station s, m"), -1e7, 1e7, 2),
+                                        ("grade", _tr("Grade, %"), -100.0, 100.0, 2),
+                                        ("z", _tr("Elevation z, m"), -1e5, 1e5, 2)):
             sp = NumberSpin()
             sp.setRange(lo, hi)
             sp.setDecimals(dec)
@@ -343,27 +345,27 @@ class TemplateDesigner(QtWidgets.QWidget):
             sp.valueChanged.connect(self._on_situation)
             f.addRow(label, sp)
             self._sit_spins[key] = sp
-        hint = QtWidgets.QLabel("Expressions can read s, grade (0.02 = 2 %) and z.")
+        hint = QtWidgets.QLabel(_tr("Expressions can read s, grade (0.02 = 2 %) and z."))
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #666;")
         f.addRow(hint)
         v.addWidget(self._sit)
 
         # Cases (Check)
-        self._cases_box = QtWidgets.QGroupBox("Cases of the behaviour check")
+        self._cases_box = QtWidgets.QGroupBox(_tr("Cases of the behaviour check"))
         cl = QtWidgets.QVBoxLayout(self._cases_box)
         self._cases = QtWidgets.QTableWidget(0, 5)
-        self._cases.setHorizontalHeaderLabels(["Case", "s", "Grade %", "z", "Parameters"])
+        self._cases.setHorizontalHeaderLabels([_tr("Case"), "s", _tr("Grade %"), "z", _tr("Parameters")])
         self._cases.verticalHeader().setVisible(False)
         self._cases.horizontalHeader().setStretchLastSection(True)
         self._cases.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self._cases.setToolTip("Parameters: overrides like  w=3.0; t=0.4")
+        self._cases.setToolTip(_tr("Parameters: overrides like  w=3.0; t=0.4"))
         self._cases.itemChanged.connect(self._on_case_edited)
         self._cases.itemSelectionChanged.connect(self._on_case_selected)
         cl.addWidget(self._cases)
         row = QtWidgets.QHBoxLayout()
-        for text, fn in (("Add", self.add_case), ("Delete", self.delete_case),
-                         ("Defaults", self.default_cases)):
+        for text, fn in ((_tr("Add"), self.add_case), (_tr("Delete"), self.delete_case),
+                         (_tr("Defaults"), self.default_cases)):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
@@ -379,18 +381,18 @@ class TemplateDesigner(QtWidgets.QWidget):
         v = QtWidgets.QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
 
-        gr = QtWidgets.QGroupBox("Rules")
+        gr = QtWidgets.QGroupBox(_tr("Rules"))
         gl = QtWidgets.QVBoxLayout(gr)
         self._tree = QtWidgets.QTreeWidget()
         self._tree.setHeaderHidden(True)
         self._tree.itemSelectionChanged.connect(self._on_tree_selected)
         gl.addWidget(self._tree, 1)
         grid = QtWidgets.QGridLayout()
-        btns = (("Up", lambda: self.move_rule(-1)), ("Down", lambda: self.move_rule(1)),
-                ("Delete", self.delete_selected),
-                ("Into loop...", lambda: self.wrap_selected("repeat")),
-                ("Into condition...", lambda: self.wrap_selected("if")),
-                ("Unwrap", self.unwrap_selected))
+        btns = ((_tr("Up"), lambda: self.move_rule(-1)), (_tr("Down"), lambda: self.move_rule(1)),
+                (_tr("Delete"), self.delete_selected),
+                (_tr("Into loop..."), lambda: self.wrap_selected("repeat")),
+                (_tr("Into condition..."), lambda: self.wrap_selected("if")),
+                (_tr("Unwrap"), self.unwrap_selected))
         for k, (text, fn) in enumerate(btns):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(fn)
@@ -398,21 +400,21 @@ class TemplateDesigner(QtWidgets.QWidget):
         gl.addLayout(grid)
         v.addWidget(gr, 3)
 
-        self._editor_box = QtWidgets.QGroupBox("Selected rule")
+        self._editor_box = QtWidgets.QGroupBox(_tr("Selected rule"))
         el = QtWidgets.QVBoxLayout(self._editor_box)
         self._stack = QtWidgets.QStackedWidget()
-        self._stack.addWidget(QtWidgets.QLabel("Select a rule or a point."))
+        self._stack.addWidget(QtWidgets.QLabel(_tr("Select a rule or a point.")))
         self._stack.addWidget(self._point_form())
         self._stack.addWidget(self._shape_form())
         self._stack.addWidget(self._repeat_form())
         self._stack.addWidget(self._if_form())
         el.addWidget(self._stack)
-        self._btn_apply = QtWidgets.QPushButton("Apply")
+        self._btn_apply = QtWidgets.QPushButton(_tr("Apply"))
         self._btn_apply.clicked.connect(self.apply_editor)
         el.addWidget(self._btn_apply)
         v.addWidget(self._editor_box, 0)
 
-        gpr = QtWidgets.QGroupBox("Problems")
+        gpr = QtWidgets.QGroupBox(_tr("Problems"))
         pl = QtWidgets.QVBoxLayout(gpr)
         self._problems = QtWidgets.QListWidget()
         pl.addWidget(self._problems)
@@ -428,23 +430,23 @@ class TemplateDesigner(QtWidgets.QWidget):
     def _point_form(self):
         w = QtWidgets.QWidget()
         f = QtWidgets.QFormLayout(w)
-        self._pf_name = self._line("Name; {expr} fields work inside loops, e.g. R{i+1}")
-        f.addRow("Name", self._pf_name)
-        self._pf_mode = QtWidgets.QComboBox()
+        self._pf_name = self._line(_tr("Name; {expr} fields work inside loops, e.g. R{i+1}"))
+        f.addRow(_tr("Name"), self._pf_name)
+        self._pf_mode = _combo()
         self._pf_mode.addItems(["From a point", "Absolute"])
         self._pf_mode.currentIndexChanged.connect(self._pf_mode_changed)
-        f.addRow("Placed", self._pf_mode)
-        self._pf_from = QtWidgets.QComboBox()
+        f.addRow(_tr("Placed"), self._pf_mode)
+        self._pf_from = _combo()
         self._pf_from.setEditable(True)
-        self._pf_from.setToolTip("Point it hangs on (empty = the origin: the profile point)")
-        f.addRow("From", self._pf_from)
-        tip = "Number or expression of parameters, s, grade, z, loop variables"
+        self._pf_from.setToolTip(_tr("Point it hangs on (empty = the origin: the profile point)"))
+        f.addRow(_tr("From"), self._pf_from)
+        tip = _tr("Number or expression of parameters, s, grade, z, loop variables")
         self._pf_dn = self._line(tip)
         self._pf_dz = self._line(tip)
-        self._pf_slope = self._line("Adds slope * dn to dz (e.g. -cross)")
-        f.addRow("dn (+ right)", self._pf_dn)
-        f.addRow("dz (+ up)", self._pf_dz)
-        f.addRow("slope", self._pf_slope)
+        self._pf_slope = self._line(_tr("Adds slope * dn to dz (e.g. -cross)"))
+        f.addRow(_tr("dn (+ right)"), self._pf_dn)
+        f.addRow(_tr("dz (+ up)"), self._pf_dz)
+        f.addRow(_tr("slope"), self._pf_slope)
         self._pf_n = self._line(tip)
         self._pf_z = self._line(tip)
         f.addRow("n", self._pf_n)
@@ -463,32 +465,32 @@ class TemplateDesigner(QtWidgets.QWidget):
         w = QtWidgets.QWidget()
         f = QtWidgets.QFormLayout(w)
         self._sf_name = self._line()
-        f.addRow("Name", self._sf_name)
-        self._sf_kind = QtWidgets.QComboBox()
+        f.addRow(_tr("Name"), self._sf_name)
+        self._sf_kind = _combo()
         self._sf_kind.addItems(list(AS.SHAPE_KINDS))
-        f.addRow("Kind", self._sf_kind)
-        self._sf_points = self._line("Point names in order, separated by commas")
-        f.addRow("Points", self._sf_points)
-        self._sf_fill = self._line("Material / fill name (e.g. Asphalt)")
-        f.addRow("Fill", self._sf_fill)
-        self._sf_props = self._line('JSON, e.g. {"Layer": "Base course"}')
-        f.addRow("Properties", self._sf_props)
+        f.addRow(_tr("Kind"), self._sf_kind)
+        self._sf_points = self._line(_tr("Point names in order, separated by commas"))
+        f.addRow(_tr("Points"), self._sf_points)
+        self._sf_fill = self._line(_tr("Material / fill name (e.g. Asphalt)"))
+        f.addRow(_tr("Fill"), self._sf_fill)
+        self._sf_props = self._line(_tr('JSON, e.g. {"Layer": "Base course"}'))
+        f.addRow(_tr("Properties"), self._sf_props)
         return w
 
     def _repeat_form(self):
         w = QtWidgets.QWidget()
         f = QtWidgets.QFormLayout(w)
-        self._rf_count = self._line("How many times (number or expression)")
-        f.addRow("Repeat", self._rf_count)
-        self._rf_var = self._line("Loop variable: 0, 1, ... inside the loop")
-        f.addRow("Variable", self._rf_var)
+        self._rf_count = self._line(_tr("How many times (number or expression)"))
+        f.addRow(_tr("Repeat"), self._rf_count)
+        self._rf_var = self._line(_tr("Loop variable: 0, 1, ... inside the loop"))
+        f.addRow(_tr("Variable"), self._rf_var)
         return w
 
     def _if_form(self):
         w = QtWidgets.QWidget()
         f = QtWidgets.QFormLayout(w)
         self._if_cond = self._line("e.g. grade > 0.04 or lanes >= 3")
-        f.addRow("Condition", self._if_cond)
+        f.addRow(_tr("Condition"), self._if_cond)
         return w
 
     def showEvent(self, event):
@@ -561,9 +563,9 @@ class TemplateDesigner(QtWidgets.QWidget):
             QtCore.QTimer.singleShot(0, self.fit)
 
     def _update_caption(self):
-        mode = "Build" if self.mode == MODE_BUILD else "Check behaviour"
+        mode = _tr("Build") if self.mode == MODE_BUILD else _tr("Check behaviour")
         self._caption.setText("%s  -  %s%s" % (self.template.Label, mode,
-                                               "  (not saved)" if self.dirty else ""))
+                                               _tr("  (not saved)") if self.dirty else ""))
         self._act_undo.setEnabled(bool(self._undo))
         self._act_redo.setEnabled(bool(self._redo))
 
@@ -586,10 +588,10 @@ class TemplateDesigner(QtWidgets.QWidget):
         self.refresh()
         if mode == MODE_CHECK:
             bad = sum(1 for c in self.case_results if c["problems"])
-            self.set_status("%d case(s), %d with problems. Tab = back to Build."
+            self.set_status(_tr("%d case(s), %d with problems. Tab = back to Build.")
                             % (len(self.case_results), bad))
         else:
-            self.set_status("Build. Tab = check the behaviour.")
+            self.set_status(_tr("Build. Tab = check the behaviour."))
 
     def toggle_mode(self):
         self.set_mode(MODE_BUILD if self.mode == MODE_CHECK else MODE_CHECK)
@@ -601,8 +603,8 @@ class TemplateDesigner(QtWidgets.QWidget):
         if act is not None:
             act.setChecked(True)
         hints = {
-            TOOL_SELECT: "Click a point to select it, click again and drag to move it.",
-            TOOL_POINT: "Click on empty space to add a point (it hangs on the selected point).",
+            TOOL_SELECT: _tr("Click a point to select it, click again and drag to move it."),
+            TOOL_POINT: _tr("Click on empty space to add a point (it hangs on the selected point)."),
         }
         self.set_status(hints.get(tool, "Click the points of the %s in order; click the first one "
                                          "to close, Enter / right button finishes." % SHAPE_TOOLS.get(tool, "")))
@@ -623,11 +625,11 @@ class TemplateDesigner(QtWidgets.QWidget):
         self._fill_editor()
         self.redraw()
         if src and src.get("loop"):
-            self.set_status("%s is made by a loop: edit the rule in the tree." % name)
+            self.set_status(_tr("%s is made by a loop: edit the rule in the tree.") % name)
         elif name in self.result["points"]:
             n, dz = self.result["points"][name]
-            self.set_status("%s: n = %.3f, dz = %.3f%s" % (
-                name, n, dz, ("  (hangs on %s)" % self.result["links"][name])
+            self.set_status(_tr("%s: n = %.3f, dz = %.3f%s") % (
+                name, n, dz, (_tr("  (hangs on %s)") % self.result["links"][name])
                 if name in self.result["links"] else ""))
 
     def select_path(self, path):
@@ -671,7 +673,7 @@ class TemplateDesigner(QtWidgets.QWidget):
         new, path = TE.add_rule(self.asm, step, where)
         self.selected_path = path
         self.sel_point = name
-        self.push(new, "Point %s%s" % (name, (" hangs on %s" % anchor) if anchor else " (absolute)"))
+        self.push(new, _tr("Point %s%s") % (name, (_tr(" hangs on %s") % anchor) if anchor else " (absolute)"))
         return name
 
     def drag_point(self, name, n, dz):
@@ -687,14 +689,14 @@ class TemplateDesigner(QtWidgets.QWidget):
     def _locked_text(name, locked):
         if not locked:
             return "%s moved." % name
-        return "%s moved; %s %s an expression and stayed." % (
+        return _tr("%s moved; %s %s an expression and stayed.") % (
             name, " and ".join(locked), "is" if len(locked) == 1 else "are")
 
     def finish_shape(self):
         kind = SHAPE_TOOLS.get(self.tool, "Solid")
         need = 2 if kind == "Surface" else 3
         if len(self._picks) < need:
-            self.set_status("A %s needs at least %d points." % (kind.lower(), need))
+            self.set_status(_tr("A %s needs at least %d points.") % (kind.lower(), need))
             return False
         base = {"Solid": "Body", "Shell": "Shell", "Surface": "Surface"}[kind]
         name = TE.unique_name(TE.shape_names(self.asm), base)
@@ -712,7 +714,7 @@ class TemplateDesigner(QtWidgets.QWidget):
     def delete_selected(self, confirm=True):
         path = self.selected_path
         if path is None or isinstance(path[-1], str):
-            self.set_status("Select a rule to delete.")
+            self.set_status(_tr("Select a rule to delete."))
             return
         st = TE.get(self.asm, path)
         if TE.rule_kind(st) == "point":
@@ -720,15 +722,15 @@ class TemplateDesigner(QtWidgets.QWidget):
             if deps and confirm:
                 text = "\n".join(TE.step_label(s) for _p, s in deps[:12])
                 ans = QtWidgets.QMessageBox.question(
-                    self, "Delete point",
-                    "These rules use %s and will report errors:\n\n%s\n\nDelete anyway?" % (st["point"], text))
+                    self, _tr("Delete point"),
+                    _tr("These rules use %s and will report errors:\n\n%s\n\nDelete anyway?") % (st["point"], text))
                 if ans != QtWidgets.QMessageBox.Yes:
                     return
         new = TE.delete_rule(self.asm, path)
         self.selected_path = None
         self.sel_point = None
         self.sel_shape = None
-        self.push(new, "Deleted: %s" % TE.step_label(st))
+        self.push(new, _tr("Deleted: %s") % TE.step_label(st))
 
     def move_rule(self, delta):
         path = self.selected_path
@@ -736,24 +738,24 @@ class TemplateDesigner(QtWidgets.QWidget):
             return
         new, np_ = TE.move_rule(self.asm, path, delta)
         self.selected_path = np_
-        self.push(new, "Order changed (rules are evaluated top to bottom).")
+        self.push(new, _tr("Order changed (rules are evaluated top to bottom)."))
 
     def wrap_selected(self, kind, expr=None):
         path = self.selected_path
         if path is None or isinstance(path[-1], str):
-            self.set_status("Select a rule first.")
+            self.set_status(_tr("Select a rule first."))
             return
         if expr is None:
-            label = "How many times (number or expression):" if kind == "repeat" else \
-                "Condition (e.g. grade > 0.04):"
-            expr, ok = QtWidgets.QInputDialog.getText(self, "Into loop" if kind == "repeat" else "Into condition",
+            label = _tr("How many times (number or expression):") if kind == "repeat" else \
+                _tr("Condition (e.g. grade > 0.04):")
+            expr, ok = QtWidgets.QInputDialog.getText(self, _tr("Into loop") if kind == "repeat" else _tr("Into condition"),
                                                       label, text="2" if kind == "repeat" else "grade > 0")
             if not ok or not expr.strip():
                 return
             expr = _parse(expr)
         new, cp = TE.wrap(self.asm, path, kind, expr)
         self.selected_path = cp
-        self.push(new, "Wrapped.")
+        self.push(new, _tr("Wrapped."))
 
     def unwrap_selected(self):
         path = self.selected_path
@@ -765,7 +767,7 @@ class TemplateDesigner(QtWidgets.QWidget):
             self.set_status(str(e))
             return
         self.selected_path = None
-        self.push(new, "Unwrapped.")
+        self.push(new, _tr("Unwrapped."))
 
     # ============================================================ parameters
     def _fill_params(self):
@@ -802,9 +804,9 @@ class TemplateDesigner(QtWidgets.QWidget):
         users = TE.param_users(self.asm, name)
         if users:
             labels = [TE.step_label(TE.get(self.asm, p)) for p in users[:6]]
-            self._param_users.setText("Used by: " + "; ".join(labels))
+            self._param_users.setText(_tr("Used by: ") + "; ".join(labels))
         else:
-            self._param_users.setText("Not used by any rule yet.")
+            self._param_users.setText(_tr("Not used by any rule yet."))
 
     def _on_param_edited(self, item):
         if self._filling:
@@ -831,7 +833,7 @@ class TemplateDesigner(QtWidgets.QWidget):
             self.set_status(str(e))
             QtCore.QTimer.singleShot(0, self._fill_params)
             return
-        self.push(new, "Parameter %s changed." % name)
+        self.push(new, _tr("Parameter %s changed.") % name)
 
     def add_param(self, name=None, value=1.0):
         name = name or TE.unique_name((self.asm.get("params") or {}).keys(), "p")
@@ -840,7 +842,7 @@ class TemplateDesigner(QtWidgets.QWidget):
         except TE.EditError as e:
             self.set_status(str(e))
             return
-        self.push(new, "Parameter %s added: use it in dn / dz / slope / at of the rules." % name)
+        self.push(new, _tr("Parameter %s added: use it in dn / dz / slope / at of the rules.") % name)
 
     def delete_param(self):
         name = self._current_param()
@@ -849,11 +851,11 @@ class TemplateDesigner(QtWidgets.QWidget):
         users = TE.param_users(self.asm, name)
         if users:
             ans = QtWidgets.QMessageBox.question(
-                self, "Delete parameter",
-                "%d rule(s) use %s and will report errors. Delete anyway?" % (len(users), name))
+                self, _tr("Delete parameter"),
+                _tr("%d rule(s) use %s and will report errors. Delete anyway?") % (len(users), name))
             if ans != QtWidgets.QMessageBox.Yes:
                 return
-        self.push(TE.delete_param(self.asm, name), "Parameter %s deleted." % name)
+        self.push(TE.delete_param(self.asm, name), _tr("Parameter %s deleted.") % name)
 
     # ============================================================ situation / cases
     def _on_situation(self, _v=None):
@@ -922,27 +924,27 @@ class TemplateDesigner(QtWidgets.QWidget):
                     ov[k] = float(v.strip())
                 c["overrides"] = ov
         except ValueError as e:
-            self.set_status("Case: %s" % e)
+            self.set_status(_tr("Case: %s") % e)
             QtCore.QTimer.singleShot(0, self._fill_cases)
             return
-        self.push(TE.set_cases(self.asm, cases), "Case changed.")
+        self.push(TE.set_cases(self.asm, cases), _tr("Case changed."))
 
     def add_case(self):
         cases = TE.get_cases(self.asm)
         cases.append({"label": "case %d" % (len(cases) + 1),
                       "context": dict(self.context), "overrides": {}})
         self.sel_case = len(cases) - 1
-        self.push(TE.set_cases(self.asm, cases), "Case added.")
+        self.push(TE.set_cases(self.asm, cases), _tr("Case added."))
 
     def delete_case(self):
         cases = TE.get_cases(self.asm)
         r = self._cases.currentRow()
         if 0 <= r < len(cases):
             del cases[r]
-            self.push(TE.set_cases(self.asm, cases), "Case deleted.")
+            self.push(TE.set_cases(self.asm, cases), _tr("Case deleted."))
 
     def default_cases(self):
-        self.push(TE.set_cases(self.asm, []), "Default cases: grades -6 / 0 / +6 %, every parameter range.")
+        self.push(TE.set_cases(self.asm, []), _tr("Default cases: grades -6 / 0 / +6 %, every parameter range."))
 
     # ============================================================ tree
     def _fill_tree(self):
@@ -960,7 +962,7 @@ class TemplateDesigner(QtWidgets.QWidget):
                     kind = TE.rule_kind(st)
                     if kind in ("point", "shape") and json.dumps(path) not in built:
                         it.setForeground(0, QBrush(QColor(150, 150, 150)))
-                        it.setToolTip(0, "Not built in this situation (condition off or an error)")
+                        it.setToolTip(0, _tr("Not built in this situation (condition off or an error)"))
                     (parent.addChild(it) if parent is not None else self._tree.addTopLevelItem(it))
                     if kind == "repeat":
                         add(it, st.get("steps", []), path + ["steps"])
@@ -1113,7 +1115,7 @@ class TemplateDesigner(QtWidgets.QWidget):
         except TE.EditError as e:
             self.set_status(str(e))
             return
-        self.push(asm, "Rule changed.")
+        self.push(asm, _tr("Rule changed."))
 
     # ============================================================ problems
     def _fill_problems(self):
@@ -1125,14 +1127,14 @@ class TemplateDesigner(QtWidgets.QWidget):
                     it.setForeground(QBrush(COLOR_FAIL))
                     self._problems.addItem(it)
             if not self._problems.count():
-                self._problems.addItem("All %d cases build without problems." % len(self.case_results))
+                self._problems.addItem(_tr("All %d cases build without problems.") % len(self.case_results))
             return
         for p in self.problems:
             it = QtWidgets.QListWidgetItem(p)
             it.setForeground(QBrush(COLOR_FAIL))
             self._problems.addItem(it)
         if not self.problems:
-            self._problems.addItem("No problems.")
+            self._problems.addItem(_tr("No problems."))
 
     # ============================================================ drawing
     def _vexag(self):
@@ -1354,7 +1356,7 @@ class TemplateDesigner(QtWidgets.QWidget):
                 self.finish_shape()
                 return
             if hit in self._picks:
-                self.set_status("%s is already in the outline." % hit)
+                self.set_status(_tr("%s is already in the outline.") % hit)
                 return
             self._picks.append(hit)
         else:
@@ -1364,8 +1366,8 @@ class TemplateDesigner(QtWidgets.QWidget):
             self.selected_path = None
             name = self.add_point_at(n, dz, ortho=shift)
             self._picks.append(name)
-        self.set_status("%s: %s  (click the first point to close, Enter / right button finishes, "
-                        "Esc cancels)" % (kind, ", ".join(self._picks)))
+        self.set_status(_tr("%s: %s  (click the first point to close, Enter / right button finishes, "
+                        "Esc cancels)") % (kind, ", ".join(self._picks)))
         self.redraw()
 
     def _on_press(self, event, x, y):
@@ -1381,7 +1383,7 @@ class TemplateDesigner(QtWidgets.QWidget):
         if (hit is not None and hit == self.sel_point and self.tool in (TOOL_SELECT, TOOL_POINT)):
             src = self.result["sources"].get(hit) or {}
             if src.get("loop"):
-                self.set_status("%s is made by a loop: edit its rule in the tree." % hit)
+                self.set_status(_tr("%s is made by a loop: edit its rule in the tree.") % hit)
                 return True
             self._drag = {"name": hit, "result": self.result, "asm": self.asm,
                           "pos": event.pos(), "moved": False, "new": None}
@@ -1415,8 +1417,8 @@ class TemplateDesigner(QtWidgets.QWidget):
                 return
             d["new"], d["locked"] = new, locked
             self.redraw(AS.evaluate(new, self.context))
-            self.set_status("%s -> n %.2f, dz %.2f%s" % (
-                d["name"], n, dz, ("   (%s fixed by an expression)" % ", ".join(locked)) if locked else ""))
+            self.set_status(_tr("%s -> n %.2f, dz %.2f%s") % (
+                d["name"], n, dz, (_tr("   (%s fixed by an expression)") % ", ".join(locked)) if locked else ""))
             return
         if self._picks:
             self.redraw()
@@ -1444,10 +1446,10 @@ class TemplateDesigner(QtWidgets.QWidget):
             elif self._picks:
                 self._picks = []
                 self.redraw()
-                self.set_status("Outline cancelled.")
+                self.set_status(_tr("Outline cancelled."))
             elif self.sel_point is not None or self.selected_path is not None:
                 self.clear_selection()
-                self.set_status("Nothing selected: the next point is absolute.")
+                self.set_status(_tr("Nothing selected: the next point is absolute."))
             elif self.tool != TOOL_SELECT:
                 self.set_tool(TOOL_SELECT)
             return True
@@ -1469,28 +1471,28 @@ class TemplateDesigner(QtWidgets.QWidget):
         secs = [o for o in doc.Objects if "Content" in getattr(o, "PropertiesList", [])
                 and M.parse_content(o.Content)]
         if not secs:
-            QtWidgets.QMessageBox.information(self, "Import figures",
-                                              "No cross section of the document has figures drawn in it.")
+            QtWidgets.QMessageBox.information(self, _tr("Import figures"),
+                                              _tr("No cross section of the document has figures drawn in it."))
             return
         dlg = QtWidgets.QDialog(self)
-        dlg.setWindowTitle("Import figures from a cross section")
+        dlg.setWindowTitle(_tr("Import figures from a cross section"))
         v = QtWidgets.QVBoxLayout(dlg)
-        combo = QtWidgets.QComboBox()
+        combo = _combo()
         for s in secs:
             combo.addItem(s.Label)
         v.addWidget(combo)
         lst = QtWidgets.QListWidget()
         v.addWidget(lst)
-        note = QtWidgets.QLabel("dz is measured from the axis elevation at the section; "
+        note = QtWidgets.QLabel(_tr("dz is measured from the axis elevation at the section; "
                                 "n from the axis. The points are absolute - make them "
-                                "hang on each other and use parameters afterwards.")
+                                "hang on each other and use parameters afterwards."))
         note.setWordWrap(True)
         v.addWidget(note)
 
         def fill(_i=0):
             lst.clear()
             for f in M.parse_content(secs[combo.currentIndex()].Content):
-                it = QtWidgets.QListWidgetItem("%s (%s, %d points)" % (f["name"] or "Figure %d" % f["id"],
+                it = QtWidgets.QListWidgetItem("%s (%s, %d points)" % (f["name"] or _tr("Figure %d") % f["id"],
                                                                      f["kind"], len(f["pts"])))
                 it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
                 it.setCheckState(Qt.Checked)
@@ -1531,12 +1533,12 @@ class TemplateDesigner(QtWidgets.QWidget):
         self._touch()
         from InfraSolids import SectionTemplate as ST
         n = len(ST.users(self.template))
-        self.set_status("Saved.%s" % ((" %d solid(s) rebuilt." % n) if n else ""))
+        self.set_status(_tr("Saved.%s") % ((_tr(" %d solid(s) rebuilt.") % n) if n else ""))
 
     def closeEvent(self, event):
         if self.dirty:
             ans = QtWidgets.QMessageBox.question(
-                self, "Template designer", "Save the changes of %s?" % self.template.Label,
+                self, _tr("Template designer"), _tr("Save the changes of %s?") % self.template.Label,
                 QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard | QtWidgets.QMessageBox.Cancel)
             if ans == QtWidgets.QMessageBox.Cancel:
                 event.ignore()
@@ -1599,7 +1601,7 @@ def open_designer(template):
     if mdi is not None:
         sub = mdi.addSubWindow(w)
         sub.setAttribute(Qt.WA_DeleteOnClose, True)
-        sub.setWindowTitle("Template: %s" % template.Label)
+        sub.setWindowTitle(_tr("Template: %s") % template.Label)
         sub.show()
         w.show()
         mdi.setActiveSubWindow(sub)

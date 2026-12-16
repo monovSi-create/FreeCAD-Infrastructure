@@ -13,6 +13,8 @@
 # in step. Everything else goes to the JSON property StyleDetail
 # (AlignmentStyle.parse_detail / detail_to_json).
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import json
 
 import FreeCAD as App
@@ -56,7 +58,7 @@ class _ColorField(QtWidgets.QWidget):
     def _pick(self):
         c = self._rgb or (0.4, 0.4, 0.4)
         start = QtGui.QColor(*[int(round(v * 255)) for v in c])
-        chosen = QtWidgets.QColorDialog.getColor(start, self, "Colour")
+        chosen = QtWidgets.QColorDialog.getColor(start, self, _tr("Colour"))
         if chosen.isValid():
             self._rgb = (chosen.redF(), chosen.greenF(), chosen.blueF())
             self.auto.setChecked(False)
@@ -83,19 +85,19 @@ class _KindTab(QtWidgets.QWidget):
         lay = QtWidgets.QVBoxLayout(self)
 
         # ------------------------------------------------------- tick
-        tick = QtWidgets.QGroupBox("Tick")
+        tick = QtWidgets.QGroupBox(_tr("Tick"))
         f = QtWidgets.QFormLayout(tick)
         self.tick_show = None
         if kind == "major":
-            self.tick_show = QtWidgets.QCheckBox("Show ticks")
+            self.tick_show = QtWidgets.QCheckBox(_tr("Show ticks"))
             self.tick_show.setChecked(bool(style["ShowMajorTicks"]))
             f.addRow(self.tick_show)
         elif kind == "minor":
-            self.tick_show = QtWidgets.QCheckBox("Show ticks")
+            self.tick_show = QtWidgets.QCheckBox(_tr("Show ticks"))
             self.tick_show.setChecked(bool(style["ShowMinorTicks"]))
             f.addRow(self.tick_show)
         else:
-            self.tick_show = QtWidgets.QCheckBox("Show start / end marks")
+            self.tick_show = QtWidgets.QCheckBox(_tr("Show start / end marks"))
             self.tick_show.setChecked(bool(style["ShowEndMarks"]))
             f.addRow(self.tick_show)
         if kind == "major":
@@ -106,90 +108,90 @@ class _KindTab(QtWidgets.QWidget):
             length = d["tick_length"] if d["tick_length"] is not None else \
                 2.0 * max(style["MajorTickLength"], 4.0)
         self.length = _spin(0.1, 1000.0, length, 2, " m")
-        f.addRow("Length", self.length)
+        f.addRow(_tr("Length"), self.length)
         self.tick_color = _ColorField(d["tick_color"], "line colour")
-        f.addRow("Colour", self.tick_color)
+        f.addRow(_tr("Colour"), self.tick_color)
         self.width = _spin(0.1, 50.0, d["tick_width"], 1, " px")
-        f.addRow("Width", self.width)
-        self.ttype = QtWidgets.QComboBox()
+        f.addRow(_tr("Width"), self.width)
+        self.ttype = _combo()
         self.ttype.addItems(AS.LINE_STYLES)
         self.ttype.setCurrentText(d["tick_type"])
-        f.addRow("Line type", self.ttype)
-        self.tside = QtWidgets.QComboBox()
+        f.addRow(_tr("Line type"), self.ttype)
+        self.tside = _combo()
         self.tside.addItems(AS.TICK_SIDES)
         self.tside.setCurrentText(d["tick_side"])
-        self.tside.setToolTip("Both: centred on the axis. Left / Right: the "
-                              "whole length on that side")
-        f.addRow("Side", self.tside)
+        self.tside.setToolTip(_tr("Both: centred on the axis. Left / Right: the "
+                              "whole length on that side"))
+        f.addRow(_tr("Side"), self.tside)
         lay.addWidget(tick)
 
         # ------------------------------------------------------- text
-        text = QtWidgets.QGroupBox("Text")
+        text = QtWidgets.QGroupBox(_tr("Text"))
         g = QtWidgets.QFormLayout(text)
-        tip = ("Template. Fields: {name} {pk} {rest} {s}" + chr(10) +
-               "Example: PK {pk}+{rest:05.2f}")
+        tip = (_tr("Template. Fields: {name} {pk} {rest} {s}") + chr(10) +
+               _tr("Example: PK {pk}+{rest:05.2f}"))
         self.text_show = None
         if kind == "major":
-            self.text_show = QtWidgets.QCheckBox("Show text")
+            self.text_show = QtWidgets.QCheckBox(_tr("Show text"))
             self.text_show.setChecked(bool(style["ShowLabels"]
                                            if d["show_text"] is None else d["show_text"]))
             g.addRow(self.text_show)
             fmt = style["LabelFormat"] if d["text_format"] is None else d["text_format"]
         elif kind == "minor":
-            self.text_show = QtWidgets.QCheckBox("Show text")
+            self.text_show = QtWidgets.QCheckBox(_tr("Show text"))
             self.text_show.setChecked(bool(d["show_text"]))
             g.addRow(self.text_show)
             fmt = style["LabelFormat"] if d["text_format"] is None else d["text_format"]
         else:
             fmt = style["StartText" if kind == "start" else "EndText"]
         self.fmt = QtWidgets.QLineEdit(fmt)
-        self.fmt.setToolTip(tip + (chr(10) + "(empty text = nothing is drawn)"
+        self.fmt.setToolTip(tip + (chr(10) + _tr("(empty text = nothing is drawn)")
                                    if kind in ("start", "end") else ""))
-        g.addRow("Text", self.fmt)
+        g.addRow(_tr("Text"), self.fmt)
         self.every = None
         if kind == "major":
             self.every = QtWidgets.QSpinBox()
             self.every.setRange(1, 1000)
             self.every.setValue(d["text_every"])
-            self.every.setToolTip("Label every N-th major tick")
-            g.addRow("Every N-th tick", self.every)
+            self.every.setToolTip(_tr("Label every N-th major tick"))
+            g.addRow(_tr("Every N-th tick"), self.every)
         self.font = QtWidgets.QFontComboBox()
         self.font.setCurrentFont(QtGui.QFont(d["font"]))
-        g.addRow("Font", self.font)
+        g.addRow(_tr("Font"), self.font)
         self.size = _spin(1.0, 200.0, d["font_size"], 1, " pt")
-        g.addRow("Size", self.size)
+        g.addRow(_tr("Size"), self.size)
         style_row = QtWidgets.QHBoxLayout()
-        self.bold = QtWidgets.QCheckBox("Bold")
+        self.bold = QtWidgets.QCheckBox(_tr("Bold"))
         self.bold.setChecked(d["bold"])
-        self.italic = QtWidgets.QCheckBox("Italic")
+        self.italic = QtWidgets.QCheckBox(_tr("Italic"))
         self.italic.setChecked(d["italic"])
-        self.underline = QtWidgets.QCheckBox("Underline")
+        self.underline = QtWidgets.QCheckBox(_tr("Underline"))
         self.underline.setChecked(d["underline"])
         for w in (self.bold, self.italic, self.underline):
             style_row.addWidget(w)
-        g.addRow("Style", style_row)
+        g.addRow(_tr("Style"), style_row)
         self.text_color = _ColorField(d["text_color"], "default")
-        g.addRow("Colour", self.text_color)
+        g.addRow(_tr("Colour"), self.text_color)
         self.angle = _spin(-360.0, 360.0, d["angle"], 1, " deg")
-        self.angle.setToolTip("Counter-clockwise")
-        g.addRow("Angle", self.angle)
-        self.ref = QtWidgets.QComboBox()
+        self.angle.setToolTip(_tr("Counter-clockwise"))
+        g.addRow(_tr("Angle"), self.angle)
+        self.ref = _combo()
         self.ref.addItems(AS.ANGLE_REFS)
         self.ref.setCurrentText(d["angle_ref"])
-        self.ref.setToolTip("Sheet: the angle is measured against the screen "
+        self.ref.setToolTip(_tr("Sheet: the angle is measured against the screen "
                             "(0 = horizontal text).\nAlignment: against the "
                             "direction of the alignment (0 = along it, 90 = "
-                            "across).")
-        g.addRow("Angle against", self.ref)
+                            "across)."))
+        g.addRow(_tr("Angle against"), self.ref)
         self.offset = _spin(0.0, 1000.0, d["text_offset"] or 0.0, 2, " m")
         self.offset.setSpecialValueText("auto")
-        self.offset.setToolTip("Distance of the text from the axis (auto = "
-                               "beside the tick)")
-        g.addRow("Offset", self.offset)
-        self.tx_side = QtWidgets.QComboBox()
+        self.offset.setToolTip(_tr("Distance of the text from the axis (auto = "
+                               "beside the tick)"))
+        g.addRow(_tr("Offset"), self.offset)
+        self.tx_side = _combo()
         self.tx_side.addItems(AS.TEXT_SIDES)
         self.tx_side.setCurrentText(d["text_side"])
-        g.addRow("Side", self.tx_side)
+        g.addRow(_tr("Side"), self.tx_side)
         lay.addWidget(text)
         lay.addStretch(1)
 
@@ -226,15 +228,15 @@ class StyleDialog(QtWidgets.QDialog):
 
     def __init__(self, alignment, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Display settings - %s" % alignment.Label)
+        self.setWindowTitle(_tr("Display settings - %s") % alignment.Label)
         self._obj = alignment
         style = AS.read_style(alignment)
         lay = QtWidgets.QVBoxLayout(self)
         self._tabs = QtWidgets.QTabWidget()
         self._kinds = {}
-        for kind, title in (("major", "Major stations"),
-                            ("minor", "Intermediate"),
-                            ("start", "Start"), ("end", "End")):
+        for kind, title in (("major", _tr("Major stations")),
+                            ("minor", _tr("Intermediate")),
+                            ("start", _tr("Start")), ("end", _tr("End"))):
             tab = _KindTab(kind, alignment, style)
             scroll = QtWidgets.QScrollArea()
             scroll.setWidgetResizable(True)
@@ -279,4 +281,4 @@ class StyleDialog(QtWidgets.QDialog):
             obj.Document.recompute()
         except Exception as e:
             App.Console.PrintError("[StyleDialog] %s" % str(e) + chr(10))
-            QtWidgets.QMessageBox.warning(self, "Display settings", str(e))
+            QtWidgets.QMessageBox.warning(self, _tr("Display settings"), str(e))

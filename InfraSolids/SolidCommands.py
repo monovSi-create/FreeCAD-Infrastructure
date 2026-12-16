@@ -9,6 +9,8 @@
 # Parameters stay editable afterwards in the property panel (the objects are
 # parametric: they recompute when the alignment or profile changes).
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import os
 
 import FreeCAD as App
@@ -51,9 +53,9 @@ def _show_in_tree(obj):
 class _ExtrudeDialog(QtWidgets.QDialog):
     def __init__(self, profile, have_shape, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Extrude along profile")
+        self.setWindowTitle(_tr("Extrude along profile"))
         form = QtWidgets.QFormLayout(self)
-        form.addRow(QtWidgets.QLabel("Profile: <b>%s</b>" % profile.Label))
+        form.addRow(QtWidgets.QLabel(_tr("Profile: <b>%s</b>") % profile.Label))
         start = float(profile.ParentAxis.StartStation)
         total = float(profile.ParentAxis.TotalLength)
         self.station = _spin(start + 0.5 * total)
@@ -61,19 +63,19 @@ class _ExtrudeDialog(QtWidgets.QDialog):
         self.height = _spin(1.0, 0.001, 1e6)
         self.top = _spin(0.0)
         if have_shape:
-            form.addRow("Station of the section shape", self.station)
+            form.addRow(_tr("Station of the section shape"), self.station)
         else:
-            form.addRow("Width", self.width)
-            form.addRow("Height", self.height)
-            form.addRow("Top is above the profile by", self.top)
+            form.addRow(_tr("Width"), self.width)
+            form.addRow(_tr("Height"), self.height)
+            form.addRow(_tr("Top is above the profile by"), self.top)
         self.step = _spin(5.0, 0.25, 1000.0)
-        form.addRow("Section spacing", self.step)
-        self.orient = QtWidgets.QComboBox()
+        form.addRow(_tr("Section spacing"), self.step)
+        self.orient = _combo()
         self.orient.addItems(["Vertical", "Normal"])
-        self.orient.setToolTip("Vertical: the section stays in a vertical "
+        self.orient.setToolTip(_tr("Vertical: the section stays in a vertical "
                                "plane (road convention). Normal: perpendicular "
-                               "to the sloped profile.")
-        form.addRow("Section plane", self.orient)
+                               "to the sloped profile."))
+        form.addRow(_tr("Section plane"), self.orient)
         box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         box.accepted.connect(self.accept)
@@ -85,12 +87,12 @@ class Cmd_ExtrudeAlongProfile:
     def GetResources(self):
         return {
             "Pixmap": os.path.join(_icons_dir(), "create_profile.svg"),
-            "MenuText": "Extrude Along Profile...",
-            "ToolTip": ("Build a solid by moving a cross-section along the "
+            "MenuText": _tr("Extrude Along Profile..."),
+            "ToolTip": (_tr("Build a solid by moving a cross-section along the "
                         "selected profile in space.\nSelect a Profile; "
                         "optionally also a closed planar shape (sketch, "
                         "polygon) placed at a station of the profile - that "
-                        "shape becomes the section."),
+                        "shape becomes the section.")),
         }
 
     def IsActive(self):
@@ -123,7 +125,7 @@ class Cmd_ExtrudeAlongProfile:
                                      % (obj.Label, float(obj.Volume3D)))
         except Exception as e:
             App.Console.PrintError("[Solids] Extrude failed: %s\n" % str(e))
-            QtWidgets.QMessageBox.warning(None, "Extrude along profile", str(e))
+            QtWidgets.QMessageBox.warning(None, _tr("Extrude along profile"), str(e))
 
 
 # -------------------------------------------------------------------------
@@ -133,23 +135,23 @@ class Cmd_ExtrudeAlongProfile:
 class _ArrayDialog(QtWidgets.QDialog):
     def __init__(self, source, path, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Array along path")
+        self.setWindowTitle(_tr("Array along path"))
         form = QtWidgets.QFormLayout(self)
         is_profile = _type(path) == "ProfileFeature"
         axis = path.ParentAxis if is_profile else path
         start = float(axis.StartStation)
         total = float(axis.TotalLength)
         form.addRow(QtWidgets.QLabel(
-            "Copy <b>%s</b> along <b>%s</b> (%s)" % (
+            _tr("Copy <b>%s</b> along <b>%s</b> (%s)") % (
                 source.Label, path.Label,
-                "profile: elevation follows" if is_profile
-                else "alignment: plan only")))
+                _tr("profile: elevation follows") if is_profile
+                else _tr("alignment: plan only"))))
         self.spacing = _spin(10.0, 0.01, 1e6)
         self.frm = _spin(start)
         self.to = _spin(start + total)
-        form.addRow("Spacing", self.spacing)
-        form.addRow("From station", self.frm)
-        form.addRow("To station", self.to)
+        form.addRow(_tr("Spacing"), self.spacing)
+        form.addRow(_tr("From station"), self.frm)
+        form.addRow(_tr("To station"), self.to)
         box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         box.accepted.connect(self.accept)
@@ -161,11 +163,11 @@ class Cmd_ArrayAlongPath:
     def GetResources(self):
         return {
             "Pixmap": os.path.join(_icons_dir(), "add_cross_section_series.svg"),
-            "MenuText": "Array Along Path...",
-            "ToolTip": ("Place copies of an object along an alignment (plan "
+            "MenuText": _tr("Array Along Path..."),
+            "ToolTip": (_tr("Place copies of an object along an alignment (plan "
                         "only) or a profile (with elevation and slope).\n"
                         "Select the object first, then the alignment or "
-                        "profile (Ctrl+click)."),
+                        "profile (Ctrl+click).")),
         }
 
     @staticmethod
@@ -209,11 +211,11 @@ class Cmd_CreateBody:
     def GetResources(self):
         return {
             "Pixmap": os.path.join(_icons_dir(), "create_profile.svg"),
-            "MenuText": "Create Body...",
-            "ToolTip": ("Make a body (assembly): pick figures of a cross section and the "
+            "MenuText": _tr("Create Body..."),
+            "ToolTip": (_tr("Make a body (assembly): pick figures of a cross section and the "
                         "offset of the extrusion axis, then confirm a horizontal "
                         "extrusion or draw a profile.\n"
-                        "Select an alignment (or a profile / section of it)."),
+                        "Select an alignment (or a profile / section of it).")),
         }
 
     @staticmethod
@@ -238,7 +240,7 @@ class Cmd_CreateBody:
     def Activated(self):
         al = self._alignment()
         if al is None:
-            QtWidgets.QMessageBox.information(None, "Create body", "Select an alignment first.")
+            QtWidgets.QMessageBox.information(None, _tr("Create body"), _tr("Select an alignment first."))
             return
         from Views.SolidDialogs import open_create_body
         open_create_body(al)
@@ -251,8 +253,8 @@ class Cmd_OpenBody:
     def GetResources(self):
         return {
             "Pixmap": os.path.join(_icons_dir(), "create_profile.svg"),
-            "MenuText": "Open / Close Body",
-            "ToolTip": "Work inside the selected body alone, press again to return",
+            "MenuText": _tr("Open / Close Body"),
+            "ToolTip": _tr("Work inside the selected body alone, press again to return"),
         }
 
     def IsActive(self):
@@ -266,7 +268,7 @@ class Cmd_OpenBody:
             return
         sel = [o for o in Gui.Selection.getSelection() if Body.is_body(o)]
         if not sel:
-            QtWidgets.QMessageBox.information(None, "Open body", "Select a body (assembly) in the tree.")
+            QtWidgets.QMessageBox.information(None, _tr("Open body"), _tr("Select a body (assembly) in the tree."))
             return
         Body.open_body(sel[0])
         from Views.SolidDialogs import open_body_panel
@@ -295,11 +297,11 @@ class Cmd_NewSectionTemplate:
     def GetResources(self):
         return {
             "Pixmap": os.path.join(_icons_dir(), "section_template.svg"),
-            "MenuText": "New Section Template",
-            "ToolTip": ("Create a parametric cross section (template) and open "
+            "MenuText": _tr("New Section Template"),
+            "ToolTip": (_tr("Create a parametric cross section (template) and open "
                         "the template designer: points with dependencies, "
                         "parameters, solids / shells / surfaces, and a "
-                        "behaviour check (Tab)."),
+                        "behaviour check (Tab).")),
         }
 
     def IsActive(self):
@@ -309,7 +311,7 @@ class Cmd_NewSectionTemplate:
         from InfraSolids import SectionTemplate as ST
         doc = App.ActiveDocument
         label, ok = QtWidgets.QInputDialog.getText(
-            None, "New section template", "Name:", text=ST.next_label(doc))
+            None, _tr("New section template"), _tr("Name:"), text=ST.next_label(doc))
         if not ok:
             return
         doc.openTransaction("New section template")
@@ -324,9 +326,9 @@ class Cmd_EditSectionTemplate:
     def GetResources(self):
         return {
             "Pixmap": os.path.join(_icons_dir(), "section_template.svg"),
-            "MenuText": "Template Designer",
-            "ToolTip": "Open the selected section template (or the template of "
-                       "the selected solid) in the designer",
+            "MenuText": _tr("Template Designer"),
+            "ToolTip": _tr("Open the selected section template (or the template of "
+                       "the selected solid) in the designer"),
         }
 
     def IsActive(self):
@@ -341,9 +343,9 @@ class Cmd_EditSectionTemplate:
                 tpl = found[0]
         if tpl is None:
             QtWidgets.QMessageBox.information(
-                None, "Template designer",
-                "Select a section template (or a solid built from one), or "
-                "create one with New Section Template.")
+                None, _tr("Template designer"),
+                _tr("Select a section template (or a solid built from one), or "
+                "create one with New Section Template."))
             return
         from Views.NodeDesigner import open_designer
         open_designer(tpl)
@@ -355,28 +357,28 @@ class _TemplateSolidDialog(QtWidgets.QDialog):
         from InfraSolids import SectionTemplate as ST
         from InfraSolids import TemplateEdit as TE
         self._ST, self._TE = ST, TE
-        self.setWindowTitle("Solid from a section template")
+        self.setWindowTitle(_tr("Solid from a section template"))
         self._templates = templates
         form = QtWidgets.QFormLayout(self)
-        form.addRow(QtWidgets.QLabel("Profile: <b>%s</b>" % profile.Label))
-        self.combo = QtWidgets.QComboBox()
+        form.addRow(QtWidgets.QLabel(_tr("Profile: <b>%s</b>") % profile.Label))
+        self.combo = _combo()
         for t in templates:
             self.combo.addItem(t.Label)
         if current in templates:
             self.combo.setCurrentIndex(templates.index(current))
         self.combo.currentIndexChanged.connect(self._fill)
-        form.addRow("Template", self.combo)
+        form.addRow(_tr("Template"), self.combo)
         self.step = _spin(5.0, 0.25, 1000.0)
-        form.addRow("Section spacing", self.step)
-        self.orient = QtWidgets.QComboBox()
+        form.addRow(_tr("Section spacing"), self.step)
+        self.orient = _combo()
         self.orient.addItems(["Vertical", "Normal"])
-        form.addRow("Section plane", self.orient)
+        form.addRow(_tr("Section plane"), self.orient)
         self.table = QtWidgets.QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Parameter", "Template", "This solid"])
+        self.table.setHorizontalHeaderLabels([_tr("Parameter"), _tr("Template"), _tr("This solid")])
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setToolTip("Leave This solid empty to use the template value; "
-                              "a number there overrides it for this solid only")
+        self.table.setToolTip(_tr("Leave This solid empty to use the template value; "
+                              "a number there overrides it for this solid only"))
         form.addRow(self.table)
         box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -413,11 +415,11 @@ class Cmd_SolidFromTemplate:
     def GetResources(self):
         return {
             "Pixmap": os.path.join(_icons_dir(), "section_template.svg"),
-            "MenuText": "Solid From Template...",
-            "ToolTip": ("Build the section template along the selected profile. "
+            "MenuText": _tr("Solid From Template..."),
+            "ToolTip": (_tr("Build the section template along the selected profile. "
                         "The solid stays linked to the template: saving the "
                         "template in the designer rebuilds it.\n"
-                        "Select a profile (and optionally the template)."),
+                        "Select a profile (and optionally the template).")),
         }
 
     def IsActive(self):
@@ -433,9 +435,9 @@ class Cmd_SolidFromTemplate:
         tpls = ST.templates(App.ActiveDocument)
         if not tpls:
             QtWidgets.QMessageBox.information(
-                None, "Solid from template",
-                "The document has no section template yet: create one with "
-                "New Section Template.")
+                None, _tr("Solid from template"),
+                _tr("The document has no section template yet: create one with "
+                "New Section Template."))
             return
         dlg = _TemplateSolidDialog(prof, tpls, _selected_template())
         if dlg.exec_() != QtWidgets.QDialog.Accepted:
@@ -443,7 +445,7 @@ class Cmd_SolidFromTemplate:
         try:
             ov = dlg.overrides()
         except ValueError:
-            QtWidgets.QMessageBox.warning(None, "Solid from template", "Overrides must be numbers.")
+            QtWidgets.QMessageBox.warning(None, _tr("Solid from template"), _tr("Overrides must be numbers."))
             return
         import json
         from InfraSolids.SolidFeatures import make_profile_solid
@@ -463,9 +465,9 @@ class Cmd_SolidFromTemplate:
         info = json.loads(obj.ShapeInfo or "[]")
         if not info:
             QtWidgets.QMessageBox.warning(
-                None, "Solid from template",
-                "Nothing was built: check the template in the designer "
-                "(Problems list, behaviour check).")
+                None, _tr("Solid from template"),
+                _tr("Nothing was built: check the template in the designer "
+                "(Problems list, behaviour check)."))
         App.Console.PrintMessage("[Solids] '%s': %d part(s), %.2f m3\n"
                                  % (obj.Label, len(info), float(obj.Volume3D)))
 
@@ -478,7 +480,7 @@ class _TargetsDialog(QtWidgets.QDialog):
         from InfraSolids import SolidFeatures as SF
         from InfraSolids import TargetSources as TS
         self.solid = solid
-        self.setWindowTitle("Targets of %s" % solid.Label)
+        self.setWindowTitle(_tr("Targets of %s") % solid.Label)
         form = QtWidgets.QFormLayout(self)
         current = SF.target_assignments(solid)
         picked = []                     # faces selected in the 3D view
@@ -487,9 +489,9 @@ class _TargetsDialog(QtWidgets.QDialog):
         self.combos = {}
         for name, decl in (SF.assembly_of(solid).get("targets") or {}).items():
             kind = decl.get("type", "surface")
-            combo = QtWidgets.QComboBox()
+            combo = _combo()
             items = [None]
-            combo.addItem("(none: template default %s)" % decl.get("default", 0.0))
+            combo.addItem(_tr("(none: template default %s)") % decl.get("default", 0.0))
             found = TS.candidates(solid.Document, kind, solid)
             for o in found:
                 items.append((o, ""))
@@ -508,8 +510,8 @@ class _TargetsDialog(QtWidgets.QDialog):
                 label += " - %s" % decl["desc"]
             form.addRow(label, combo)
             self.combos[name] = (combo, items)
-        hint = QtWidgets.QLabel("A surface is a mesh or a shape; to use one face, select "
-                                "it in the 3D view before opening this window.")
+        hint = QtWidgets.QLabel(_tr("A surface is a mesh or a shape; to use one face, select "
+                                "it in the 3D view before opening this window."))
         hint.setWordWrap(True)
         form.addRow(hint)
         box = QtWidgets.QDialogButtonBox(
@@ -538,11 +540,11 @@ def edit_targets(solid):
         SF.set_targets(solid, dlg.assignments())
         doc.recompute()
     except ValueError as e:
-        QtWidgets.QMessageBox.warning(None, "Targets", str(e))
+        QtWidgets.QMessageBox.warning(None, _tr("Targets"), str(e))
     finally:
         doc.commitTransaction()
     if solid.BuildProblems:
-        QtWidgets.QMessageBox.warning(None, "Targets", "Built with problems:\n"
+        QtWidgets.QMessageBox.warning(None, _tr("Targets"), _tr("Built with problems:\n")
                                       + "\n".join(solid.BuildProblems[:8]))
     return True
 
@@ -559,9 +561,9 @@ class Cmd_SetTargets:
     def GetResources(self):
         return {
             "Pixmap": os.path.join(_icons_dir(), "section_template.svg"),
-            "MenuText": "Set Targets...",
-            "ToolTip": ("Choose the profiles, alignments and surfaces the template "
-                        "of the selected solid follows"),
+            "MenuText": _tr("Set Targets..."),
+            "ToolTip": (_tr("Choose the profiles, alignments and surfaces the template "
+                        "of the selected solid follows")),
         }
 
     def IsActive(self):
@@ -573,7 +575,7 @@ class Cmd_SetTargets:
             from InfraSolids import SolidFeatures as SF
             if not SF.assembly_of(solid).get("targets"):
                 QtWidgets.QMessageBox.information(
-                    None, "Targets", "The template of this solid declares no targets.")
+                    None, _tr("Targets"), _tr("The template of this solid declares no targets."))
 
 
 def register_commands():

@@ -5,6 +5,8 @@
 # level, CSV import / export, and the dialog that makes sections.
 # Nothing is written to the document until Apply / OK.
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import FreeCAD as App
 
 from PySide2 import QtWidgets, QtCore, QtGui
@@ -53,14 +55,14 @@ class _Table(QtWidgets.QTableWidget):
 class GeologyEditor(QtWidgets.QDialog):
     """Layers | boreholes | log of the selected borehole."""
 
-    LAYER_COLS = ["Layer", "Colour"] + [lab for _k, lab, _d in GD.SOIL_PROPS] + ["Soil"]
+    LAYER_COLS = [_tr("Layer"), _tr("Colour")] + [lab for _k, lab, _d in GD.SOIL_PROPS] + [_tr("Soil")]
 
     def __init__(self, model, parent=None):
         super().__init__(parent)
         self.model = model
         self.data = GF.load_data(model)
         self._loading = False
-        self.setWindowTitle("Geology - boreholes and layers (%s)" % model.Label)
+        self.setWindowTitle(_tr("Geology - boreholes and layers (%s)") % model.Label)
         self.resize(1100, 640)
         self._build_ui()
         self._fill_layers()
@@ -76,35 +78,35 @@ class GeologyEditor(QtWidgets.QDialog):
         w = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(w)
         v.addWidget(QtWidgets.QLabel(
-            "Soil strata from the TOP to the BOTTOM of the ground (one common order for all boreholes). "
+            _tr("Soil strata from the TOP to the BOTTOM of the ground (one common order for all boreholes). "
             "A soil that occurs twice in a log (sand - clay - sand) needs a second stratum: 'Repeat layer'. "
-            "Strata of the same Soil share colour and parameters. Double click the colour cell to change it."))
+            "Strata of the same Soil share colour and parameters. Double click the colour cell to change it.")))
         self.t_layers = _Table(self.LAYER_COLS)
         self.t_layers.cellDoubleClicked.connect(self._layer_cell_dbl)
         v.addWidget(self.t_layers, 1)
         row = QtWidgets.QHBoxLayout()
-        for text, fn in (("Add", self._add_layer), ("Repeat layer", self._repeat_layer),
-                         ("Delete", self._del_layer),
-                         ("Up", lambda: self._move_layer(-1)), ("Down", lambda: self._move_layer(1))):
+        for text, fn in ((_tr("Add"), self._add_layer), (_tr("Repeat layer"), self._repeat_layer),
+                         (_tr("Delete"), self._del_layer),
+                         (_tr("Up"), lambda: self._move_layer(-1)), (_tr("Down"), lambda: self._move_layer(1))):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
         row.addStretch(1)
         v.addLayout(row)
-        self.tabs.addTab(w, "Soil layers")
+        self.tabs.addTab(w, _tr("Soil layers"))
 
         # boreholes
         w = QtWidgets.QWidget()
         h = QtWidgets.QHBoxLayout(w)
         left = QtWidgets.QVBoxLayout()
-        left.addWidget(QtWidgets.QLabel("Boreholes (X, Y, collar elevation Z, depth, water level = depth below the collar)"))
-        self.t_bh = _Table(["Name", "X", "Y", "Z (collar)", "Depth", "Water depth", "Notes"])
+        left.addWidget(QtWidgets.QLabel(_tr("Boreholes (X, Y, collar elevation Z, depth, water level = depth below the collar)")))
+        self.t_bh = _Table([_tr("Name"), "X", "Y", "Z (collar)", _tr("Depth"), _tr("Water depth"), _tr("Notes")])
         self.t_bh.itemSelectionChanged.connect(self._select_bh)
         self.t_bh.cellChanged.connect(self._bh_changed)
         left.addWidget(self.t_bh, 1)
         row = QtWidgets.QHBoxLayout()
-        for text, fn in (("Add", self._add_bh), ("Delete", self._del_bh),
-                         ("Import CSV...", self._import_csv), ("Export CSV...", self._export_csv)):
+        for text, fn in ((_tr("Add"), self._add_bh), (_tr("Delete"), self._del_bh),
+                         (_tr("Import CSV..."), self._import_csv), (_tr("Export CSV..."), self._export_csv)):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
@@ -112,14 +114,14 @@ class GeologyEditor(QtWidgets.QDialog):
         left.addLayout(row)
         h.addLayout(left, 3)
         right = QtWidgets.QVBoxLayout()
-        self.lbl_log = QtWidgets.QLabel("Log of the selected borehole (depths from the collar)")
+        self.lbl_log = QtWidgets.QLabel(_tr("Log of the selected borehole (depths from the collar)"))
         right.addWidget(self.lbl_log)
-        self.t_log = _Table(["Layer", "From", "To"])
+        self.t_log = _Table([_tr("Layer"), _tr("From"), _tr("To")])
         self.t_log.cellChanged.connect(self._log_changed)
         right.addWidget(self.t_log, 1)
         row = QtWidgets.QHBoxLayout()
-        for text, fn in (("Add interval", self._add_iv), ("Delete interval", self._del_iv),
-                         ("Fill from previous", self._chain_iv)):
+        for text, fn in ((_tr("Add interval"), self._add_iv), (_tr("Delete interval"), self._del_iv),
+                         (_tr("Fill from previous"), self._chain_iv)):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
@@ -128,32 +130,32 @@ class GeologyEditor(QtWidgets.QDialog):
         self.lbl_hint.setWordWrap(True)
         right.addWidget(self.lbl_hint)
         h.addLayout(right, 2)
-        self.tabs.addTab(w, "Boreholes")
+        self.tabs.addTab(w, _tr("Boreholes"))
 
         # settings
         w = QtWidgets.QWidget()
         f = QtWidgets.QFormLayout(w)
-        self.c_method = QtWidgets.QComboBox()
+        self.c_method = _combo()
         self.c_method.addItems(["tps  (smooth)", "linear  (no overshoot)", "idw  (inside the data range)"])
         self.c_method.setCurrentIndex(max(0, GF.METHODS.index(self.model.Method)))
-        f.addRow("Interpolation", self.c_method)
+        f.addRow(_tr("Interpolation"), self.c_method)
         from Views.Widgets import NumberSpin
         self.s_step = NumberSpin()
         self.s_step.setRange(0, 1000)
         self.s_step.setValue(self.model.GridStep)
-        self.s_step.setSuffix(" m  (0 = automatic)")
-        f.addRow("Grid cell", self.s_step)
+        self.s_step.setSuffix(_tr(" m  (0 = automatic)"))
+        f.addRow(_tr("Grid cell"), self.s_step)
         self.s_smooth = NumberSpin()
         self.s_smooth.setRange(0, 100)
         self.s_smooth.setDecimals(4)
         self.s_smooth.setValue(self.model.Smoothing)
-        f.addRow("Smoothing", self.s_smooth)
+        f.addRow(_tr("Smoothing"), self.s_smooth)
         self.s_margin = NumberSpin()
         self.s_margin.setRange(0, 100000)
         self.s_margin.setValue(self.model.Margin)
-        self.s_margin.setSuffix(" m  (0 = automatic)")
-        f.addRow("Margin around boreholes", self.s_margin)
-        self.tabs.addTab(w, "Settings")
+        self.s_margin.setSuffix(_tr(" m  (0 = automatic)"))
+        f.addRow(_tr("Margin around boreholes"), self.s_margin)
+        self.tabs.addTab(w, _tr("Settings"))
 
         self.lbl_problems = QtWidgets.QLabel("")
         self.lbl_problems.setWordWrap(True)
@@ -208,7 +210,7 @@ class GeologyEditor(QtWidgets.QDialog):
             return
         lay = self.data["layers"][r]
         col = QtGui.QColor(*[int(v * 255) for v in lay["color"]])
-        col = QtWidgets.QColorDialog.getColor(col, self, "Layer colour")
+        col = QtWidgets.QColorDialog.getColor(col, self, _tr("Layer colour"))
         if col.isValid():
             for j, other in enumerate(self.data["layers"]):
                 if other.get("soil") == lay.get("soil"):
@@ -237,7 +239,7 @@ class GeologyEditor(QtWidgets.QDialog):
         if 0 <= r < len(self.data["layers"]):
             name = self.data["layers"][r]["name"]
             if QtWidgets.QMessageBox.question(
-                    self, "Delete layer", "Delete '%s' with its intervals in all boreholes?" % name
+                    self, _tr("Delete layer"), _tr("Delete '%s' with its intervals in all boreholes?") % name
             ) == QtWidgets.QMessageBox.Yes:
                 GD.remove_layer(self.data, name)
                 self._fill_layers()
@@ -320,7 +322,7 @@ class GeologyEditor(QtWidgets.QDialog):
         self._loading = True
         t.setRowCount(0)
         bh = self._bh()
-        self.lbl_log.setText("Log of %s (depths from the collar)" % (bh["name"] if bh else "-"))
+        self.lbl_log.setText(_tr("Log of %s (depths from the collar)") % (bh["name"] if bh else "-"))
         if bh is not None:
             for iv in bh["intervals"]:
                 r = t.rowCount()
@@ -332,7 +334,7 @@ class GeologyEditor(QtWidgets.QDialog):
         self._hint(bh)
 
     def _layer_combo(self, r, current):
-        cb = QtWidgets.QComboBox()
+        cb = _combo()
         cb.addItems(GD.layer_names(self.data))
         i = cb.findText(current)
         cb.setCurrentIndex(max(0, i))
@@ -403,12 +405,12 @@ class GeologyEditor(QtWidgets.QDialog):
             return
         known, probs = GD.borehole_contacts(self.data, bh)
         self.lbl_hint.setText(
-            "A layer that is not in the log is taken as ABSENT here (pinch-out / lens). "
-            "Intervals must follow the layer order and have no gaps. %s" % ("; ".join(probs)))
+            _tr("A layer that is not in the log is taken as ABSENT here (pinch-out / lens). "
+            "Intervals must follow the layer order and have no gaps. %s") % ("; ".join(probs)))
 
     # -- csv -----------------------------------------------------------------
     def _import_csv(self):
-        fn, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import boreholes", "", "CSV (*.csv *.txt);;All (*)")
+        fn, _ = QtWidgets.QFileDialog.getOpenFileName(self, _tr("Import boreholes"), "", "CSV (*.csv *.txt);;All (*)")
         if not fn:
             return
         try:
@@ -420,13 +422,13 @@ class GeologyEditor(QtWidgets.QDialog):
         n, probs = GD.import_csv(text, self.data)
         self._fill_layers()
         self._fill_boreholes()
-        msg = "%d boreholes read." % n
+        msg = _tr("%d boreholes read.") % n
         if probs:
             msg += "\n" + "\n".join(probs[:10])
-        QtWidgets.QMessageBox.information(self, "Import", msg)
+        QtWidgets.QMessageBox.information(self, _tr("Import"), msg)
 
     def _export_csv(self):
-        fn, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export boreholes", "boreholes.csv", "CSV (*.csv)")
+        fn, _ = QtWidgets.QFileDialog.getSaveFileName(self, _tr("Export boreholes"), "boreholes.csv", "CSV (*.csv)")
         if fn:
             with open(fn, "w", encoding="utf-8") as f:
                 f.write(GD.export_csv(self.data))
@@ -492,9 +494,9 @@ class NewSectionDialog(QtWidgets.QDialog):
         self.data = GF.load_data(model)
         self.dom = GF.domain_of(model, self.data)
         self.result = []
-        self.setWindowTitle("New geological sections")
+        self.setWindowTitle(_tr("New geological sections"))
         v = QtWidgets.QVBoxLayout(self)
-        self.c_mode = QtWidgets.QComboBox()
+        self.c_mode = _combo()
         self.c_mode.addItems(self.MODES)
         self.c_mode.currentIndexChanged.connect(self._mode)
         v.addWidget(self.c_mode)
@@ -502,14 +504,14 @@ class NewSectionDialog(QtWidgets.QDialog):
         self.lst.setSelectionMode(QtWidgets.QAbstractItemView.MultiSelection)
         for b in self.data["boreholes"]:
             self.lst.addItem(b["name"])
-        v.addWidget(QtWidgets.QLabel("Boreholes (click in the order the section goes):"))
+        v.addWidget(QtWidgets.QLabel(_tr("Boreholes (click in the order the section goes):")))
         v.addWidget(self.lst)
         from Views.Widgets import NumberSpin
         f = QtWidgets.QFormLayout()
         self.sp = {}
         d = self.dom
         for key, label, val in (("x1", "X1", d[0]), ("y1", "Y1", d[2]), ("x2", "X2", d[1]), ("y2", "Y2", d[3]),
-                                ("ang", "Angle, deg (from +X)", 0.0), ("step", "Step of the grid, m", 25.0)):
+                                ("ang", _tr("Angle, deg (from +X)"), 0.0), ("step", _tr("Step of the grid, m"), 25.0)):
             s = NumberSpin()
             s.setRange(-1e7, 1e7)
             s.setDecimals(3)
@@ -553,7 +555,7 @@ class NewSectionDialog(QtWidgets.QDialog):
         if i in (0, 1):
             names = list(self._order)
             if (i == 0 and len(names) != 2) or (i == 1 and len(names) < 2):
-                QtWidgets.QMessageBox.warning(self, "Sections", "Pick %s boreholes." % ("two" if i == 0 else "at least two"))
+                QtWidgets.QMessageBox.warning(self, _tr("Sections"), _tr("Pick %s boreholes.") % (_tr("two") if i == 0 else _tr("at least two")))
                 return
             out.append((base, SG.path_between(self.data, names)))
         elif i == 2:

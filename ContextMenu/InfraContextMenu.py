@@ -40,6 +40,7 @@
 # Registration:
 #   Called from InfraWorkbench.setupContextMenu() in InitGui.py.
 
+from InfraI18n import tr as _tr
 import FreeCAD as App
 import FreeCADGui as Gui
 
@@ -98,29 +99,29 @@ def _build_alignment_menu(menu, obj):
     # --- View actions ---
     if atype in ("Alignment", "Route"):  # "Route" = legacy alias
         _add_action(
-            menu, "Open Plan View",
-            "Open Plan View for this alignment",
+            menu, _tr("Open Plan View"),
+            _tr("Open Plan View for this alignment"),
             lambda: _open_layout_for(obj, "plan")
         )
         _add_action(
-            menu, "Open Profile View",
-            "Open Profile View for this alignment",
+            menu, _tr("Open Profile View"),
+            _tr("Open Profile View for this alignment"),
             lambda: _open_layout_for(obj, "profile")
         )
         _add_action(
-            menu, "Engineering Layout  (Plan + Profile + Section)",
-            "Open Plan, Profile and Section views",
+            menu, _tr("Engineering Layout  (Plan + Profile + Section)"),
+            _tr("Open Plan, Profile and Section views"),
             lambda: _open_engineering_for(obj)
         )
     else:
         _add_action(
-            menu, "Open Plan View",
-            "Show this structure axis in Plan View",
+            menu, _tr("Open Plan View"),
+            _tr("Show this structure axis in Plan View"),
             lambda: _open_layout_for(obj, "plan")
         )
         _add_action(
-            menu, "Open Section View",
-            "Open Section View for this structure",
+            menu, _tr("Open Section View"),
+            _tr("Open Section View for this structure"),
             lambda: _open_layout_for(obj, "section")
         )
 
@@ -128,13 +129,13 @@ def _build_alignment_menu(menu, obj):
 
     # --- Section actions ---
     _add_action(
-        menu, "Add Cross Section...",
-        "Add a cross section at a station on this alignment",
+        menu, _tr("Add Cross Section..."),
+        _tr("Add a cross section at a station on this alignment"),
         lambda: _cmd_add_section(obj)
     )
     _add_action(
-        menu, "Add Section Series...",
-        "Add multiple cross sections at regular interval",
+        menu, _tr("Add Section Series..."),
+        _tr("Add multiple cross sections at regular interval"),
         lambda: _cmd_add_section_series(obj)
     )
 
@@ -142,69 +143,69 @@ def _build_alignment_menu(menu, obj):
 
     # --- Edit actions ---
     _add_action(
-        menu, "Edit Alignment",
-        "Open the Plan View in Edit mode for this alignment",
+        menu, _tr("Edit Alignment"),
+        _tr("Open the Plan View in Edit mode for this alignment"),
         lambda: _cmd_edit_alignment(obj)
     )
     _add_action(
-        menu, "Offset Alignment...",
-        "Create an alignment derived from this one (offset)",
+        menu, _tr("Offset Alignment..."),
+        _tr("Create an alignment derived from this one (offset)"),
         lambda: _cmd_offset_alignment(obj)
     )
     if _is_derived(obj):
         _add_action(
-            menu, "Detach from Parent...",
-            "Freeze parts of this alignment so the parent no longer moves them",
+            menu, _tr("Detach from Parent..."),
+            _tr("Freeze parts of this alignment so the parent no longer moves them"),
             lambda: _cmd_detach_alignment(obj)
         )
     _add_action(
-        menu, "Add Points (Interactive)",
-        "Continue adding points to this alignment by clicking in 3D view",
+        menu, _tr("Add Points (Interactive)"),
+        _tr("Continue adding points to this alignment by clicking in 3D view"),
         lambda: _cmd_add_points(obj)
     )
     _add_action(
-        menu, "Properties",
-        "Show alignment properties in panel",
+        menu, _tr("Properties"),
+        _tr("Show alignment properties in panel"),
         lambda: _cmd_show_properties(obj)
     )
 
 
 def _build_profile_menu(menu, obj):
     """Context menu for Profile objects."""
-    _add_header(menu, "Profile: %s  (%s)" % (obj.Label, getattr(obj, "ProfileKind", "")))
+    _add_header(menu, _tr("Profile: %s  (%s)") % (obj.Label, getattr(obj, "ProfileKind", "")))
     menu.addSeparator()
     if getattr(obj, "ParentAxis", None) is not None:
         _add_action(
-            menu, "Open Profile View",
-            "Open the Profile View of this profile's alignment",
+            menu, _tr("Open Profile View"),
+            _tr("Open the Profile View of this profile's alignment"),
             lambda: _open_layout_for(obj.ParentAxis, "profile")
         )
     _add_action(
-        menu, "Extrude Along Profile...",
-        "Build a solid by moving a cross-section along this profile",
+        menu, _tr("Extrude Along Profile..."),
+        _tr("Build a solid by moving a cross-section along this profile"),
         lambda: Gui.runCommand("Infra_ExtrudeAlongProfile")
     )
     _add_action(
-        menu, "Array Along Path...",
-        "Place copies of the other selected object along this profile",
+        menu, _tr("Array Along Path..."),
+        _tr("Place copies of the other selected object along this profile"),
         lambda: Gui.runCommand("Infra_ArrayAlongPath")
     )
 
 
 def _build_section_menu(menu, obj):
     """Context menu for CrossSection objects."""
-    _add_header(menu, "CrossSection: %s" % obj.StationLabel)
+    _add_header(menu, _tr("CrossSection: %s") % obj.StationLabel)
     menu.addSeparator()
 
     # --- View actions ---
     _add_action(
-        menu, "Open Section View",
-        "Open Section View at this station",
+        menu, _tr("Open Section View"),
+        _tr("Open Section View at this station"),
         lambda: _open_section_view_at(obj)
     )
     _add_action(
-        menu, "Open Engineering Layout",
-        "Open Plan + Profile + Section views",
+        menu, _tr("Open Engineering Layout"),
+        _tr("Open Plan + Profile + Section views"),
         lambda: _open_engineering_for_section(obj)
     )
 
@@ -212,21 +213,21 @@ def _build_section_menu(menu, obj):
 
     # --- Edit actions ---
     _add_action(
-        menu, "Edit Station...",
-        "Change station of this cross section",
+        menu, _tr("Edit Station..."),
+        _tr("Change station of this cross section"),
         lambda: _cmd_edit_station(obj)
     )
     _add_action(
-        menu, "Edit Angle...",
-        "Change skew angle of this cross section",
+        menu, _tr("Edit Angle..."),
+        _tr("Change skew angle of this cross section"),
         lambda: _cmd_edit_angle(obj)
     )
 
     menu.addSeparator()
 
     _add_action(
-        menu, "Delete Section",
-        "Delete this cross section",
+        menu, _tr("Delete Section"),
+        _tr("Delete this cross section"),
         lambda: _cmd_delete_section(obj),
         icon_name="delete"
     )
@@ -237,17 +238,17 @@ def _build_generic_menu(menu, obj):
     if not hasattr(obj, "Shape"):
         return
 
-    _add_header(menu, "Infrastructure: %s" % obj.Label)
+    _add_header(menu, _tr("Infrastructure: %s") % obj.Label)
     menu.addSeparator()
 
     _add_action(
-        menu, "Open Plan View",
-        "Open Plan View",
+        menu, _tr("Open Plan View"),
+        _tr("Open Plan View"),
         lambda: _open_any_layout("plan")
     )
     _add_action(
-        menu, "Open Engineering Layout",
-        "Open Plan + Profile + Section",
+        menu, _tr("Open Engineering Layout"),
+        _tr("Open Plan + Profile + Section"),
         lambda: _open_any_layout("engineering")
     )
 
@@ -402,8 +403,8 @@ def _cmd_edit_station(section_obj):
     """Quick dialog to edit section station."""
     val, ok = QtWidgets.QInputDialog.getDouble(
         Gui.getMainWindow(),
-        "Edit Station",
-        "Station (meters):",
+        _tr("Edit Station"),
+        _tr("Station (meters):"),
         float(section_obj.Station),
         0.0, 999999.0, 2
     )
@@ -418,9 +419,9 @@ def _cmd_edit_angle(section_obj):
     """Quick dialog to edit section skew angle."""
     val, ok = QtWidgets.QInputDialog.getDouble(
         Gui.getMainWindow(),
-        "Edit Skew Angle",
-        "Angle from perpendicular (degrees):\n"
-        "0 = orthogonal, positive = clockwise",
+        _tr("Edit Skew Angle"),
+        _tr("Angle from perpendicular (degrees):\n"
+        "0 = orthogonal, positive = clockwise"),
         float(section_obj.Angle),
         -89.9, 89.9, 1
     )
@@ -435,8 +436,8 @@ def _cmd_delete_section(section_obj):
     """Confirm and delete a cross section."""
     reply = QtWidgets.QMessageBox.question(
         Gui.getMainWindow(),
-        "Delete Cross Section",
-        "Delete section %s?" % section_obj.StationLabel,
+        _tr("Delete Cross Section"),
+        _tr("Delete section %s?") % section_obj.StationLabel,
         QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
         QtWidgets.QMessageBox.No
     )

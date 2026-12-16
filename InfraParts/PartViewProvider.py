@@ -6,6 +6,7 @@
 # owned block instance under its array; double click opens the dialogs;
 # deleting a part / an array deletes what it owns.
 
+from InfraI18n import tr as _tr
 import os
 
 import FreeCAD as App
@@ -92,15 +93,15 @@ class PartViewProvider(_Base):
 
     def setupContextMenu(self, vobj, menu):
         obj = vobj.Object
-        _action(menu, "Edit part...", lambda: self.doubleClicked(vobj), "part.svg")
-        _action(menu, "Add elements along the path...", lambda: _add_elements(obj),
+        _action(menu, _tr("Edit part..."), lambda: self.doubleClicked(vobj), "part.svg")
+        _action(menu, _tr("Add elements along the path..."), lambda: _add_elements(obj),
                 "part_array.svg")
-        act = _action(menu, "Reset parameters to the template",
+        act = _action(menu, _tr("Reset parameters to the template"),
                       lambda: _run(obj, "Reset part parameters", P.reset_params))
         act.setEnabled(bool(P.base_overrides(obj)))
-        _action(menu, "Cavities (cuts by other bodies)...", lambda: _cuts(obj))
+        _action(menu, _tr("Cavities (cuts by other bodies)..."), lambda: _cuts(obj))
         fast = obj.Detail == "Fast"
-        _action(menu, "Full detail (booleans)" if fast else "Fast display (no booleans)",
+        _action(menu, _tr("Full detail (booleans)") if fast else _tr("Fast display (no booleans)"),
                 lambda: _set_detail(obj, "Full" if fast else "Fast"))
         return False
 
@@ -141,7 +142,7 @@ class ArrayViewProvider(_Base):
 
     def setupContextMenu(self, vobj, menu):
         obj = vobj.Object
-        _action(menu, "Edit elements...", lambda: self.doubleClicked(vobj), "part_array.svg")
+        _action(menu, _tr("Edit elements..."), lambda: self.doubleClicked(vobj), "part_array.svg")
         return False
 
     def onDelete(self, vobj, subelements):
@@ -190,7 +191,7 @@ class AssemblyViewProvider(_Base):
         return True
 
     def setupContextMenu(self, vobj, menu):
-        _action(menu, "Edit assembly...", lambda: self.doubleClicked(vobj), "assembly.svg")
+        _action(menu, _tr("Edit assembly..."), lambda: self.doubleClicked(vobj), "assembly.svg")
         return False
 
     def onDelete(self, vobj, subelements):

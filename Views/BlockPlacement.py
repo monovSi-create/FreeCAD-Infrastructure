@@ -17,6 +17,8 @@
 # The AXIS system can be locked: the instance remembers station / offset /
 # elevation and follows the axis (InfraBlocks.Insertion).
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import FreeCAD as App
 from PySide2 import QtCore, QtGui, QtWidgets
 from PySide2.QtCore import Qt
@@ -26,7 +28,7 @@ from InfraBlocks import Insertion as INS
 from InfraBlocks import Blocks as B
 from CoordinateManager.CoordinateManager import CoordinateManager
 
-FIELDS = {INS.AXIS: ("PK", "Offset", "Elevation"), INS.WORLD: ("X", "Y", "Z")}
+FIELDS = {INS.AXIS: ("PK", _tr("Offset"), _tr("Elevation")), INS.WORLD: ("X", "Y", "Z")}
 _DIGITS = {Qt.Key_1: 0, Qt.Key_2: 1, Qt.Key_3: 2}
 
 
@@ -81,21 +83,21 @@ class PlacementSession(QtCore.QObject):
         lay = QtWidgets.QGridLayout(p)
         lay.setContentsMargins(4, 3, 4, 3)
         lay.setSpacing(2)
-        what = "" if self.source is None else ("Copy: " if self.copy else "Move: ")
+        what = "" if self.source is None else (_tr("Copy: ") if self.copy else _tr("Move: "))
         self.title = QtWidgets.QLabel(what + B.block_title(self.blk))
         self.title.setStyleSheet("font-weight: bold;")
         lay.addWidget(self.title, 0, 0, 1, 2)
-        self.combo = QtWidgets.QComboBox()
+        self.combo = _combo()
         self.combo.addItem("Axis CS (pk / offset / elevation)", INS.AXIS)
         self.combo.addItem("World CS (X / Y / Z)", INS.WORLD)
         self.combo.setCurrentIndex(0 if self.mode == INS.AXIS else 1)
         self.combo.setEnabled(self.alignment is not None)
         self.combo.currentIndexChanged.connect(self._mode_changed)
         lay.addWidget(self.combo, 1, 0, 1, 2)
-        self.padlock = QtWidgets.QCheckBox("Lock to the axis CS")
+        self.padlock = QtWidgets.QCheckBox(_tr("Lock to the axis CS"))
         self.padlock.setChecked(self.lock)
-        self.padlock.setToolTip("Locked: the object keeps station / offset / elevation and "
-                                "follows the axis. Unlocked: it is fixed in world coordinates.")
+        self.padlock.setToolTip(_tr("Locked: the object keeps station / offset / elevation and "
+                                "follows the axis. Unlocked: it is fixed in world coordinates."))
         self.padlock.toggled.connect(lambda v: setattr(self, "lock", v))
         lay.addWidget(self.padlock, 2, 0, 1, 2)
         # the three values sit by the projection line (see _place_panel)
@@ -115,7 +117,7 @@ class PlacementSession(QtCore.QObject):
             self.labels.append(lab)
             self.edits.append(ed)
             self.boxes.append(box)
-        self.hint = QtWidgets.QLabel("Ctrl+1/2/3 field, Enter next, Esc = back to mouse")
+        self.hint = QtWidgets.QLabel(_tr("Ctrl+1/2/3 field, Enter next, Esc = back to mouse"))
         self.hint.setStyleSheet("color: #666; font-size: 9px;")
         lay.addWidget(self.hint, 3, 0, 1, 2)
         p.adjustSize()
@@ -235,11 +237,11 @@ class PlacementSession(QtCore.QObject):
 
     def detach(self):
         self.detached = True
-        self.hint.setText("Detached from the mouse. Esc = attach again")
+        self.hint.setText(_tr("Detached from the mouse. Esc = attach again"))
 
     def attach(self):
         self.detached = False
-        self.hint.setText("Ctrl+1/2/3 field, Enter next, Esc = back to mouse")
+        self.hint.setText(_tr("Ctrl+1/2/3 field, Enter next, Esc = back to mouse"))
         self.widget.setFocus(Qt.OtherFocusReason)
 
     # -- committing ------------------------------------------------------------------
@@ -343,7 +345,7 @@ class PlacementSession(QtCore.QObject):
             try:
                 self.vals[ed.index] = self._parse(ed.index, ed.text())
             except ValueError:
-                self.hint.setText("Not a number: %s" % ed.text())
+                self.hint.setText(_tr("Not a number: %s") % ed.text())
                 return True
             self._apply_typed()
             if ed.index < 2:

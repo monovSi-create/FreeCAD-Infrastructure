@@ -15,6 +15,8 @@
 # into the active one once, see Blocks.import_definition); Replace = selected
 # instances take the chosen block, keeping position, rotation and name.
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import os
 
 import FreeCAD as App
@@ -30,7 +32,7 @@ _PALETTE = None
 ROLE_KIND = QtCore.Qt.UserRole
 ROLE_DATA = QtCore.Qt.UserRole + 1
 
-ALL = "All categories"
+ALL = _tr("All categories")
 NO_CAT = "(no category)"
 
 
@@ -57,13 +59,13 @@ class BlockPalette(QtWidgets.QWidget):
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
         row = QtWidgets.QHBoxLayout()
-        self.category = QtWidgets.QComboBox()
-        self.category.setToolTip("Show the blocks of one category")
+        self.category = _combo()
+        self.category.setToolTip(_tr("Show the blocks of one category"))
         self.category.addItem(ALL)
         self.category.currentIndexChanged.connect(lambda *_: self.refresh())
         row.addWidget(self.category, 1)
         self.filter = QtWidgets.QLineEdit()
-        self.filter.setPlaceholderText("Filter...")
+        self.filter.setPlaceholderText(_tr("Filter..."))
         self.filter.textChanged.connect(lambda *_: self.refresh())
         row.addWidget(self.filter, 1)
         lay.addLayout(row)
@@ -92,28 +94,28 @@ class BlockPalette(QtWidgets.QWidget):
             b.clicked.connect(fn)
             return b
 
-        self.b_insert = button("Insert", "Insert the chosen block into the active document",
+        self.b_insert = button(_tr("Insert"), _tr("Insert the chosen block into the active document"),
                                self.insert, "block_instance.svg")
-        self.b_replace = button("Replace selected", "Selected block instances take the "
-                                "chosen block (position, rotation and name stay)",
+        self.b_replace = button(_tr("Replace selected"), _tr("Selected block instances take the "
+                                "chosen block (position, rotation and name stay)"),
                                 self.replace, "replace_block.svg")
-        self.b_part = button("Add to part...", "Place the chosen block along the selected "
-                             "linear part (spacing, insertion point, fuse / cut)",
+        self.b_part = button(_tr("Add to part..."), _tr("Place the chosen block along the selected "
+                             "linear part (spacing, insertion point, fuse / cut)"),
                              self.add_to_part, "part_array.svg")
-        self.b_add = button("Add to palette", "Keep the chosen block in the palette "
-                            "(its document must be saved)", self.add_to_palette, "block_palette.svg")
-        self.b_remove = button("Remove from palette", "Remove the chosen palette entry "
-                               "(Del); the block itself is not touched", self.remove_from_palette)
-        self.b_file = button("Add file...", "Add all blocks of an .FCStd file to the palette",
+        self.b_add = button(_tr("Add to palette"), _tr("Keep the chosen block in the palette "
+                            "(its document must be saved)"), self.add_to_palette, "block_palette.svg")
+        self.b_remove = button(_tr("Remove from palette"), _tr("Remove the chosen palette entry "
+                               "(Del); the block itself is not touched"), self.remove_from_palette)
+        self.b_file = button(_tr("Add file..."), _tr("Add all blocks of an .FCStd file to the palette"),
                              self.add_file)
-        self.b_make = button("Make block...", "Make the object selected in the model tree "
-                             "a block", self.make, "make_block.svg")
-        self.b_edit = button("Definition...", "Edit the chosen block definition (name, "
-                             "category, unit, insertion point, parameters)",
+        self.b_make = button(_tr("Make block..."), _tr("Make the object selected in the model tree "
+                             "a block"), self.make, "make_block.svg")
+        self.b_edit = button(_tr("Definition..."), _tr("Edit the chosen block definition (name, "
+                             "category, unit, insertion point, parameters)"),
                              self.edit_definition, "block.svg")
-        self.b_lib = button("Library folder...", "Show the .FCStd files of a folder",
+        self.b_lib = button(_tr("Library folder..."), _tr("Show the .FCStd files of a folder"),
                             self.choose_library)
-        self.b_ref = button("Refresh", "Read the documents again", self.refresh)
+        self.b_ref = button(_tr("Refresh"), _tr("Read the documents again"), self.refresh)
         grid.addWidget(self.b_insert, 0, 0)
         grid.addWidget(self.b_replace, 0, 1)
         grid.addWidget(self.b_part, 1, 0)
@@ -178,7 +180,7 @@ class BlockPalette(QtWidgets.QWidget):
             it.setData(0, ROLE_KIND, "block")
             it.setData(0, ROLE_DATA, (doc.Name, d.Name))
             if L.contains(d):
-                it.setToolTip(0, "In the palette")
+                it.setToolTip(0, _tr("In the palette"))
             n += 1
         return n
 
@@ -229,17 +231,17 @@ class BlockPalette(QtWidgets.QWidget):
         self.tree.clear()
         bold = QtGui.QFont()
         bold.setBold(True)
-        top = QtWidgets.QTreeWidgetItem(self.tree, ["Palette"])
+        top = QtWidgets.QTreeWidgetItem(self.tree, [_tr("Palette")])
         top.setFont(0, bold)
         top.setIcon(0, _icon("block_palette.svg"))
         if not self._add_entries(top, entries):
             QtWidgets.QTreeWidgetItem(top, [
-                "(empty - choose a block below and press 'Add to palette', "
-                "or 'Add file...')" if not entries else "(nothing in this category)"]
+                _tr("(empty - choose a block below and press 'Add to palette', "
+                "or 'Add file...')") if not entries else _tr("(nothing in this category)")]
             ).setDisabled(True)
         top.setExpanded(True)
         if active is not None:
-            top = QtWidgets.QTreeWidgetItem(self.tree, ["This document (%s)" % active.Label])
+            top = QtWidgets.QTreeWidgetItem(self.tree, [_tr("This document (%s)") % active.Label])
             top.setFont(0, bold)
             if not self._add_blocks(top, active):
                 QtWidgets.QTreeWidgetItem(top, ["(no blocks)"]).setDisabled(True)
@@ -250,9 +252,9 @@ class BlockPalette(QtWidgets.QWidget):
             if self._add_blocks(top, doc):
                 top.setExpanded(True)
             else:
-                QtWidgets.QTreeWidgetItem(top, ["(nothing in this category)"]).setDisabled(True)
+                QtWidgets.QTreeWidgetItem(top, [_tr("(nothing in this category)")]).setDisabled(True)
         if lib:
-            top = QtWidgets.QTreeWidgetItem(self.tree, ["Library folder: %s" % lib])
+            top = QtWidgets.QTreeWidgetItem(self.tree, [_tr("Library folder: %s") % lib])
             top.setFont(0, bold)
             if not lib_paths:
                 QtWidgets.QTreeWidgetItem(top, ["(no .FCStd files)"]).setDisabled(True)
@@ -288,7 +290,7 @@ class BlockPalette(QtWidgets.QWidget):
         try:
             doc = _open_hidden(item.data(0, ROLE_DATA))
         except Exception as e:
-            QtWidgets.QTreeWidgetItem(item, ["cannot open: %s" % e]).setDisabled(True)
+            QtWidgets.QTreeWidgetItem(item, [_tr("cannot open: %s") % e]).setDisabled(True)
             return
         if not self._add_blocks(item, doc):
             QtWidgets.QTreeWidgetItem(item, ["(no blocks)"]).setDisabled(True)
@@ -321,8 +323,8 @@ class BlockPalette(QtWidgets.QWidget):
                     App.Console.PrintWarning("[Blocks] palette: %s\n" % e)
             if blk is None and not quiet:
                 r = QtWidgets.QMessageBox.question(
-                    self, "Block palette",
-                    "'%s' is no longer a block in\n%s\n\nRemove it from the palette?"
+                    self, _tr("Block palette"),
+                    _tr("'%s' is no longer a block in\n%s\n\nRemove it from the palette?")
                     % (it.text(0), path))
                 if r == QtWidgets.QMessageBox.Yes:
                     L.remove(path, name)
@@ -352,22 +354,22 @@ class BlockPalette(QtWidgets.QWidget):
         blk = self._peek() if usable else None
         self.b_add.setEnabled(kind == "block" and blk is not None and not L.contains(blk))
         if not usable:
-            self.info.setText("<i>Choose a block. Make one from any solid: select it "
+            self.info.setText(_tr("<i>Choose a block. Make one from any solid: select it "
                               "in the model tree and press 'Make block...'. Blocks "
-                              "added to the Palette stay there between sessions.</i>")
+                              "added to the Palette stay there between sessions.</i>"))
             return
         if blk is None:
             path, _name = cur.data(0, ROLE_DATA)
-            self.info.setText("<b>%s</b><br>File: %s<br><i>The file is opened when the "
-                              "block is used.</i>" % (cur.text(0), path))
+            self.info.setText(_tr("<b>%s</b><br>File: %s<br><i>The file is opened when the "
+                              "block is used.</i>") % (cur.text(0), path))
             return
         params = B.block_params(blk)
         rows = "".join("<li>%s = %s</li>" % (p["prop"], p["value"]) for p in params[:12])
         more = "<li>...</li>" if len(params) > 12 else ""
         where = blk.Document.FileName or blk.Document.Label
         self.info.setText(
-            "<b>%s</b> [%s]<br>%s<br>Drawn in %s, material: %s, instances here: %d<br>"
-            "<small>%s</small><ul style='margin:2px'>%s%s</ul>" % (
+            _tr("<b>%s</b> [%s]<br>%s<br>Drawn in %s, material: %s, instances here: %d<br>"
+            "<small>%s</small><ul style='margin:2px'>%s%s</ul>") % (
                 B.block_title(blk), blk.BlockCategory or "-", blk.BlockDescription or "",
                 B.block_unit(blk), blk.BlockMaterial or "-",
                 len(B.instances_of(blk)) if blk.Document is App.ActiveDocument else 0,
@@ -383,16 +385,16 @@ class BlockPalette(QtWidgets.QWidget):
             return
         self.tree.setCurrentItem(it)
         m = QtWidgets.QMenu(self.tree)
-        m.addAction(_icon("block_instance.svg"), "Insert", self.insert)
-        m.addAction(_icon("replace_block.svg"), "Replace selected", self.replace)
-        m.addAction(_icon("part_array.svg"), "Add to part...", self.add_to_part)
+        m.addAction(_icon("block_instance.svg"), _tr("Insert"), self.insert)
+        m.addAction(_icon("replace_block.svg"), _tr("Replace selected"), self.replace)
+        m.addAction(_icon("part_array.svg"), _tr("Add to part..."), self.add_to_part)
         m.addSeparator()
         if it.data(0, ROLE_KIND) == "entry":
-            m.addAction("Remove from palette", self.remove_from_palette)
+            m.addAction(_tr("Remove from palette"), self.remove_from_palette)
         else:
-            a = m.addAction(_icon("block_palette.svg"), "Add to palette", self.add_to_palette)
+            a = m.addAction(_icon("block_palette.svg"), _tr("Add to palette"), self.add_to_palette)
             a.setEnabled(self.b_add.isEnabled())
-        m.addAction(_icon("block.svg"), "Definition...", self.edit_definition)
+        m.addAction(_icon("block.svg"), _tr("Definition..."), self.edit_definition)
         m.exec_(self.tree.viewport().mapToGlobal(pos))
 
     # -- actions -----------------------------------------------------------
@@ -419,8 +421,8 @@ class BlockPalette(QtWidgets.QWidget):
         part = selected_part()
         if part is None:
             QtWidgets.QMessageBox.information(
-                self, "Add to part", "Select a linear part in the model tree first "
-                "(make one with New linear part...).")
+                self, _tr("Add to part"), _tr("Select a linear part in the model tree first "
+                "(make one with New linear part...)."))
             return
         from Views.PartDialogs import add_elements
         add_elements(part, block=blk)
@@ -432,7 +434,7 @@ class BlockPalette(QtWidgets.QWidget):
         try:
             L.add(blk)
         except ValueError as e:
-            QtWidgets.QMessageBox.information(self, "Add to palette", str(e))
+            QtWidgets.QMessageBox.information(self, _tr("Add to palette"), str(e))
             return
         self.refresh()
 
@@ -447,18 +449,18 @@ class BlockPalette(QtWidgets.QWidget):
     def add_file(self):
         start = library_folder() or os.path.expanduser("~")
         paths, _f = QtWidgets.QFileDialog.getOpenFileNames(
-            self, "Add blocks of files to the palette", start, "FreeCAD (*.FCStd)")
+            self, _tr("Add blocks of files to the palette"), start, "FreeCAD (*.FCStd)")
         total = 0
         for p in paths:
             try:
                 total += L.add_file(p)
             except Exception as e:
-                QtWidgets.QMessageBox.warning(self, "Add file", "%s:\n%s" % (p, e))
+                QtWidgets.QMessageBox.warning(self, _tr("Add file"), "%s:\n%s" % (p, e))
         if paths:
             if not total:
                 QtWidgets.QMessageBox.information(
-                    self, "Add file", "No block definitions in the chosen file(s). "
-                    "Open the file, select a Body and press 'Make block...' first.")
+                    self, _tr("Add file"), _tr("No block definitions in the chosen file(s). "
+                    "Open the file, select a Body and press 'Make block...' first."))
             self.refresh()
 
     def make(self):
@@ -466,8 +468,8 @@ class BlockPalette(QtWidgets.QWidget):
         sel = Gui.Selection.getSelection()
         if not sel:
             QtWidgets.QMessageBox.information(
-                self, "Make block", "Select the object (a Body, a Part solid ...) "
-                "in the model tree first.")
+                self, _tr("Make block"), _tr("Select the object (a Body, a Part solid ...) "
+                "in the model tree first."))
             return
         from Views.BlockDialogs import make_block_ui
         make_block_ui(sel[0])
@@ -484,7 +486,7 @@ class BlockPalette(QtWidgets.QWidget):
 
     def choose_library(self):
         path = QtWidgets.QFileDialog.getExistingDirectory(
-            self, "Block library folder", library_folder() or os.path.expanduser("~"))
+            self, _tr("Block library folder"), library_folder() or os.path.expanduser("~"))
         if path:
             set_library_folder(path)
             self.refresh()
@@ -507,7 +509,7 @@ def show_palette():
         except Exception:
             dock = None
     if dock is None:
-        dock = QtWidgets.QDockWidget("Blocks", mw)
+        dock = QtWidgets.QDockWidget(_tr("Blocks"), mw)
         dock.setObjectName("InfraBlockPalette")
         _PALETTE = BlockPalette(dock)
         dock.setWidget(_PALETTE)

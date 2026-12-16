@@ -15,6 +15,14 @@ A **FreeCAD Workbench addon** (Python) for parametric linear infrastructure desi
 - Reason: FreeCAD on Windows reads .py files as cp1251, UTF-8 Cyrillic bytes cause UnicodeDecodeError
 - Migration: old documents with `AlignmentType="Route"` are auto-upgraded to `"Alignment"` on first `execute()` via `_migrate_alignment_type()`
 
+## Interface languages
+
+The interface of both workbenches follows the language of FreeCAD (English or Russian; read once per session, `INFRA_LANG=ru|en` overrides, headless runs are English). `InfraI18n.py` + `i18n/ru.json` (`{english: russian}`). Rules for new code:
+- every visible string is written in English and wrapped: `from InfraI18n import tr as _tr`, `_tr("Delete '%s'?") % name` (wrap the template, not the formatted result), and gets an entry in `i18n/ru.json`; `tests/smoke_i18n.py` fails on a `_tr()` literal without one;
+- combo boxes are made with `InfraI18n.combo()`, never `QComboBox()`: it shows the translation while `currentText` / `setCurrentText` / `findText` keep the English value. A slot of `activated[str]` / `currentTextChanged` receives the SHOWN text - read `combo.currentText()` instead;
+- never wrap a string that is a value: property names and values, ids, default names of created shapes / layers, anything compared or stored;
+- node titles (`Graph.NODE_TYPES`) are translated where they are displayed; node tooltips live in `Views/node_help_en.json` and `Views/node_help_ru.json`.
+
 ## Testing
 
 There is **no pytest** — FreeCAD has its own isolated Python environment, so tests are plain scripts that build a document and assert on the recomputed result. Most validation is still manual: run FreeCAD and exercise the feature. Ad-hoc scripts are run in the FreeCAD Python Console via `exec(open(r"path\to\script.py").read())`.
@@ -199,7 +207,7 @@ Key properties: `PVIPoints` (VectorList, `(s, z, 0)` — primary user input), `P
 
 **Trap (security): the `python` node (`InfraSolids/PyNode.py`) runs user code, and templates come inside .FCStd and library files and are evaluated on recompute.** Code runs only if its hash is in the allow list of this computer (`InfraTrustedPython.txt` in the user data dir); the only place that adds to it is `NodeDesigner.apply_python` (the button `Allow and apply`, after the user has seen the code). Never call `PyNode.allow` from loading, importing, evaluating or converting a template. Tests point `PyNode.TRUST_FILE` at a temporary file.
 
-**Tooltips of the node editor.** `NodeView.viewportEvent` shows a tooltip for the node or for the port under the cursor (dot or label, `NodeItem.port_at`); texts come from `Views/NodeHelp.py` + `Views/node_help.json` (Russian, UTF-8 JSON because of the encoding rule). A new node type or port needs its description there - `smoke_graph` [19] fails otherwise. Trap: a stylesheet without a selector (`background: transparent`) on a view also styles its tooltips, which Windows then fills with black; scope it (`QGraphicsView { ... }`).
+**Tooltips of the node editor.** `NodeView.viewportEvent` shows a tooltip for the node or for the port under the cursor (dot or label, `NodeItem.port_at`); texts come from `Views/NodeHelp.py` + `Views/node_help_<en|ru>.json`. A new node type or port needs its description there - `smoke_graph` [19] fails otherwise. Trap: a stylesheet without a selector (`background: transparent`) on a view also styles its tooltips, which Windows then fills with black; scope it (`QGraphicsView { ... }`).
 
 **Block elements (node `element`, `InfraSolids/Elements.py`).** Places a block definition (by `InfraBlockName`, it must be in the document - the designer imports palette blocks) at a list of points; `along` = a layout (element in the MIDDLE of each piece; length 0 = exactly at first + k*step; no layout = one at the start), `angle` / `yaw` / `shift`, `center` (block Z points away from it), `facing` preset (as in linear parts), `role` Separate / Cut / Both (cut = holes in the template's solids). The engine only records `result["elements"]`; `ProfileSolid` builds the copies (`ShapeInfo` kind "Element", fill = block material). `BlockLinks` (synced from `onChanged` of the solid / template, never inside execute) makes a solid depend on its blocks. Function profiles only.
 

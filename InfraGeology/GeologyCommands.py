@@ -8,6 +8,7 @@
 #   Geo_SectionAlongAxis    section along a selected alignment
 #   Geo_OpenSection         open the section editor
 
+from InfraI18n import tr as _tr
 import os
 
 import FreeCAD as App
@@ -54,13 +55,13 @@ class _Cmd:
 
 
 class Cmd_NewModel(_Cmd):
-    text = "New geology model"
-    tip = "Create a geology model: boreholes, soil layers, surfaces and solids"
+    text = _tr("New geology model")
+    tip = _tr("Create a geology model: boreholes, soil layers, surfaces and solids")
     icon = "geology_model.svg"
 
     def Activated(self):
         doc = App.ActiveDocument
-        doc.openTransaction("New geology model")
+        doc.openTransaction(_tr("New geology model"))
         m = GF.make_model(doc, "Geology")
         doc.recompute()
         doc.commitTransaction()
@@ -69,8 +70,8 @@ class Cmd_NewModel(_Cmd):
 
 
 class Cmd_EditBoreholes(_Cmd):
-    text = "Boreholes and layers..."
-    tip = "Edit the boreholes (position, logs, water level) and the soil layers; import CSV"
+    text = _tr("Boreholes and layers...")
+    tip = _tr("Edit the boreholes (position, logs, water level) and the soil layers; import CSV")
 
     def IsActive(self):
         return App.ActiveDocument is not None and _selected_model() is not None
@@ -83,8 +84,8 @@ class Cmd_EditBoreholes(_Cmd):
 
 
 class Cmd_Build(_Cmd):
-    text = "Build / rebuild model"
-    tip = "Make the horizon surfaces, the solids of the soil layers and the borehole columns"
+    text = _tr("Build / rebuild model")
+    tip = _tr("Make the horizon surfaces, the solids of the soil layers and the borehole columns")
 
     def IsActive(self):
         return App.ActiveDocument is not None and _selected_model() is not None
@@ -106,8 +107,8 @@ class Cmd_Build(_Cmd):
 
 
 class Cmd_NewSections(_Cmd):
-    text = "New sections..."
-    tip = "Sections between boreholes, along a line, through every neighbouring pair or as a grid"
+    text = _tr("New sections...")
+    tip = _tr("Sections between boreholes, along a line, through every neighbouring pair or as a grid")
 
     def IsActive(self):
         return App.ActiveDocument is not None and _selected_model() is not None
@@ -124,8 +125,8 @@ class Cmd_NewSections(_Cmd):
 
 
 class Cmd_SectionAlongAxis(_Cmd):
-    text = "Section along alignment"
-    tip = "Make a geological section along the selected alignment (select the alignment and the geology model)"
+    text = _tr("Section along alignment")
+    tip = _tr("Make a geological section along the selected alignment (select the alignment and the geology model)")
 
     def IsActive(self):
         return App.ActiveDocument is not None
@@ -154,8 +155,8 @@ class Cmd_SectionAlongAxis(_Cmd):
 
 
 class Cmd_OpenSection(_Cmd):
-    text = "Open section editor"
-    tip = "Edit the position of the layer boundaries on a geological section"
+    text = _tr("Open section editor")
+    tip = _tr("Edit the position of the layer boundaries on a geological section")
 
     def IsActive(self):
         return App.ActiveDocument is not None
@@ -177,8 +178,8 @@ class Cmd_OpenSection(_Cmd):
 
 
 class Cmd_Export(_Cmd):
-    text = "Export layers (STEP + report)..."
-    tip = "STEP file with one solid per soil stratum (Midas GTS NX, Plaxis 3D, other FE tools) and a CSV report"
+    text = _tr("Export layers (STEP + report)...")
+    tip = _tr("STEP file with one solid per soil stratum (Midas GTS NX, Plaxis 3D, other FE tools) and a CSV report")
 
     def IsActive(self):
         return App.ActiveDocument is not None and _selected_model() is not None
@@ -189,7 +190,7 @@ class Cmd_Export(_Cmd):
             return
         from PySide2 import QtWidgets
         fn, _ = QtWidgets.QFileDialog.getSaveFileName(
-            Gui.getMainWindow(), "Export geology", "geology.step", "STEP (*.step *.stp)")
+            Gui.getMainWindow(), _tr("Export geology"), "geology.step", "STEP (*.step *.stp)")
         if not fn:
             return
         try:
@@ -198,7 +199,7 @@ class Cmd_Export(_Cmd):
                 f.write(GF.export_report_csv(m))
             App.Console.PrintMessage("[Geology] %d solids exported to %s\n" % (n, fn))
         except Exception as e:
-            QtWidgets.QMessageBox.warning(Gui.getMainWindow(), "Export", str(e))
+            QtWidgets.QMessageBox.warning(Gui.getMainWindow(), _tr("Export"), str(e))
 
 
 COMMANDS = [

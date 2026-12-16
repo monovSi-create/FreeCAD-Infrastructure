@@ -12,6 +12,8 @@
 #   PickMemberDialog    a part / assembly of any open document (to copy)
 # Entry points: new_assembly(), edit_assembly(asm), edit_cuts(part).
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import json
 
 import FreeCAD as App
@@ -29,16 +31,16 @@ from Views.PartDialogs import (TemplateParamTable, _len, _paths, _run, _warn,
 
 def _kind(m):
     if A.is_assembly(m):
-        return "Assembly (%d)" % len(m.Members)
+        return _tr("Assembly (%d)") % len(m.Members)
     if P.is_part(m):
         tpl = getattr(m.Base, "Template", None) if m.Base is not None else None
         if tpl is not None:
-            return "Body: %s" % tpl.Label
+            return _tr("Body: %s") % tpl.Label
         if m.Base is not None:
-            return "Body: %s" % m.Base.Label
+            return _tr("Body: %s") % m.Base.Label
         blocks = {B.block_title(f.Source.Block) for f in m.Features
                   if f.Source is not None and B.is_instance(f.Source) and f.Source.Block}
-        return "Elements: %s" % ", ".join(sorted(blocks)) if blocks else "Elements"
+        return _tr("Elements: %s") % ", ".join(sorted(blocks)) if blocks else _tr("Elements")
     return m.TypeId
 
 
@@ -49,16 +51,16 @@ def _kind(m):
 class NewAssemblyDialog(QtWidgets.QDialog):
     def __init__(self, doc, parent=None):
         super().__init__(parent or _main())
-        self.setWindowTitle("New assembly")
+        self.setWindowTitle(_tr("New assembly"))
         form = QtWidgets.QFormLayout(self)
         self.name = QtWidgets.QLineEdit(_next_label(doc, "Assembly"))
-        form.addRow("Name", self.name)
+        form.addRow(_tr("Name"), self.name)
         self.paths = _paths(doc)
-        self.path = QtWidgets.QComboBox()
+        self.path = _combo()
         self.path.addItems(["%s (%s)" % (o.Label, "profile" if P._ptype(o) == "ProfileFeature"
                                          else "alignment") for o in self.paths])
-        self.path.setToolTip("Bodies from section templates need a profile")
-        form.addRow("Built along", self.path)
+        self.path.setToolTip(_tr("Bodies from section templates need a profile"))
+        form.addRow(_tr("Built along"), self.path)
         form.addRow(_buttons(self))
 
     def path_obj(self):
@@ -74,9 +76,9 @@ def new_assembly(doc=None):
     if dlg.exec_() != QtWidgets.QDialog.Accepted:
         return None
     if dlg.path_obj() is None:
-        _warn(None, "The document has no profile or alignment.")
+        _warn(None, _tr("The document has no profile or alignment."))
         return None
-    asm = _run(doc, "New assembly",
+    asm = _run(doc, _tr("New assembly"),
                lambda: A.make_assembly(doc, dlg.name.text().strip() or "Assembly", dlg.path_obj()))
     _select(asm)
     edit_assembly(asm)
@@ -92,23 +94,23 @@ class AddBodyDialog(QtWidgets.QDialog):
         super().__init__(parent or _main())
         self.asm = asm
         doc = asm.Document
-        self.setWindowTitle("Add body from a section template")
+        self.setWindowTitle(_tr("Add body from a section template"))
         form = QtWidgets.QFormLayout(self)
         self.name = QtWidgets.QLineEdit(_next_label(doc, "Body"))
-        form.addRow("Name", self.name)
+        form.addRow(_tr("Name"), self.name)
         self.material = material_combo("Concrete-Generic")
-        form.addRow("Material", self.material)
+        form.addRow(_tr("Material"), self.material)
         self.templates = ST.templates(doc)
-        self.tpl = QtWidgets.QComboBox()
+        self.tpl = _combo()
         self.tpl.addItems([t.Label for t in self.templates])
-        form.addRow("Template", self.tpl)
+        form.addRow(_tr("Template"), self.tpl)
         self.params = TemplateParamTable()
         self.params.setMinimumHeight(120)
         form.addRow(self.params)
         self.off_n, self.off_z = _len(0.0), _len(0.0)
-        form.addRow("Insertion across (+ right)", self.off_n)
-        form.addRow("Insertion up", self.off_z)
-        self.limit = QtWidgets.QCheckBox("Only between stations")
+        form.addRow(_tr("Insertion across (+ right)"), self.off_n)
+        form.addRow(_tr("Insertion up"), self.off_z)
+        self.limit = QtWidgets.QCheckBox(_tr("Only between stations"))
         a = P._start_of(asm.Path)
         self.s_from, self.s_to = _len(a), _len(a + P._length_of(asm.Path))
         row = QtWidgets.QHBoxLayout()
@@ -118,7 +120,7 @@ class AddBodyDialog(QtWidgets.QDialog):
         row.addWidget(self.s_to)
         form.addRow(row)
         self.step = _len(5.0, 0.25, 1000.0)
-        form.addRow("Section spacing", self.step)
+        form.addRow(_tr("Section spacing"), self.step)
         form.addRow(_buttons(self))
         self.tpl.currentIndexChanged.connect(self._fill)
         self._fill()
@@ -137,14 +139,14 @@ class AddBodyDialog(QtWidgets.QDialog):
 
     def accept(self):
         if not self.templates:
-            return _warn(self, "The document has no section template.")
+            return _warn(self, _tr("The document has no section template."))
         if P._ptype(self.asm.Path) != "ProfileFeature":
-            return _warn(self, "The assembly is built along an alignment: a body from a "
-                               "template needs a profile (set the assembly's Path).")
+            return _warn(self, _tr("The assembly is built along an alignment: a body from a "
+                               "template needs a profile (set the assembly's Path)."))
         try:
             self.params.overrides()
         except ValueError as e:
-            return _warn(self, "Not a number: %s" % e)
+            return _warn(self, _tr("Not a number: %s") % e)
         super().accept()
 
     def apply(self):
@@ -170,27 +172,27 @@ class ElementsMemberDialog(QtWidgets.QDialog):
     def __init__(self, asm, parent=None):
         super().__init__(parent or _main())
         self.asm = asm
-        self.setWindowTitle("Add elements of a block")
+        self.setWindowTitle(_tr("Add elements of a block"))
         form = QtWidgets.QFormLayout(self)
         self.blocks = [d for _doc, defs in B.all_definitions() for d in defs]
-        self.block = QtWidgets.QComboBox()
+        self.block = _combo()
         for d in self.blocks:
             self.block.addItem("%s  (%s)" % (B.block_title(d), d.Document.Label))
-        form.addRow("Block", self.block)
+        form.addRow(_tr("Block"), self.block)
         self.hosts = [m for m in A.parts_of(_top(asm)) if m.Base is not None]
-        self.host = QtWidgets.QComboBox()
+        self.host = _combo()
         self.host.addItem("(none: the profile point)")
         self.host.addItems([h.Label for h in self.hosts])
-        self.host.setToolTip("The body whose template points the elements hang on")
+        self.host.setToolTip(_tr("The body whose template points the elements hang on"))
         if self.hosts:
             self.host.setCurrentIndex(1)
-        form.addRow("Hang on body", self.host)
+        form.addRow(_tr("Hang on body"), self.host)
         self.name = QtWidgets.QLineEdit()
-        self.name.setPlaceholderText("default: the block name")
-        form.addRow("Name", self.name)
+        self.name.setPlaceholderText(_tr("default: the block name"))
+        form.addRow(_tr("Name"), self.name)
         self.material = material_combo("")
-        self.material.setToolTip("Empty = the block's default material")
-        form.addRow("Material", self.material)
+        self.material.setToolTip(_tr("Empty = the block's default material"))
+        form.addRow(_tr("Material"), self.material)
         form.addRow(_buttons(self))
         self.block.currentIndexChanged.connect(self._mat)
         self._mat()
@@ -210,7 +212,7 @@ class ElementsMemberDialog(QtWidgets.QDialog):
 
     def accept(self):
         if self.blk() is None:
-            return _warn(self, "No block yet: make one with Make block...")
+            return _warn(self, _tr("No block yet: make one with Make block..."))
         super().accept()
 
 
@@ -253,10 +255,10 @@ class PickMemberDialog(QtWidgets.QDialog):
         self.setWindowTitle(title)
         lay = QtWidgets.QVBoxLayout(self)
         lay.addWidget(QtWidgets.QLabel(
-            "A COPY is inserted: its parameters can be changed without touching "
-            "the original. It keeps following its section templates and blocks."))
+            _tr("A COPY is inserted: its parameters can be changed without touching "
+            "the original. It keeps following its section templates and blocks.")))
         self.tree = QtWidgets.QTreeWidget()
-        self.tree.setHeaderLabels(["Part / assembly", "Kind", "Document"])
+        self.tree.setHeaderLabels([_tr("Part / assembly"), _tr("Kind"), _tr("Document")])
         self._items = []
         for doc in App.listDocuments().values():
             for o in A.top_assemblies(doc) + [p for p in P.parts(doc) if A.parent_of(p) is None]:
@@ -288,14 +290,14 @@ class CutsDialog(QtWidgets.QDialog):
     def __init__(self, part, parent=None):
         super().__init__(parent or _main())
         self.part = part
-        self.setWindowTitle("Cavities in %s" % part.Label)
+        self.setWindowTitle(_tr("Cavities in %s") % part.Label)
         lay = QtWidgets.QVBoxLayout(self)
         lay.addWidget(QtWidgets.QLabel(
-            "Bodies that cut cavities into <b>%s</b>. <i>Cutters</i>: the Cutter elements "
+            _tr("Bodies that cut cavities into <b>%s</b>. <i>Cutters</i>: the Cutter elements "
             "prepared in the tool (e.g. sleeves around anchor bolts); <i>Shape</i>: the "
-            "tool's whole shape." % part.Label))
+            "tool's whole shape.") % part.Label))
         self.table = QtWidgets.QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["Tool", "Cut by"])
+        self.table.setHorizontalHeaderLabels([_tr("Tool"), _tr("Cut by")])
         self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.table.verticalHeader().setVisible(False)
         lay.addWidget(self.table)
@@ -304,11 +306,11 @@ class CutsDialog(QtWidgets.QDialog):
         top = _top(asm) if asm is not None else None
         pool = A.descendants(top) if top is not None else P.parts(part.Document)
         self.cands = [m for m in pool if m is not part and part not in m.OutListRecursive]
-        self.add_combo = QtWidgets.QComboBox()
+        self.add_combo = _combo()
         self.add_combo.addItems([m.Label for m in self.cands])
-        b_add = QtWidgets.QPushButton("Add")
+        b_add = QtWidgets.QPushButton(_tr("Add"))
         b_add.clicked.connect(self._add)
-        b_del = QtWidgets.QPushButton("Remove")
+        b_del = QtWidgets.QPushButton(_tr("Remove"))
         b_del.clicked.connect(self._remove)
         row.addWidget(self.add_combo, 1)
         row.addWidget(b_add)
@@ -327,7 +329,7 @@ class CutsDialog(QtWidgets.QDialog):
             it = QtWidgets.QTableWidgetItem(t.Label)
             it.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
             self.table.setItem(r, 0, it)
-            cb = QtWidgets.QComboBox()
+            cb = _combo()
             cb.addItems(list(P.CUT_MODES))
             cb.setCurrentText(mode)
             self.table.setCellWidget(r, 1, cb)
@@ -381,7 +383,7 @@ def edit_cuts(part, parent=None):
 #  The assembly
 # -------------------------------------------------------------------------
 
-COLS = ["Name", "Kind", "Material", "Across", "Up", "Along", "Volume m3", "Mass kg"]
+COLS = [_tr("Name"), _tr("Kind"), _tr("Material"), _tr("Across"), _tr("Up"), _tr("Along"), _tr("Volume m3"), _tr("Mass kg")]
 C_N, C_Z, C_S = 3, 4, 5
 
 
@@ -389,24 +391,24 @@ class AssemblyDialog(QtWidgets.QDialog):
     def __init__(self, asm, parent=None):
         super().__init__(parent or _main())
         self.asm = asm
-        self.setWindowTitle("Assembly - %s" % asm.Label)
+        self.setWindowTitle(_tr("Assembly - %s") % asm.Label)
         lay = QtWidgets.QVBoxLayout(self)
         form = QtWidgets.QFormLayout()
         lay.addLayout(form)
         self.name = QtWidgets.QLineEdit(asm.AssemblyName or asm.Label)
-        form.addRow("Name", self.name)
-        form.addRow("Built along", QtWidgets.QLabel(asm.Path.Label if asm.Path else "-"))
+        form.addRow(_tr("Name"), self.name)
+        form.addRow(_tr("Built along"), QtWidgets.QLabel(asm.Path.Label if asm.Path else "-"))
         row = QtWidgets.QHBoxLayout()
         self.in_n, self.in_z, self.in_s = _len(float(asm.InsertN)), _len(float(asm.InsertZ)), \
             _len(float(asm.InsertS))
         for lab, w in (("across", self.in_n), ("up", self.in_z), ("along", self.in_s)):
             row.addWidget(QtWidgets.QLabel(lab))
             row.addWidget(w)
-        form.addRow("Insertion of this assembly", row)
+        form.addRow(_tr("Insertion of this assembly"), row)
 
         lay.addWidget(QtWidgets.QLabel(
-            "Members (offsets are editable: across + right, up, along; a body moves its "
-            "section, elements their insertion):"))
+            _tr("Members (offsets are editable: across + right, up, along; a body moves its "
+            "section, elements their insertion):")))
         self.table = QtWidgets.QTableWidget(0, len(COLS))
         self.table.setHorizontalHeaderLabels(COLS)
         self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
@@ -417,12 +419,12 @@ class AssemblyDialog(QtWidgets.QDialog):
 
         grid = QtWidgets.QGridLayout()
         lay.addLayout(grid)
-        buttons = [("Add body from template...", self._add_body),
-                   ("Add elements along...", lambda: self._add_elems(False)),
-                   ("Add single element...", lambda: self._add_elems(True)),
-                   ("Insert copy of part / assembly...", self._add_copy),
-                   ("Edit...", self._edit), ("Replace...", self._replace),
-                   ("Cavities (cuts)...", self._cuts), ("Remove", self._remove)]
+        buttons = [(_tr("Add body from template..."), self._add_body),
+                   (_tr("Add elements along..."), lambda: self._add_elems(False)),
+                   (_tr("Add single element..."), lambda: self._add_elems(True)),
+                   (_tr("Insert copy of part / assembly..."), self._add_copy),
+                   (_tr("Edit..."), self._edit), (_tr("Replace..."), self._replace),
+                   (_tr("Cavities (cuts)..."), self._cuts), (_tr("Remove"), self._remove)]
         for i, (text, fn) in enumerate(buttons):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(fn)
@@ -457,7 +459,7 @@ class AssemblyDialog(QtWidgets.QDialog):
                 self.table.setItem(r, c, it)
         self.table.blockSignals(False)
         rows = A.quantities(self.asm)
-        self.quant.setText("<b>Quantities:</b> " + ("; ".join(
+        self.quant.setText(_tr("<b>Quantities:</b> ") + ("; ".join(
             "%s: %.3f m3, %.1f kg (%d bodies)" % (q["material"], q["volume"], q["mass"], q["bodies"])
             for q in rows) or "-"))
 
@@ -491,7 +493,7 @@ class AssemblyDialog(QtWidgets.QDialog):
         try:
             _run(self.asm.Document, "Assembly offsets", self._commit_offsets)
         except ValueError as e:
-            return _warn(self, "Not a number in the row of %s" % e)
+            return _warn(self, _tr("Not a number in the row of %s") % e)
         fn()
         self._fill()
 
@@ -508,7 +510,7 @@ class AssemblyDialog(QtWidgets.QDialog):
 
     def _add_copy(self):
         def go():
-            dlg = PickMemberDialog("Insert a copy into %s" % self.asm.Label,
+            dlg = PickMemberDialog(_tr("Insert a copy into %s") % self.asm.Label,
                                    exclude=_not_allowed(self.asm), parent=self)
             if dlg.exec_() != QtWidgets.QDialog.Accepted or dlg.chosen() is None:
                 return
@@ -538,10 +540,10 @@ class AssemblyDialog(QtWidgets.QDialog):
             return
         menu = QtWidgets.QMenu(self)
         if P.is_part(m) and m.Base is not None and "Template" in m.Base.PropertiesList:
-            menu.addAction("Other section template...", lambda: self._act(lambda: self._rep_tpl(m)))
+            menu.addAction(_tr("Other section template..."), lambda: self._act(lambda: self._rep_tpl(m)))
         if P.is_part(m) and any(f.Source is not None and B.is_instance(f.Source) for f in m.Features):
-            menu.addAction("Other block...", lambda: self._act(lambda: self._rep_block(m)))
-        menu.addAction("Copy of another part / assembly...",
+            menu.addAction(_tr("Other block..."), lambda: self._act(lambda: self._rep_block(m)))
+        menu.addAction(_tr("Copy of another part / assembly..."),
                        lambda: self._act(lambda: self._rep_member(m)))
         menu.exec_(QtGui.QCursor.pos())
 
@@ -550,33 +552,33 @@ class AssemblyDialog(QtWidgets.QDialog):
         if not tpls:
             return
         names = ["%s (%s)" % (t.Label, t.Document.Label) for t in tpls]
-        name, ok = QtWidgets.QInputDialog.getItem(self, "Replace template", "Template", names, 0, False)
+        name, ok = QtWidgets.QInputDialog.getItem(self, _tr("Replace template"), _tr("Template"), names, 0, False)
         if not ok:
             return
         tpl = tpls[names.index(name)]
-        dropped, lost = _run(self.asm.Document, "Replace template",
+        dropped, lost = _run(self.asm.Document, _tr("Replace template"),
                              lambda: A.replace_template(m, tpl))
         msg = []
         if dropped:
-            msg.append("Changed parameters the new template lacks (dropped): %s" % ", ".join(dropped))
+            msg.append(_tr("Changed parameters the new template lacks (dropped): %s") % ", ".join(dropped))
         if lost:
-            msg.append("Points elements hang on that the new template lacks: %s" % ", ".join(lost))
+            msg.append(_tr("Points elements hang on that the new template lacks: %s") % ", ".join(lost))
         if msg:
-            QtWidgets.QMessageBox.information(self, "Replace template", "\n".join(msg))
+            QtWidgets.QMessageBox.information(self, _tr("Replace template"), "\n".join(msg))
 
     def _rep_block(self, m):
-        dlg = PickBlockDialog("Replace the block of %s" % m.Label, self)
+        dlg = PickBlockDialog(_tr("Replace the block of %s") % m.Label, self)
         if dlg.exec_() != QtWidgets.QDialog.Accepted or dlg.block() is None:
             return
         blk = dlg.block()
-        dropped = _run(self.asm.Document, "Replace block", lambda: A.replace_block(m, blk))
+        dropped = _run(self.asm.Document, _tr("Replace block"), lambda: A.replace_block(m, blk))
         if dropped:
             QtWidgets.QMessageBox.information(
-                self, "Replace block", "Changed parameters the new block lacks (dropped): %s"
+                self, _tr("Replace block"), _tr("Changed parameters the new block lacks (dropped): %s")
                 % ", ".join(dropped))
 
     def _rep_member(self, m):
-        dlg = PickMemberDialog("Replace %s by a copy of..." % m.Label,
+        dlg = PickMemberDialog(_tr("Replace %s by a copy of...") % m.Label,
                                exclude=_not_allowed(self.asm) + [m], parent=self)
         if dlg.exec_() != QtWidgets.QDialog.Accepted or dlg.chosen() is None:
             return
@@ -586,15 +588,15 @@ class AssemblyDialog(QtWidgets.QDialog):
     def _cuts(self):
         m = self._current()
         if m is None or not P.is_part(m):
-            return _warn(self, "Choose a body (a part) of the assembly.")
+            return _warn(self, _tr("Choose a body (a part) of the assembly."))
         self._act(lambda: edit_cuts(m, parent=self))
 
     def _remove(self):
         m = self._current()
         if m is None:
             return
-        if QtWidgets.QMessageBox.question(self, "Assembly", "Remove '%s' with everything it "
-                                          "owns?" % m.Label) != QtWidgets.QMessageBox.Yes:
+        if QtWidgets.QMessageBox.question(self, _tr("Assembly"), _tr("Remove '%s' with everything it "
+                                          "owns?") % m.Label) != QtWidgets.QMessageBox.Yes:
             return
         self._act(lambda: _run(self.asm.Document, "Remove member",
                                lambda: A.remove_member(self.asm, m, delete=True)))
@@ -604,7 +606,7 @@ class AssemblyDialog(QtWidgets.QDialog):
         try:
             self._offsets_from_table()
         except ValueError as e:
-            return _warn(self, "Not a number in the row of %s" % e)
+            return _warn(self, _tr("Not a number in the row of %s") % e)
         super().accept()
 
     def apply(self):

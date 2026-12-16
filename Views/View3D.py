@@ -16,6 +16,7 @@
 #      - Highlight active section plane
 #   4. Shows active section plane highlighted in 3D when section changes
 
+from InfraI18n import tr as _tr
 import FreeCAD as App
 import FreeCADGui as Gui
 
@@ -35,7 +36,7 @@ class View3D(QtWidgets.QWidget):
 
     def __init__(self, alignment=None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("3D View")
+        self.setWindowTitle(_tr("3D View"))
         self.setMinimumSize(300, 250)
 
         self._alignment      = alignment
@@ -64,7 +65,7 @@ class View3D(QtWidgets.QWidget):
         layout.addWidget(self._build_toolbar())
 
         # The native viewer is added here on first show (_ensure_viewer)
-        self._placeholder = QtWidgets.QLabel("3D View\n\nNo open document")
+        self._placeholder = QtWidgets.QLabel(_tr("3D View\n\nNo open document"))
         self._placeholder.setAlignment(Qt.AlignCenter)
         self._placeholder.setStyleSheet(
             "background: #1e1e2e; color: #8888aa; font-size: 13px;"
@@ -78,7 +79,7 @@ class View3D(QtWidgets.QWidget):
         install_tab_cycle(self)   # Tab = next coordinate system
 
         # Status bar
-        self._status = QtWidgets.QLabel("  3D View")
+        self._status = QtWidgets.QLabel(_tr("  3D View"))
         self._status.setFixedHeight(22)
         self._status.setStyleSheet(
             "background: #f0f0f0; color: #444; "
@@ -94,43 +95,43 @@ class View3D(QtWidgets.QWidget):
 
         # Current coordinate system (shared by all views; Tab = next)
         from Views.CoordSystems import CoordSystemSelector
-        tb.addWidget(QtWidgets.QLabel(" CS: "))
+        tb.addWidget(QtWidgets.QLabel(_tr(" CS: ")))
         self._cs_selector = CoordSystemSelector(self)
         tb.addWidget(self._cs_selector)
         tb.addSeparator()
 
         # Camera presets
-        act_top = QtWidgets.QAction("Top", self)
-        act_top.setToolTip("Top view (plan direction)")
+        act_top = QtWidgets.QAction(_tr("Top"), self)
+        act_top.setToolTip(_tr("Top view (plan direction)"))
         act_top.triggered.connect(self._cam_top)
         tb.addAction(act_top)
 
-        act_front = QtWidgets.QAction("Front", self)
-        act_front.setToolTip("Front view (profile direction)")
+        act_front = QtWidgets.QAction(_tr("Front"), self)
+        act_front.setToolTip(_tr("Front view (profile direction)"))
         act_front.triggered.connect(self._cam_front)
         tb.addAction(act_front)
 
-        act_iso = QtWidgets.QAction("Iso", self)
-        act_iso.setToolTip("Isometric view")
+        act_iso = QtWidgets.QAction(_tr("Iso"), self)
+        act_iso.setToolTip(_tr("Isometric view"))
         act_iso.triggered.connect(self._cam_iso)
         tb.addAction(act_iso)
 
         tb.addSeparator()
 
-        act_fit = QtWidgets.QAction("Fit All", self)
+        act_fit = QtWidgets.QAction(_tr("Fit All"), self)
         act_fit.setShortcut("F")
-        act_fit.setToolTip("Fit alignment in view")
+        act_fit.setToolTip(_tr("Fit alignment in view"))
         act_fit.triggered.connect(self._fit_all)
         tb.addAction(act_fit)
 
         tb.addSeparator()
 
         # Section highlight toggle
-        self._act_section = QtWidgets.QAction("Show Section", self)
+        self._act_section = QtWidgets.QAction(_tr("Show Section"), self)
         self._act_section.setCheckable(True)
         self._act_section.setChecked(True)
         self._act_section.setToolTip(
-            "Highlight active cross section plane in 3D"
+            _tr("Highlight active cross section plane in 3D")
         )
         self._act_section.toggled.connect(self._on_section_toggle)
         tb.addAction(self._act_section)
@@ -138,7 +139,7 @@ class View3D(QtWidgets.QWidget):
         tb.addSeparator()
 
         # Alignment info label
-        self._lbl_info = QtWidgets.QLabel("  No alignment  ")
+        self._lbl_info = QtWidgets.QLabel(_tr("  No alignment  "))
         self._lbl_info.setStyleSheet("color: #666; font-size: 11px;")
         tb.addWidget(self._lbl_info)
 
@@ -349,24 +350,24 @@ class View3D(QtWidgets.QWidget):
     def _update_info_label(self):
         if self._alignment:
             self._lbl_info.setText(
-                "  %s  (%.1f m)  " % (
+                _tr("  %s  (%.1f m)  ") % (
                     self._alignment.Label,
                     float(self._alignment.TotalLength)
                 )
             )
         else:
-            self._lbl_info.setText("  No alignment  ")
+            self._lbl_info.setText(_tr("  No alignment  "))
 
     def _update_status(self, section):
         if section:
             self._status.setText(
-                "  Active section: %s  angle: %.1f deg" % (
+                _tr("  Active section: %s  angle: %.1f deg") % (
                     section.StationLabel,
                     float(section.Angle)
                 )
             )
         else:
-            self._status.setText("  3D View")
+            self._status.setText(_tr("  3D View"))
 
     # -------------------------------------------------------------------------
     #  Camera presets (operate on FreeCAD main 3D view)

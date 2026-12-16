@@ -57,11 +57,12 @@ else:
 
 
 class InfrastructureWorkbench(Gui.Workbench):
-    MenuText = "Infrastructure"
-    ToolTip  = "Workbench for linear infrastructure structures"
+    MenuText = __import__("InfraI18n").tr("Infrastructure")
+    ToolTip  = __import__("InfraI18n").tr("Workbench for linear infrastructure structures")
     Icon     = "infra_workbench.svg"
 
     def Initialize(self):
+        from InfraI18n import tr as _tr
         from InfraAlignment.InfraAlignmentCommands import register_commands as reg_align
         from CrossSection.CrossSectionCommands import register_commands as reg_cs
         from Views.ViewCommands import (
@@ -82,7 +83,7 @@ class InfrastructureWorkbench(Gui.Workbench):
         from InfraParts.PartCommands import register_commands as reg_parts, PART_COMMANDS
         reg_parts()
 
-        self.appendToolbar("Alignment", [
+        self.appendToolbar(_tr("Alignment"), [
             "Infra_CreateAlignment_Interactive",
             "Infra_CreateAlignment_FromSelection",
             "Infra_EditAlignment",
@@ -90,26 +91,26 @@ class InfrastructureWorkbench(Gui.Workbench):
             "Infra_DetachAlignment",
         ])
 
-        self.appendToolbar("Cross Sections", [
+        self.appendToolbar(_tr("Cross Sections"), [
             "Infra_AddCrossSection",
             "Infra_AddCrossSectionSeries",
         ])
 
-        self.appendToolbar("Views", SINGLE_VIEW_COMMANDS)
+        self.appendToolbar(_tr("Views"), SINGLE_VIEW_COMMANDS)
         
-        self.appendToolbar("Profile",["Infra_CreateProfile"])
-        self.appendToolbar("Solids", ["Infra_CreateBody",
+        self.appendToolbar(_tr("Profile"),["Infra_CreateProfile"])
+        self.appendToolbar(_tr("Solids"), ["Infra_CreateBody",
                                       "Infra_OpenBody",
                                       "Infra_ExtrudeAlongProfile",
                                       "Infra_ArrayAlongPath"])
-        self.appendToolbar("Templates", ["Infra_NewSectionTemplate",
+        self.appendToolbar(_tr("Templates"), ["Infra_NewSectionTemplate",
                                          "Infra_EditSectionTemplate",
                                          "Infra_SolidFromTemplate",
                                          "Infra_SetTargets"])
-        self.appendToolbar("Blocks", BLOCK_COMMANDS)
-        self.appendToolbar("Parts", PART_COMMANDS)
+        self.appendToolbar(_tr("Blocks"), BLOCK_COMMANDS)
+        self.appendToolbar(_tr("Parts"), PART_COMMANDS)
 
-        self.appendMenu("Infrastructure", [
+        self.appendMenu(_tr("Infrastructure"), [
             "Infra_CreateAlignment_Interactive",
             "Infra_CreateAlignment_FromSelection",
             "Infra_EditAlignment",
@@ -133,7 +134,7 @@ class InfrastructureWorkbench(Gui.Workbench):
             "Separator",
         ] + BLOCK_COMMANDS + ["Infra_UpdateBlockInstance", "Separator"] + PART_COMMANDS)
 
-        views_menu = ["Infrastructure", "Views"]
+        views_menu = [_tr("Infrastructure"), _tr("Views")]
         self.appendMenu(views_menu, MENU_SINGLE)
         self.appendMenu(views_menu, ["Separator"])
         self.appendMenu(views_menu, MENU_DOUBLE)
@@ -187,7 +188,7 @@ class InfrastructureWorkbench(Gui.Workbench):
                 return
 
             menu.addSeparator()
-            infra_menu = menu.addMenu("Infrastructure")
+            infra_menu = menu.addMenu(__import__("InfraI18n").tr("Infrastructure"))
 
             from ContextMenu.InfraContextMenu import build_context_menu
             build_context_menu(infra_menu, selection)
@@ -209,12 +210,12 @@ class InfrastructureWorkbench(Gui.Workbench):
                 return
             menu.addSeparator()
             if B.is_block(obj):
-                menu.addAction("Insert block...",
+                menu.addAction(__import__("InfraI18n").tr("Insert block..."),
                                lambda: Gui.runCommand("Infra_InsertBlock"))
-                menu.addAction("Block definition...",
+                menu.addAction(__import__("InfraI18n").tr("Block definition..."),
                                lambda: Gui.runCommand("Infra_MakeBlock"))
             else:
-                menu.addAction("Make block...",
+                menu.addAction(__import__("InfraI18n").tr("Make block..."),
                                lambda: Gui.runCommand("Infra_MakeBlock"))
         except Exception as e:
             App.Console.PrintError("[Infrastructure] block menu: %s\n" % e)
@@ -230,8 +231,8 @@ class GeologyWorkbench(Gui.Workbench):
     """Geological model: boreholes, soil layers, sections and layer solids.
     Separate from the Infrastructure workbench but in the same document, so
     the solids can be cut by the sections and bodies of the infrastructure."""
-    MenuText = "Geology"
-    ToolTip  = "Geological model: boreholes, soil layers, editable sections, solids"
+    MenuText = __import__("InfraI18n").tr("Geology")
+    ToolTip  = __import__("InfraI18n").tr("Geological model: boreholes, soil layers, editable sections, solids")
     Icon     = "geology_workbench.svg"
 
     _CMDS = [
@@ -247,10 +248,11 @@ class GeologyWorkbench(Gui.Workbench):
     ]
 
     def Initialize(self):
+        from InfraI18n import tr as _tr
         from InfraGeology.GeologyCommands import register_commands
         register_commands()
-        self.appendToolbar("Geology", [c for c in self._CMDS if c != "Separator"])
-        self.appendMenu("Geology", self._CMDS)
+        self.appendToolbar(_tr("Geology"), [c for c in self._CMDS if c != "Separator"])
+        self.appendMenu(_tr("Geology"), self._CMDS)
 
     def Activated(self):
         pass

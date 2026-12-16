@@ -12,6 +12,7 @@
 # Hidden lines are removed by the painter's algorithm: upward faces are filled
 # with an opaque tint and drawn from the lowest to the highest.
 
+from InfraI18n import tr as _tr
 import json
 
 import FreeCAD as App
@@ -279,12 +280,12 @@ class ViewRangeDialog(QtWidgets.QDialog):
         from Views.Widgets import LengthSpin
         self._plan = plan_view
         self._busy = False
-        self.setWindowTitle("View range")
+        self.setWindowTitle(_tr("View range"))
 
         form = QtWidgets.QFormLayout(self)
-        self.show_model = QtWidgets.QCheckBox("Show model objects")
+        self.show_model = QtWidgets.QCheckBox(_tr("Show model objects"))
         form.addRow(self.show_model)
-        self.cut_on = QtWidgets.QCheckBox("Cut plane (off = the model seen from above)")
+        self.cut_on = QtWidgets.QCheckBox(_tr("Cut plane (off = the model seen from above)"))
         form.addRow(self.cut_on)
 
         def spin(lo, tip):
@@ -297,16 +298,16 @@ class ViewRangeDialog(QtWidgets.QDialog):
             s.valueChanged.connect(self.apply)
             return s
 
-        self.cut = spin(-1e6, "Elevation of the horizontal cut plane")
-        form.addRow("Cut plane elevation:", self.cut)
-        self.depth = spin(0.0, "How far below the cut plane objects are projected. 0 = no limit")
-        form.addRow("Depth below (0 = all):", self.depth)
-        self.above = spin(0.0, "Objects this far above the cut plane are drawn dashed. 0 = not drawn")
-        form.addRow("Show above, dashed (0 = off):", self.above)
+        self.cut = spin(-1e6, _tr("Elevation of the horizontal cut plane"))
+        form.addRow(_tr("Cut plane elevation:"), self.cut)
+        self.depth = spin(0.0, _tr("How far below the cut plane objects are projected. 0 = no limit"))
+        form.addRow(_tr("Depth below (0 = all):"), self.depth)
+        self.above = spin(0.0, _tr("Objects this far above the cut plane are drawn dashed. 0 = not drawn"))
+        form.addRow(_tr("Show above, dashed (0 = off):"), self.above)
         self.info = QtWidgets.QLabel("")
         self.info.setStyleSheet("color: #666;")
         form.addRow(self.info)
-        close = QtWidgets.QPushButton("Close")
+        close = QtWidgets.QPushButton(_tr("Close"))
         close.clicked.connect(self.close)
         form.addRow(close)
 
@@ -346,10 +347,10 @@ class ViewRangeDialog(QtWidgets.QDialog):
             lo = bb.ZMin if lo is None else min(lo, bb.ZMin)
             hi = bb.ZMax if hi is None else max(hi, bb.ZMax)
         if lo is None:
-            self.info.setText("No visible model objects.")
+            self.info.setText(_tr("No visible model objects."))
         else:
             u = U.length_unit()
-            self.info.setText("The model is between %s and %s %s."
+            self.info.setText(_tr("The model is between %s and %s %s.")
                               % (U.fmt_length(lo), U.fmt_length(hi), u))
 
     def apply(self, _value=None):

@@ -6,6 +6,7 @@
 #   Infra_AddCrossSection          - add single section at clicked station
 #   Infra_AddCrossSectionSeries    - add multiple sections at regular interval
 
+from InfraI18n import tr as _tr
 import os
 import FreeCAD as App
 import FreeCADGui as Gui
@@ -24,9 +25,9 @@ class Cmd_AddCrossSection:
     def GetResources(self):
         return {
             "Pixmap":   os.path.join(_icons_dir(), "add_cross_section.svg"),
-            "MenuText": "Add Cross Section",
-            "ToolTip":  "Add a cross section to the selected alignment.\n"
-                        "Select an InfraAlignment first.",
+            "MenuText": _tr("Add Cross Section"),
+            "ToolTip":  _tr("Add a cross section to the selected alignment.\n"
+                        "Select an InfraAlignment first."),
             "Accel":    "C, S",
         }
 
@@ -65,9 +66,9 @@ class Cmd_AddCrossSectionSeries:
     def GetResources(self):
         return {
             "Pixmap":   os.path.join(_icons_dir(), "add_cross_section_series.svg"),
-            "MenuText": "Add Section Series",
-            "ToolTip":  "Add multiple cross sections at regular interval.\n"
-                        "Select an InfraAlignment first.",
+            "MenuText": _tr("Add Section Series"),
+            "ToolTip":  _tr("Add multiple cross sections at regular interval.\n"
+                        "Select an InfraAlignment first."),
             "Accel":    "C, R",
         }
 
@@ -159,7 +160,7 @@ def _ask_section_params(alignment):
     cm = CoordinateManager(alignment)
 
     dialog = QtWidgets.QDialog(Gui.getMainWindow())
-    dialog.setWindowTitle("Add Cross Section")
+    dialog.setWindowTitle(_tr("Add Cross Section"))
     dialog.setMinimumWidth(320)
 
     layout = QtWidgets.QFormLayout(dialog)
@@ -168,9 +169,9 @@ def _ask_section_params(alignment):
     spin_station = QtWidgets.QDoubleSpinBox()
     spin_station.setRange(0.0, total_len)
     spin_station.setDecimals(2)
-    spin_station.setSuffix(" m")
+    spin_station.setSuffix(_tr(" m"))
     spin_station.setValue(0.0)
-    layout.addRow("Station:", spin_station)
+    layout.addRow(_tr("Station:"), spin_station)
 
     # Station label preview
     lbl_pk = QtWidgets.QLabel(cm.station_label(0.0))
@@ -188,12 +189,12 @@ def _ask_section_params(alignment):
     spin_angle = QtWidgets.QDoubleSpinBox()
     spin_angle.setRange(-89.9, 89.9)
     spin_angle.setDecimals(1)
-    spin_angle.setSuffix(" deg")
+    spin_angle.setSuffix(_tr(" deg"))
     spin_angle.setValue(0.0)
-    layout.addRow("Angle from perpendicular:", spin_angle)
+    layout.addRow(_tr("Angle from perpendicular:"), spin_angle)
 
     # Alignment info
-    info = QtWidgets.QLabel("Alignment length: %.2f m" % total_len)
+    info = QtWidgets.QLabel(_tr("Alignment length: %.2f m") % total_len)
     info.setStyleSheet("color: gray; font-size: 11px;")
     layout.addRow(info)
 
@@ -216,7 +217,7 @@ def _ask_series_params(total_len):
     from PySide2 import QtWidgets
 
     dialog = QtWidgets.QDialog(Gui.getMainWindow())
-    dialog.setWindowTitle("Add Section Series")
+    dialog.setWindowTitle(_tr("Add Section Series"))
     dialog.setMinimumWidth(320)
 
     layout = QtWidgets.QFormLayout(dialog)
@@ -224,34 +225,34 @@ def _ask_series_params(total_len):
     spin_start = QtWidgets.QDoubleSpinBox()
     spin_start.setRange(0.0, total_len)
     spin_start.setDecimals(2)
-    spin_start.setSuffix(" m")
+    spin_start.setSuffix(_tr(" m"))
     spin_start.setValue(0.0)
-    layout.addRow("Start station:", spin_start)
+    layout.addRow(_tr("Start station:"), spin_start)
 
     spin_end = QtWidgets.QDoubleSpinBox()
     spin_end.setRange(0.0, total_len)
     spin_end.setDecimals(2)
-    spin_end.setSuffix(" m")
+    spin_end.setSuffix(_tr(" m"))
     spin_end.setValue(total_len)
-    layout.addRow("End station:", spin_end)
+    layout.addRow(_tr("End station:"), spin_end)
 
     spin_interval = QtWidgets.QDoubleSpinBox()
     spin_interval.setRange(0.1, 9999.0)
     spin_interval.setDecimals(1)
-    spin_interval.setSuffix(" m")
+    spin_interval.setSuffix(_tr(" m"))
     spin_interval.setValue(10.0)
-    layout.addRow("Interval:", spin_interval)
+    layout.addRow(_tr("Interval:"), spin_interval)
 
     spin_angle = QtWidgets.QDoubleSpinBox()
     spin_angle.setRange(-89.9, 89.9)
     spin_angle.setDecimals(1)
-    spin_angle.setSuffix(" deg")
+    spin_angle.setSuffix(_tr(" deg"))
     spin_angle.setValue(0.0)
-    layout.addRow("Angle from perpendicular:", spin_angle)
+    layout.addRow(_tr("Angle from perpendicular:"), spin_angle)
 
     # Count preview
     lbl_count = QtWidgets.QLabel()
-    layout.addRow("Sections count:", lbl_count)
+    layout.addRow(_tr("Sections count:"), lbl_count)
 
     def update_count():
         try:

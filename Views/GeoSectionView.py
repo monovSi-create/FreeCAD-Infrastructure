@@ -12,6 +12,8 @@
 #   Del                  delete the selected point
 #   wheel / middle drag  zoom / pan          Ctrl+Z / Ctrl+Y  undo / redo
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import math
 
 import FreeCAD as App
@@ -165,7 +167,7 @@ class GeoSectionView(QtWidgets.QWidget):
         self.scene = QtWidgets.QGraphicsScene(self)
         self.canvas = _Canvas(self)
         self._build_ui()
-        self.setWindowTitle("Geology section")
+        self.setWindowTitle(_tr("Geology section"))
         GF.add_listener(self._model_changed)
         self.reload()
         self.fit()
@@ -176,18 +178,18 @@ class GeoSectionView(QtWidgets.QWidget):
         v.setContentsMargins(2, 2, 2, 2)
         bar = QtWidgets.QHBoxLayout()
         v.addLayout(bar)
-        bar.addWidget(QtWidgets.QLabel("Section:"))
-        self.c_section = QtWidgets.QComboBox()
+        bar.addWidget(QtWidgets.QLabel(_tr("Section:")))
+        self.c_section = _combo()
         self.c_section.currentIndexChanged.connect(self._pick_section)
         bar.addWidget(self.c_section)
-        bar.addWidget(QtWidgets.QLabel("Horizon:"))
-        self.c_hor = QtWidgets.QComboBox()
+        bar.addWidget(QtWidgets.QLabel(_tr("Horizon:")))
+        self.c_hor = _combo()
         self.c_hor.currentIndexChanged.connect(self._pick_horizon)
         bar.addWidget(self.c_hor)
         self.tool_btns = {}
-        for key, text, tip in (("edit", "Edit", "Drag points; double click adds a point to the active horizon"),
-                               ("point", "Add point", "Each click adds a point to the active horizon"),
-                               ("lens", "Lens...", "Click where a layer must have a given thickness")):
+        for key, text, tip in (("edit", _tr("Edit"), _tr("Drag points; double click adds a point to the active horizon")),
+                               ("point", _tr("Add point"), _tr("Each click adds a point to the active horizon")),
+                               ("lens", _tr("Lens..."), _tr("Click where a layer must have a given thickness"))):
             b = QtWidgets.QToolButton()
             b.setText(text)
             b.setToolTip(tip)
@@ -196,7 +198,7 @@ class GeoSectionView(QtWidgets.QWidget):
             bar.addWidget(b)
             self.tool_btns[key] = b
         self.tool_btns["edit"].setChecked(True)
-        bar.addWidget(QtWidgets.QLabel("V.Exag"))
+        bar.addWidget(QtWidgets.QLabel(_tr("V.Exag")))
         self.s_exag = QtWidgets.QDoubleSpinBox()
         self.s_exag.setRange(0.1, 100)
         self.s_exag.setValue(self.vexag)
@@ -204,15 +206,15 @@ class GeoSectionView(QtWidgets.QWidget):
         self.s_exag.valueChanged.connect(self._set_exag)
         bar.addWidget(self.s_exag)
         b = QtWidgets.QToolButton()
-        b.setText("Fit")
+        b.setText(_tr("Fit"))
         b.clicked.connect(self.fit)
         bar.addWidget(b)
-        self.chk_live = QtWidgets.QCheckBox("Rebuild 3D on every change")
+        self.chk_live = QtWidgets.QCheckBox(_tr("Rebuild 3D on every change"))
         self.chk_live.setChecked(True)
         self.chk_live.toggled.connect(lambda on: setattr(self, "live", on))
         bar.addWidget(self.chk_live)
         b = QtWidgets.QToolButton()
-        b.setText("Rebuild 3D")
+        b.setText(_tr("Rebuild 3D"))
         b.clicked.connect(self.rebuild_3d)
         bar.addWidget(b)
         bar.addStretch(1)
@@ -249,8 +251,8 @@ class GeoSectionView(QtWidgets.QWidget):
         cur = self.active
         self.c_hor.clear()
         for k, lay in enumerate(self.data["layers"]):
-            self.c_hor.addItem("Top of %s" % lay["name"] if k else "Ground surface (top of %s)" % lay["name"], k)
-        self.c_hor.addItem("Water table", "gwl")
+            self.c_hor.addItem(_tr("Top of %s") % lay["name"] if k else _tr("Ground surface (top of %s)") % lay["name"], k)
+        self.c_hor.addItem(_tr("Water table"), "gwl")
         i = self.c_hor.findData(cur)
         self.c_hor.setCurrentIndex(i if i >= 0 else min(1, self.c_hor.count() - 1))
         self.active = self.c_hor.currentData()
@@ -298,7 +300,7 @@ class GeoSectionView(QtWidgets.QWidget):
         sc = self.scene
         sc.clear()
         if len(self.path) < 2:
-            sc.addText("The section has no line. Make a section first.")
+            sc.addText(_tr("The section has no line. Make a section first."))
             return
         ve = self.vexag
         total = SG.path_length(self.path)
@@ -503,12 +505,12 @@ class GeoSectionView(QtWidgets.QWidget):
         if h is not None:
             key, cid = h.data(1), h.data(2)
             self.sel = (key, cid)
-            a1 = menu.addAction("Set elevation...")
-            a2 = menu.addAction("Delete point")
+            a1 = menu.addAction(_tr("Set elevation..."))
+            a2 = menu.addAction(_tr("Delete point"))
             act = menu.exec_(ev.globalPos())
             if act is a1:
                 c = GD.find_control_point(self.data, key, cid)
-                v, ok = QtWidgets.QInputDialog.getDouble(self, "Elevation", "Elevation, m:", c["z"], -1e6, 1e6, 3)
+                v, ok = QtWidgets.QInputDialog.getDouble(self, _tr("Elevation"), _tr("Elevation, m:"), c["z"], -1e6, 1e6, 3)
                 if ok:
                     self._snapshot()
                     SG.move_point(self.data, key, cid, self.path, SG.project(self.path, c["x"], c["y"])[0], v)
@@ -516,8 +518,8 @@ class GeoSectionView(QtWidgets.QWidget):
             elif act is a2:
                 self._delete_selected()
             return
-        a1 = menu.addAction("Add point to the active horizon here")
-        a2 = menu.addAction("Lens of a layer here...")
+        a1 = menu.addAction(_tr("Add point to the active horizon here"))
+        a2 = menu.addAction(_tr("Lens of a layer here..."))
         act = menu.exec_(ev.globalPos())
         if act is a1:
             self._add_point(s, z)
@@ -539,7 +541,7 @@ class GeoSectionView(QtWidgets.QWidget):
         pt = SG.add_point(self.data, self.active, self.path, s, z)
         if pt is None:
             self._undo.pop()
-            self._status("A point cannot be put on a borehole or on another point")
+            self._status(_tr("A point cannot be put on a borehole or on another point"))
             return
         self.sel = (self.active, pt["id"])
         self._after_edit("Add geology point")
@@ -548,9 +550,9 @@ class GeoSectionView(QtWidgets.QWidget):
         if not self.data["layers"]:
             return
         dlg = QtWidgets.QDialog(self)
-        dlg.setWindowTitle("Lens")
+        dlg.setWindowTitle(_tr("Lens"))
         f = QtWidgets.QFormLayout(dlg)
-        cb = QtWidgets.QComboBox()
+        cb = _combo()
         cb.addItems(GD.layer_names(self.data))
         i = self.active if isinstance(self.active, int) and self.active > 0 else 0
         cb.setCurrentIndex(max(0, min(cb.count() - 1, (self.active - 1) if isinstance(self.active, int) and self.active > 0 else 0)))
@@ -558,9 +560,9 @@ class GeoSectionView(QtWidgets.QWidget):
         sp.setRange(0, 1000)
         sp.setDecimals(2)
         sp.setValue(2.0)
-        sp.setSuffix(" m")
-        f.addRow("Layer", cb)
-        f.addRow("Thickness here (0 = pinch-out)", sp)
+        sp.setSuffix(_tr(" m"))
+        f.addRow(_tr("Layer"), cb)
+        f.addRow(_tr("Thickness here (0 = pinch-out)"), sp)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
@@ -572,7 +574,7 @@ class GeoSectionView(QtWidgets.QWidget):
         pt = SG.lens(self.data, self.surf, k, self.path, max(0.0, min(SG.path_length(self.path), s)), sp.value())
         if pt is None:
             self._undo.pop()
-            self._status("A point cannot be put here")
+            self._status(_tr("A point cannot be put here"))
             return
         self._set_active(k + 1)
         self.sel = (k + 1, pt["id"])
@@ -672,7 +674,7 @@ def open_section(section):
         mdi = Gui.getMainWindow().findChild(QtWidgets.QMdiArea)
     except Exception:
         mdi = None
-    view.setWindowTitle("Geology section - %s" % model.Label)
+    view.setWindowTitle(_tr("Geology section - %s") % model.Label)
     if mdi is not None:
         sub = mdi.addSubWindow(view)
         sub.setAttribute(QtCore.Qt.WA_DeleteOnClose)

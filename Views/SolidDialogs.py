@@ -21,6 +21,8 @@
 #
 # Nothing fails silently: every refusal is a sentence in the dialog.
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 from PySide2 import QtWidgets, QtCore
 from PySide2.QtCore import Qt
 
@@ -105,7 +107,7 @@ class CreateBodyDialog(QtWidgets.QDialog):
 
     def __init__(self, alignment, section=None, figure_ids=None, section_view=None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Create body")
+        self.setWindowTitle(_tr("Create body"))
         self.setMinimumWidth(440)
         self._al = alignment
         self._ids = set(figure_ids or [])
@@ -114,26 +116,26 @@ class CreateBodyDialog(QtWidgets.QDialog):
         root = QtWidgets.QVBoxLayout(self)
 
         form = QtWidgets.QFormLayout()
-        self.combo = QtWidgets.QComboBox()
+        self.combo = _combo()
         for s in T.sections_of(alignment):
             self.combo.addItem(s.Label, s.Name)
-        form.addRow("Section:", self.combo)
+        form.addRow(_tr("Section:"), self.combo)
         root.addLayout(form)
 
-        root.addWidget(QtWidgets.QLabel("Figures to pull along the axis:"))
+        root.addWidget(QtWidgets.QLabel(_tr("Figures to pull along the axis:")))
         self.figs = QtWidgets.QListWidget()
         self.figs.setMinimumHeight(110)
         root.addWidget(self.figs)
 
         row = QtWidgets.QHBoxLayout()
-        row.addWidget(QtWidgets.QLabel("Offset of the axis (+ right, - left):"))
+        row.addWidget(QtWidgets.QLabel(_tr("Offset of the axis (+ right, - left):")))
         self.offset = LengthSpin()
         self.offset.setDecimals(3)
         self.offset.setRange(-1e5, 1e5)
         self.offset.setValue(0.0)
         row.addWidget(self.offset, 1)
-        self.btn_pick = QtWidgets.QPushButton("Pick in section")
-        self.btn_pick.setToolTip("Click the offset in the Section View; a dashed line follows the mouse")
+        self.btn_pick = QtWidgets.QPushButton(_tr("Pick in section"))
+        self.btn_pick.setToolTip(_tr("Click the offset in the Section View; a dashed line follows the mouse"))
         row.addWidget(self.btn_pick)
         root.addLayout(row)
 
@@ -142,7 +144,7 @@ class CreateBodyDialog(QtWidgets.QDialog):
         root.addWidget(self.hint)
 
         bb = QtWidgets.QDialogButtonBox()
-        self.btn_next = bb.addButton("Next: axis and profile", QtWidgets.QDialogButtonBox.AcceptRole)
+        self.btn_next = bb.addButton(_tr("Next: axis and profile"), QtWidgets.QDialogButtonBox.AcceptRole)
         bb.addButton(QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self._next)
         bb.rejected.connect(self.reject)
@@ -173,7 +175,7 @@ class CreateBodyDialog(QtWidgets.QDialog):
         figs = self._figures()
         preset = self._ids if (self._ids and self._sec() is self._section) else None
         for f in figs:
-            it = QtWidgets.QListWidgetItem("%s  [%s]" % (f.get("name") or ("Figure %d" % f["id"]), B.figure_kind(f)))
+            it = QtWidgets.QListWidgetItem("%s  [%s]" % (f.get("name") or (_tr("Figure %d") % f["id"]), B.figure_kind(f)))
             it.setData(Qt.UserRole, f["id"])
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if (preset is None or f["id"] in preset) else Qt.Unchecked)
@@ -191,7 +193,7 @@ class CreateBodyDialog(QtWidgets.QDialog):
         if self._view is not None:
             self._view.show_offset_line(off)
         if not figs:
-            self.hint.setText("<span style='color:#a33'>Tick at least one figure.</span>")
+            self.hint.setText(_tr("<span style='color:#a33'>Tick at least one figure.</span>"))
             self.btn_next.setEnabled(False)
             return
         lines, ok = [], 0
@@ -200,7 +202,7 @@ class CreateBodyDialog(QtWidgets.QDialog):
                 ok += 1
                 lines.append("&#10003; %s: %s" % (r["name"], r["kind"].lower()))
             else:
-                lines.append("<span style='color:#a33'>&#9888; %s: no object - %s</span>" % (r["name"], r["reason"]))
+                lines.append(_tr("<span style='color:#a33'>&#9888; %s: no object - %s</span>") % (r["name"], r["reason"]))
         self.hint.setText("<br>".join(lines))
         self.btn_next.setEnabled(ok > 0)
 
@@ -210,8 +212,8 @@ class CreateBodyDialog(QtWidgets.QDialog):
             from Views.SectionView import SectionView
             self._view = find_view(SectionView)
         if self._view is None:
-            self.hint.setText("<span style='color:#a33'>Open the Section View to pick the offset "
-                              "with the mouse, or type it.</span>")
+            self.hint.setText(_tr("<span style='color:#a33'>Open the Section View to pick the offset "
+                              "with the mouse, or type it.</span>"))
             return
         sec = self._sec()
         if sec is not None:
@@ -255,7 +257,7 @@ class CreateBodyDialog(QtWidgets.QDialog):
 class _RangeDialog(QtWidgets.QDialog):
     def __init__(self, lo, hi, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Range of the object")
+        self.setWindowTitle(_tr("Range of the object"))
         f = QtWidgets.QFormLayout(self)
         self.a = LengthSpin()
         self.b = LengthSpin()
@@ -263,8 +265,8 @@ class _RangeDialog(QtWidgets.QDialog):
             w.setDecimals(2)
             w.setRange(lo - 1e5, hi + 1e5)
             w.setValue(v)
-        f.addRow("From station:", self.a)
-        f.addRow("To station:", self.b)
+        f.addRow(_tr("From station:"), self.a)
+        f.addRow(_tr("To station:"), self.b)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
@@ -281,7 +283,7 @@ class BodyPanel(QtWidgets.QDialog):
         info = B.body_info(part)
         self._axis = self._doc.getObject(info["axis"])
         self._ranges = []
-        self.setWindowTitle("Body: %s" % part.Label)
+        self.setWindowTitle(_tr("Body: %s") % part.Label)
         self.setMinimumWidth(460)
         root = QtWidgets.QVBoxLayout(self)
 
@@ -290,36 +292,36 @@ class BodyPanel(QtWidgets.QDialog):
         root.addWidget(self.info)
 
         form = QtWidgets.QFormLayout()
-        self.profile = QtWidgets.QComboBox()
-        form.addRow("Profile of the extrusion:", self.profile)
-        self.parallel = QtWidgets.QCheckBox("Parallel profiles (a copy for every figure, "
-                                            "moved vertically to touch it)")
+        self.profile = _combo()
+        form.addRow(_tr("Profile of the extrusion:"), self.profile)
+        self.parallel = QtWidgets.QCheckBox(_tr("Parallel profiles (a copy for every figure, "
+                                            "moved vertically to touch it)"))
         self.parallel.setChecked(True)
         form.addRow(self.parallel)
-        self.orient = QtWidgets.QComboBox()
+        self.orient = _combo()
         self.orient.addItem("Always vertical", "Vertical")
         self.orient.addItem("Normal to the profile", "Normal")
-        form.addRow("Section plane:", self.orient)
+        form.addRow(_tr("Section plane:"), self.orient)
         self.step = LengthSpin()
         self.step.setDecimals(2)
         self.step.setRange(0.25, 1e4)
         self.step.setValue(5.0)
-        form.addRow("Step along the axis:", self.step)
+        form.addRow(_tr("Step along the axis:"), self.step)
         root.addLayout(form)
 
-        rb = QtWidgets.QGroupBox("Where the objects are made")
+        rb = QtWidgets.QGroupBox(_tr("Where the objects are made"))
         rl = QtWidgets.QVBoxLayout(rb)
         self.rlist = QtWidgets.QListWidget()
         self.rlist.setMaximumHeight(70)
         rl.addWidget(self.rlist)
         rr = QtWidgets.QHBoxLayout()
-        self.btn_radd = QtWidgets.QPushButton("Add range...")
-        self.btn_rdel = QtWidgets.QPushButton("Remove")
+        self.btn_radd = QtWidgets.QPushButton(_tr("Add range..."))
+        self.btn_rdel = QtWidgets.QPushButton(_tr("Remove"))
         rr.addWidget(self.btn_radd)
         rr.addWidget(self.btn_rdel)
         rr.addStretch(1)
         rl.addLayout(rr)
-        rl.addWidget(QtWidgets.QLabel("No range = the whole axis. Every range gives its own object."))
+        rl.addWidget(QtWidgets.QLabel(_tr("No range = the whole axis. Every range gives its own object.")))
         root.addWidget(rb)
 
         self.hint = QtWidgets.QLabel("")
@@ -327,12 +329,12 @@ class BodyPanel(QtWidgets.QDialog):
         root.addWidget(self.hint)
 
         row = QtWidgets.QHBoxLayout()
-        self.btn_view = QtWidgets.QPushButton("Open profile view")
-        self.btn_refresh = QtWidgets.QPushButton("Refresh profiles")
-        self.btn_create = QtWidgets.QPushButton("Create")
+        self.btn_view = QtWidgets.QPushButton(_tr("Open profile view"))
+        self.btn_refresh = QtWidgets.QPushButton(_tr("Refresh profiles"))
+        self.btn_create = QtWidgets.QPushButton(_tr("Create"))
         self.btn_create.setDefault(True)
-        self.btn_iso = QtWidgets.QPushButton("Open body")
-        self.btn_iso.setToolTip("Work inside the body: everything else is hidden")
+        self.btn_iso = QtWidgets.QPushButton(_tr("Open body"))
+        self.btn_iso.setToolTip(_tr("Work inside the body: everything else is hidden"))
         for b in (self.btn_view, self.btn_refresh, self.btn_iso, self.btn_create):
             row.addWidget(b)
         root.addLayout(row)
@@ -347,7 +349,7 @@ class BodyPanel(QtWidgets.QDialog):
         self._skipped_note(B.body_info(part).get("skipped", []))
         self._sub = None
         if B.opened_body(self._doc) is self._part:
-            self.btn_iso.setText("Close body")
+            self.btn_iso.setText(_tr("Close body"))
         try:
             from Views.ViewSyncBus import get_bus
             get_bus().subscribe("profile_changed", self._on_profile_changed, subscriber=self)
@@ -391,7 +393,7 @@ class BodyPanel(QtWidgets.QDialog):
     def refresh(self):
         B.adopt(self._part)
         info = B.body_info(self._part)
-        self.info.setText("Axis: <b>%s</b> (offset %+.3f). Figures: %d." % (
+        self.info.setText(_tr("Axis: <b>%s</b> (offset %+.3f). Figures: %d.") % (
             self._axis.Label if self._axis is not None else "?", info.get("offset", 0.0),
             len(info.get("figures", []))))
         self._refill_profiles()
@@ -400,7 +402,7 @@ class BodyPanel(QtWidgets.QDialog):
         if not skipped:
             self.hint.setText("")
             return
-        self.hint.setText("<span style='color:#a33'>No object for: %s</span>" % "; ".join(
+        self.hint.setText(_tr("<span style='color:#a33'>No object for: %s</span>") % "; ".join(
             "%s (%s)" % (s["name"], s["reason"]) for s in skipped))
 
     # -- views
@@ -409,7 +411,7 @@ class BodyPanel(QtWidgets.QDialog):
         if pv is not None:
             pv.set_body_overlay(B.overlay_data(self._part))
         else:
-            self.hint.setText("<span style='color:#a33'>Could not open the Profile View.</span>")
+            self.hint.setText(_tr("<span style='color:#a33'>Could not open the Profile View.</span>"))
 
     def closeEvent(self, event):
         self._clear_overlay()
@@ -440,7 +442,7 @@ class BodyPanel(QtWidgets.QDialog):
         if dlg.exec_():
             a, b = float(dlg.a.value()), float(dlg.b.value())
             if b - a < 0.01:
-                self.hint.setText("<span style='color:#a33'>The range is empty.</span>")
+                self.hint.setText(_tr("<span style='color:#a33'>The range is empty.</span>"))
                 return
             self._ranges.append((min(a, b), max(a, b)))
             self._show_ranges()
@@ -472,23 +474,23 @@ class BodyPanel(QtWidgets.QDialog):
         finally:
             self._busy = False
         made = res["objects"]
-        text = "Made %d object(s): %s." % (len(made), ", ".join("%s [%s]" % (o.Label, o.BodyKind) for o in made)) \
-            if made else "Nothing was made."
+        text = _tr("Made %d object(s): %s.") % (len(made), ", ".join("%s [%s]" % (o.Label, o.BodyKind) for o in made)) \
+            if made else _tr("Nothing was made.")
         if res["skipped"]:
-            text += "<br><span style='color:#a33'>No object for: %s</span>" % "; ".join(
+            text += _tr("<br><span style='color:#a33'>No object for: %s</span>") % "; ".join(
                 "%s (%s)" % (s["name"], s["reason"]) for s in res["skipped"])
         self.hint.setText(text)
         self._refill_profiles()
         if made and not show_in_3d(self._part, made):
-            self.hint.setText(self.hint.text() + "<br>Open a 3D view (Alt+4) to see the result.")
+            self.hint.setText(self.hint.text() + _tr("<br>Open a 3D view (Alt+4) to see the result."))
 
     def _toggle_isolation(self):
         if B.opened_body(self._doc) is self._part:
             B.close_body(self._doc)
-            self.btn_iso.setText("Open body")
+            self.btn_iso.setText(_tr("Open body"))
         else:
             B.open_body(self._part)
-            self.btn_iso.setText("Close body")
+            self.btn_iso.setText(_tr("Close body"))
 
 
 def _pk(alignment, absolute):
@@ -513,8 +515,8 @@ def open_create_body(alignment, section=None, figure_ids=None, section_view=None
         return None
     if not T.sections_of(alignment):
         QtWidgets.QMessageBox.information(
-            parent or _main_window(), "Create body",
-            "The alignment has no cross section. Create one and draw figures in it first.")
+            parent or _main_window(), _tr("Create body"),
+            _tr("The alignment has no cross section. Create one and draw figures in it first."))
         return None
     return _keep(CreateBodyDialog(alignment, section, figure_ids, section_view,
                                   parent or _main_window()))

@@ -12,6 +12,8 @@
 #
 # The panel never draws anything itself and never touches geometry.
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import FreeCAD as App
 
 from PySide2 import QtWidgets, QtCore, QtGui
@@ -140,7 +142,7 @@ class PlanToolPanel(QtWidgets.QWidget):
         self._style_box.setEnabled(alignment is not None)
         self._ext_box.setEnabled(alignment is not None)
         if alignment is None:
-            self._title.setText("No alignment selected")
+            self._title.setText(_tr("No alignment selected"))
             return
 
         from InfraAlignment.AlignmentStyle import read_style, LINE_STYLES
@@ -202,24 +204,24 @@ class PlanToolPanel(QtWidgets.QWidget):
         self._wheel_guard = _WheelGuard(self)
 
         # -- Shape selector ---------------------------------------------
-        shape_box = QtWidgets.QGroupBox("Shape")
+        shape_box = QtWidgets.QGroupBox(_tr("Shape"))
         row = QtWidgets.QHBoxLayout(shape_box)
         self._tool_group = QtWidgets.QButtonGroup(self)
         self._tool_group.setExclusive(False)   # a click on the active tool switches it off
         self._busy = False
         self._tool_buttons = {}
         for tool, tip in (
-            (TOOL_LINE, "Line  (Ctrl+1): click on empty space to draw. New "
+            (TOOL_LINE, _tr("Line  (Ctrl+1): click on empty space to draw. New "
                         "figures join the end of the alignment nearest to the "
                         "click, at its start or at its end. Click a point to "
-                        "select it, click it again to drag it"),
-            (TOOL_ARC, "Arc  (Ctrl+2)"),
-            (TOOL_CLOTHOID, "Clothoid  (Ctrl+3): click a line, then the "
-                            "adjacent arc"),
-            (TOOL_DELETE, "Delete a figure: click a line or an arc. The "
+                        "select it, click it again to drag it")),
+            (TOOL_ARC, _tr("Arc  (Ctrl+2)")),
+            (TOOL_CLOTHOID, _tr("Clothoid  (Ctrl+3): click a line, then the "
+                            "adjacent arc")),
+            (TOOL_DELETE, _tr("Delete a figure: click a line or an arc. The "
                           "alignment is left open; join the parts again "
                           "(right-click the dashed gap) or it is split when "
-                          "you leave Edit mode"),
+                          "you leave Edit mode")),
         ):
             btn = QtWidgets.QToolButton()
             btn.setIcon(_make_icon(tool))
@@ -237,17 +239,17 @@ class PlanToolPanel(QtWidgets.QWidget):
         root.addWidget(shape_box)
 
         # -- Alignment: extend / start / direction ----------------------
-        self._ext_box = QtWidgets.QGroupBox("Alignment")
+        self._ext_box = QtWidgets.QGroupBox(_tr("Alignment"))
         ev = QtWidgets.QVBoxLayout(self._ext_box)
         for action, text, tip in (
-            ("table", "Table view...",
-             "Open the alignment as a table: vertices, radii, transitions, "
-             "elements; build an alignment row by row"),
-            ("clear", "Delete all geometry",
-             "Delete every figure of the alignment and draw it again from "
-             "scratch (stations are rebuilt)"),
-            ("start_dialog", "Start / direction...",
-             "Start station, start point, reverse the stationing direction"),
+            ("table", _tr("Table view..."),
+             _tr("Open the alignment as a table: vertices, radii, transitions, "
+             "elements; build an alignment row by row")),
+            ("clear", _tr("Delete all geometry"),
+             _tr("Delete every figure of the alignment and draw it again from "
+             "scratch (stations are rebuilt)")),
+            ("start_dialog", _tr("Start / direction..."),
+             _tr("Start station, start point, reverse the stationing direction")),
         ):
             b = QtWidgets.QPushButton(text)
             b.setToolTip(tip)
@@ -256,7 +258,7 @@ class PlanToolPanel(QtWidgets.QWidget):
         root.addWidget(self._ext_box)
 
         # -- Style (bound to the active alignment) ----------------------
-        self._style_box = QtWidgets.QGroupBox("Display style")
+        self._style_box = QtWidgets.QGroupBox(_tr("Display style"))
         form = QtWidgets.QVBoxLayout(self._style_box)
         self._title = QtWidgets.QLabel("")
         self._title.setStyleSheet("font-weight: bold;")
@@ -264,21 +266,21 @@ class PlanToolPanel(QtWidgets.QWidget):
 
         # line
         grid = QtWidgets.QGridLayout()
-        grid.addWidget(QtWidgets.QLabel("Color"), 0, 0)
+        grid.addWidget(QtWidgets.QLabel(_tr("Color")), 0, 0)
         self._color_btn = QtWidgets.QPushButton()
         self._color_btn.setFixedHeight(22)
         self._color_btn.clicked.connect(self._pick_color)
         grid.addWidget(self._color_btn, 0, 1)
 
-        grid.addWidget(QtWidgets.QLabel("Width"), 1, 0)
+        grid.addWidget(QtWidgets.QLabel(_tr("Width")), 1, 0)
         self._width = _spin(0.5, 20.0, 0.5, 1, " px")
         self._width.valueChanged.connect(
             lambda v: self._write("LineWidth", float(v)))
         grid.addWidget(self._width, 1, 1)
 
-        grid.addWidget(QtWidgets.QLabel("Type"), 2, 0)
+        grid.addWidget(QtWidgets.QLabel(_tr("Type")), 2, 0)
         from InfraAlignment.AlignmentStyle import LINE_STYLES
-        self._line_style = QtWidgets.QComboBox()
+        self._line_style = _combo()
         self._line_style.addItems(LINE_STYLES)
         self._line_style.currentIndexChanged.connect(
             lambda i: self._write("LineStyle", LINE_STYLES[i]))
@@ -286,17 +288,17 @@ class PlanToolPanel(QtWidgets.QWidget):
         form.addLayout(grid)
 
         # major ticks
-        self._major_on = QtWidgets.QCheckBox("Major ticks")
+        self._major_on = QtWidgets.QCheckBox(_tr("Major ticks"))
         self._major_on.toggled.connect(
             lambda v: self._write("ShowMajorTicks", bool(v)))
         form.addWidget(self._major_on)
         g2 = QtWidgets.QGridLayout()
-        g2.addWidget(QtWidgets.QLabel("Step"), 0, 0)
+        g2.addWidget(QtWidgets.QLabel(_tr("Step")), 0, 0)
         self._major_step = _spin(1.0, 100000.0, 10.0, 1, " m")
         self._major_step.valueChanged.connect(
             lambda _v: self._write("MajorStep", float(self._major_step.value())))
         g2.addWidget(self._major_step, 0, 1)
-        g2.addWidget(QtWidgets.QLabel("Length"), 1, 0)
+        g2.addWidget(QtWidgets.QLabel(_tr("Length")), 1, 0)
         self._major_len = _spin(0.5, 1000.0, 1.0, 1, " m")
         self._major_len.valueChanged.connect(
             lambda _v: self._write("MajorTickLength", float(self._major_len.value())))
@@ -304,17 +306,17 @@ class PlanToolPanel(QtWidgets.QWidget):
         form.addLayout(g2)
 
         # intermediate ticks
-        self._minor_on = QtWidgets.QCheckBox("Intermediate ticks")
+        self._minor_on = QtWidgets.QCheckBox(_tr("Intermediate ticks"))
         self._minor_on.toggled.connect(
             lambda v: self._write("ShowMinorTicks", bool(v)))
         form.addWidget(self._minor_on)
         g3 = QtWidgets.QGridLayout()
-        g3.addWidget(QtWidgets.QLabel("Step"), 0, 0)
+        g3.addWidget(QtWidgets.QLabel(_tr("Step")), 0, 0)
         self._minor_step = _spin(1.0, 100000.0, 5.0, 1, " m")
         self._minor_step.valueChanged.connect(
             lambda _v: self._write("MinorStep", float(self._minor_step.value())))
         g3.addWidget(self._minor_step, 0, 1)
-        g3.addWidget(QtWidgets.QLabel("Length"), 1, 0)
+        g3.addWidget(QtWidgets.QLabel(_tr("Length")), 1, 0)
         self._minor_len = _spin(0.5, 1000.0, 1.0, 1, " m")
         self._minor_len.valueChanged.connect(
             lambda _v: self._write("MinorTickLength", float(self._minor_len.value())))
@@ -322,38 +324,38 @@ class PlanToolPanel(QtWidgets.QWidget):
         form.addLayout(g3)
 
         # labels
-        self._labels_on = QtWidgets.QCheckBox("Station labels")
+        self._labels_on = QtWidgets.QCheckBox(_tr("Station labels"))
         self._labels_on.toggled.connect(
             lambda v: self._write("ShowLabels", bool(v)))
         form.addWidget(self._labels_on)
         self._label_fmt = QtWidgets.QLineEdit()
         self._label_fmt.setToolTip(
-            "Label format. Fields: {pk} {rest} {s}\n"
-            "Example: PK {pk}+{rest:05.2f}")
+            _tr("Label format. Fields: {pk} {rest} {s}\n"
+            "Example: PK {pk}+{rest:05.2f}"))
         self._label_fmt.editingFinished.connect(
             lambda: self._write("LabelFormat", self._label_fmt.text()))
         form.addWidget(self._label_fmt)
 
-        self._style_btn = QtWidgets.QPushButton("Display settings...")
-        self._style_btn.setToolTip("Detailed look of ticks and texts: colour, "
-                                   "width, line type, font, angle, offset ...")
+        self._style_btn = QtWidgets.QPushButton(_tr("Display settings..."))
+        self._style_btn.setToolTip(_tr("Detailed look of ticks and texts: colour, "
+                                   "width, line type, font, angle, offset ..."))
         self._style_btn.clicked.connect(lambda: self.action_requested.emit("style_dialog"))
         form.addWidget(self._style_btn)
 
         # start / end of the alignment
-        self._ends_on = QtWidgets.QCheckBox("Start / end marks")
+        self._ends_on = QtWidgets.QCheckBox(_tr("Start / end marks"))
         self._ends_on.toggled.connect(
             lambda v: self._write("ShowEndMarks", bool(v)))
         form.addWidget(self._ends_on)
-        tip = ("Text template. Fields: {name} {pk} {rest} {s}" + chr(10) +
-               "Example: Start  PK {pk}+{rest:05.2f}")
+        tip = (_tr("Text template. Fields: {name} {pk} {rest} {s}") + chr(10) +
+               _tr("Example: Start  PK {pk}+{rest:05.2f}"))
         self._start_text = QtWidgets.QLineEdit()
-        self._start_text.setToolTip("Text at the start. " + tip)
+        self._start_text.setToolTip(_tr("Text at the start. ") + tip)
         self._start_text.editingFinished.connect(
             lambda: self._write("StartText", self._start_text.text()))
         form.addWidget(self._start_text)
         self._end_text = QtWidgets.QLineEdit()
-        self._end_text.setToolTip("Text at the end. " + tip)
+        self._end_text.setToolTip(_tr("Text at the end. ") + tip)
         self._end_text.editingFinished.connect(
             lambda: self._write("EndText", self._end_text.text()))
         form.addWidget(self._end_text)
@@ -413,7 +415,7 @@ class PlanToolPanel(QtWidgets.QWidget):
         r, g, b = self._color
         start = QtGui.QColor(int(round(r * 255)), int(round(g * 255)),
                              int(round(b * 255)))
-        chosen = QtWidgets.QColorDialog.getColor(start, self, "Line color")
+        chosen = QtWidgets.QColorDialog.getColor(start, self, _tr("Line color"))
         if not chosen.isValid():
             return
         self._color = (chosen.redF(), chosen.greenF(), chosen.blueF())
