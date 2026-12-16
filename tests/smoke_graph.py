@@ -1033,6 +1033,59 @@ d.dirty = False
 d.close()
 App.closeDocument(doc.Name)
 
+print("[19] tooltips of nodes and ports")
+from Views import NodeHelp as NH
+missing = []
+for t_, spec in G.NODE_TYPES.items():
+    if t_ != "group" and not NH.data()["nodes"].get(t_, {}).get("text"):
+        missing.append(t_)
+    missing += ["%s.%s" % (t_, p[0]) for p in spec[1] if not NH.port_text(t_, p[0], False)]
+    missing += ["%s.%s" % (t_, p[0]) for p in spec[2] if not NH.port_text(t_, p[0], True)]
+missing += ["%s.p1" % t_ for t_ in ("shape", "join") if not NH.port_text(t_, "p1", False)]
+check(not missing, "every node, input and output has a description %s" % missing)
+
+doc = App.newDocument("UiTips")
+d = NDM.NodeDesigner(STW.make_template(doc, label="UiT"))
+d.resize(1400, 800)
+d.show()
+settle()
+a, ids = chain([("number", {}, None), ("point", {"dz": 2.5}, {"name": "A"})], [(0, "v", 1, "dn")])
+a["graph"]["nodes"][0]["pos"] = [0, 0]
+a["graph"]["nodes"][1]["pos"] = [300, 0]
+d.push(a)
+settle()
+d.refresh()
+nv = d.nodes
+nv.fit()
+settle()
+
+
+def tip(nid, x, y):
+    item = nv.nodes[nid]
+    return nv.tip_at(nv.mapFromScene(item.mapToScene(QtCore.QPointF(x, y))))
+
+
+from PySide2 import QtCore
+from Views import NodeCanvas as NC
+pt = nv.nodes[ids[1]]
+node_tip = tip(ids[1], NC.WIDTH / 2, NC.HEAD / 2)
+check(NH.data()["nodes"]["point"]["text"] in node_tip, "over the header: the node's tooltip")
+dz = tip(ids[1], 40, pt.top + NC.ROW * 2.5)
+check(NH.port_text("point", "dz", False) in dz and "2.5" in dz, "over an input's label: that input, with its value")
+dn = tip(ids[1], 40, pt.top + NC.ROW * 1.5)
+check(NH.port_text("point", "dn", False) in dn and NH.data()["labels"]["from"] in dn,
+      "a wired input says where it is connected from")
+p_out = tip(ids[1], NC.WIDTH - 15, pt.top + NC.ROW * 0.5)
+check(NH.port_text("point", "p", True) in p_out, "over an output's label: that output")
+check(nv.tip_at(QtCore.QPoint(2, 2)) == "", "empty canvas: no tooltip")
+check("QToolTip" in nv.styleSheet() and "QGraphicsView { background: transparent" in nv.styleSheet(),
+      "the transparent background does not reach the tooltips")
+bad = NH.node_tip(a, a["graph"]["nodes"][1], None, "A <x>", "boom <b>")
+check("boom &lt;b&gt;" in bad and "A &lt;x&gt;" in bad, "names and errors are escaped")
+d.dirty = False
+d.close()
+App.closeDocument(doc.Name)
+
 print()
 if failures:
     print("%d FAILURE(S)" % len(failures))

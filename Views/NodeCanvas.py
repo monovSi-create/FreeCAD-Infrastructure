@@ -17,6 +17,7 @@ from PySide2.QtGui import QColor, QPen, QBrush, QPainterPath, QFont
 
 from InfraSolids import Graph as G
 from InfraSolids import PyNode as PY
+from Views import NodeHelp as NH
 
 WIDTH = 168.0
 HEAD = 22.0
@@ -97,8 +98,19 @@ class NodeItem(QtWidgets.QGraphicsItem):
                       | QtWidgets.QGraphicsItem.ItemSendsGeometryChanges)
         self.setPos(node["pos"][0], node["pos"][1])
         self.setZValue(2)
-        if error:
-            self.setToolTip(error)
+
+    def port_at(self, pos):
+        """(output, name) of the port whose dot or label is at pos (item
+        coordinates), or None: then pos is on the node itself."""
+        k = int((pos.y() - self.top) // ROW)
+        if pos.y() < self.top or k >= max(len(self.ins), len(self.outs)):
+            return None
+        has_in, has_out = k < len(self.ins), k < len(self.outs)
+        if has_out and (not has_in or pos.x() > WIDTH * 0.65):
+            return (True, self.outs[k][0])
+        if has_in:
+            return (False, self.ins[k][0])
+        return None
 
     def boundingRect(self):
         return QRectF(-RADIUS - 2, -2, WIDTH + 2 * RADIUS + 4, self.height + 4)
@@ -199,7 +211,12 @@ class NodeView(QtWidgets.QGraphicsView):
         scene.setSceneRect(-1e5, -1e5, 2e5, 2e5)
         self.setRenderHint(QtGui.QPainter.Antialiasing)
         self.setFrameShape(QtWidgets.QFrame.NoFrame)
-        self.setStyleSheet("background: transparent")
+        # scoped: a bare "background: transparent" also reaches the tooltips,
+        # which Windows then fills with black
+        self.setStyleSheet(
+            "QGraphicsView { background: transparent; }"
+            "QToolTip { color: #202020; background-color: #fffff0;"
+            " border: 1px solid #8a8a8a; padding: 4px; }")
         self.viewport().setAutoFillBackground(False)
         self.setBackgroundBrush(QBrush(Qt.NoBrush))
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -213,6 +230,7 @@ class NodeView(QtWidgets.QGraphicsView):
     # -- content -----------------------------------------------------------
     def show_graph(self, asm, scope, errors, selected=()):
         graph = G.scope_of(asm, scope)
+        self._asm, self._scope_name = asm, scope
         self._building = True
         try:
             self._drag_port = self._drag_item = None
@@ -240,6 +258,42 @@ class NodeView(QtWidgets.QGraphicsView):
                 self.wires.append(wire)
         finally:
             self._building = False
+
+    # -- tooltips ----------------------------------------------------------
+    def tip_at(self, view_pos):
+        """Tooltip text for a position of the viewport, '' = none."""
+        for item in self.items(view_pos):
+            if isinstance(item, PortItem):
+                node_item, port = item.node, (item.output, item.name)
+            elif isinstance(item, NodeItem):
+                node_item = item
+                port = item.port_at(item.mapFromScene(self.mapToScene(view_pos)))
+            else:
+                continue
+            graph = G.scope_of(self._asm, self._scope_name)
+            node = G.node_by_id(graph, node_item.nid)
+            if node is None:
+                return ""
+            if port is None:
+                return NH.node_tip(self._asm, node, self._scope_name, node_item.title,
+                                   node_item.error)
+            output, name = port
+            wire = None if output else G.wire_into(graph, node["id"], name)
+            src = G.node_by_id(graph, wire[0]) if wire else None
+            return NH.port_tip(self._asm, node, self._scope_name, name, output,
+                               self._title(self._asm, src) if src else "")
+        return ""
+
+    def viewportEvent(self, event):
+        if event.type() == QtCore.QEvent.ToolTip:
+            busy = self._drag_port is not None or self._pan is not None
+            text = "" if busy else self.tip_at(event.pos())
+            if text:
+                QtWidgets.QToolTip.showText(event.globalPos(), text, self.viewport())
+            else:
+                QtWidgets.QToolTip.hideText()
+            return True
+        return super().viewportEvent(event)
 
     @staticmethod
     def _title(asm, node):
