@@ -16,6 +16,7 @@ from PySide2.QtCore import Qt, QPointF, QRectF
 from PySide2.QtGui import QColor, QPen, QBrush, QPainterPath, QFont
 
 from InfraSolids import Graph as G
+from InfraSolids import PyNode as PY
 
 WIDTH = 168.0
 HEAD = 22.0
@@ -35,6 +36,12 @@ COLOR_HEAD = {
     "ring": QColor(150, 80, 110), "layout": QColor(175, 85, 30),
     "target": QColor(135, 100, 55), "to_surface": QColor(135, 100, 55),
     "element": QColor(55, 90, 90),
+    "compare": QColor(150, 110, 60), "logic": QColor(150, 110, 60), "not": QColor(150, 110, 60),
+    "in_range": QColor(150, 110, 60), "select": QColor(150, 110, 60),
+    "loop_range": QColor(40, 125, 115), "loop_while": QColor(40, 125, 115),
+    "loop_points": QColor(40, 125, 115), "filter": QColor(40, 125, 115),
+    "filter_points": QColor(40, 125, 115), "reduce": QColor(40, 125, 115),
+    "python": QColor(45, 75, 110),
     "group_in": QColor(70, 70, 70), "group_out": QColor(70, 70, 70), "rules": QColor(100, 100, 100),
 }
 COLOR_SELECT = QColor(240, 140, 0)
@@ -247,8 +254,24 @@ class NodeView(QtWidgets.QGraphicsView):
     @staticmethod
     def _subtitle(node):
         t = node["type"]
-        if t in ("math", "map"):
+        if t in ("math", "map", "reduce"):
             return "= %s" % G.field(node, "expr")
+        if t == "compare":
+            return "a %s b" % G.field(node, "op")
+        if t == "logic":
+            return "a %s b" % G.field(node, "op")
+        if t in ("filter", "filter_points"):
+            return "keep if %s" % G.field(node, "expr")
+        if t == "loop_while":
+            return "while %s: x = %s" % (G.field(node, "expr"), G.field(node, "fnext"))
+        if t == "loop_points":
+            return "n = %s; z = %s" % (G.field(node, "fdn"), G.field(node, "fdz"))
+        if t == "python":
+            code = str(G.field(node, "code") or "")
+            if not PY.is_allowed(code):
+                return "code is not allowed yet"
+            return next((x.strip() for x in code.splitlines()
+                         if x.strip() and not x.strip().startswith("#")), "")
         if t == "element":
             return "%s (%s)" % (G.field(node, "block") or "choose a block", G.field(node, "role"))
         if t == "points_formula":
@@ -269,7 +292,13 @@ class NodeView(QtWidgets.QGraphicsView):
         if t == "group":
             count = node.get("values", {}).get("count", 1)
             carry = node.get("fields", {}).get("carry") or {}
-            text = "repeat: %s" % _value_text(count)
+            mode = G.loop_of(node)
+            if mode == G.LOOP_EACH:
+                text = "for each: %s" % node["fields"].get("each")
+            elif mode == G.LOOP_WHILE:
+                text = "repeat while: %s" % node["fields"].get("while")
+            else:
+                text = "repeat: %s" % _value_text(count)
             if carry:
                 text += "  (%s)" % ", ".join("%s<-%s" % kv for kv in carry.items())
             return text

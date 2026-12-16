@@ -15,6 +15,7 @@ import os
 import re
 
 from InfraSolids import Graph as G
+from InfraSolids import PyNode as PY
 from InfraSolids import TemplateEdit as TE
 from InfraSolids import Targets as TG
 
@@ -94,7 +95,8 @@ def add_node(asm, scope, ntype, pos=(0.0, 0.0), values=None, fields=None):
     if ntype in ("shape", "ring") and not (fields or {}).get("name"):
         f["name"] = unique_name(g, "Body" if ntype == "shape" else "Ring")
     base_name = {"points_row": "Q", "points_arc": "C", "points_formula": "F",
-                 "points_xy": "N", "move": "V", "element": "E"}.get(ntype)
+                 "points_xy": "N", "move": "V", "element": "E", "loop_points": "L",
+                 "python": "Y"}.get(ntype)
     if base_name and not (fields or {}).get("name"):
         f["name"] = unique_name(g, base_name)
     if ntype in ("target", "to_surface") and not f.get("target"):
@@ -185,7 +187,7 @@ def set_value(asm, scope, nid, port, value):
 def set_field(asm, scope, nid, name, value):
     a = copy.deepcopy(asm)
     n = _node(a, scope, nid)
-    if name in ("expr", "value", "roll", "fdn", "fdz"):
+    if name in ("expr", "value", "roll", "fdn", "fdz", "fnext"):
         check_expr(value)
     n.setdefault("fields", {})[name] = value
     return a
@@ -215,6 +217,81 @@ def set_carry(asm, scope, nid, inp, out):
     else:
         carry.pop(inp, None)
     n["fields"]["carry"] = carry
+    return a
+
+
+def _drop_stale(a, scope, nid):
+    """After the ports of a node changed (in place in `a`): remove the wires
+    and carries that no longer fit them."""
+    g = G.scope_of(a, scope)
+    node = _node(a, scope, nid)
+    ins, outs = G.ports(a, node, scope)
+    ti = {p[0]: p[1] for p in ins}
+    to = {p[0]: p[1] for p in outs}
+
+    def fits(w):
+        if w[2] == nid:
+            if w[3] not in ti:
+                return False
+            t_out = port_type(a, scope, w[0], w[1], True)
+            return t_out == ti[w[3]] or G.LIST_OF.get(t_out) == ti[w[3]]
+        if w[0] == nid:
+            if w[1] not in to:
+                return False
+            t_in = port_type(a, scope, w[2], w[3], False)
+            return to[w[1]] == t_in or G.LIST_OF.get(to[w[1]]) == t_in
+        return True
+    g["wires"] = [w for w in g["wires"] if fits(w)]
+    carry = node["fields"].get("carry")
+    if carry:
+        node["fields"]["carry"] = {k: v for k, v in carry.items()
+                                   if k in ti and v in to and ti[k] == to[v]}
+
+
+def set_loop(asm, scope, nid, mode, each=None, cond=None):
+    """How a custom node repeats: 'count' times, for 'each' item of the list at
+    input `each`, or 'while' its number output `cond` is not 0."""
+    if mode not in G.LOOPS:
+        raise EditError("unknown loop %s" % mode)
+    a = copy.deepcopy(asm)
+    n = _node(a, scope, nid)
+    if n["type"] != "group":
+        raise EditError("only a custom node is repeated")
+    grp = a["groups"][n["fields"]["group"]]
+    f = n["fields"]
+    f.pop("each", None)
+    f.pop("while", None)
+    if mode == G.LOOP_COUNT:
+        f.pop("loop", None)
+    else:
+        f["loop"] = mode
+    if mode == G.LOOP_EACH:
+        ok = [p["name"] for p in grp["inputs"] if p["type"] in G.LIST_OF]
+        if not ok:
+            raise EditError("add a number or point input to the custom node first")
+        f["each"] = each if each in ok else ok[0]
+    if mode == G.LOOP_WHILE:
+        ok = [p["name"] for p in grp["outputs"] if p["type"] == G.NUM]
+        if not ok:
+            raise EditError("add a number output to the custom node first (1 = go on, 0 = stop)")
+        f["while"] = cond if cond in ok else ok[0]
+    _drop_stale(a, scope, nid)
+    return a
+
+
+def set_python(asm, scope, nid, code, inputs, outputs):
+    """Code and port declarations of a Python node."""
+    try:
+        PY.parse_ports(inputs)
+        if not PY.parse_ports(outputs):
+            raise EditError("declare at least one output, e.g. v:num")
+        PY.compile_code(code)
+    except PY.PyNodeError as e:
+        raise EditError(str(e))
+    a = copy.deepcopy(asm)
+    n = _node(a, scope, nid)
+    n.setdefault("fields", {}).update(code=code, inputs=inputs, outputs=outputs)
+    _drop_stale(a, scope, nid)
     return a
 
 
@@ -498,7 +575,7 @@ def _map_strings(asm, fn):
                 if isinstance(v, str):
                     values[k] = fn(v)
             f = n.get("fields", {})
-            for k in ("expr", "value", "roll", "fdn", "fdz"):
+            for k in ("expr", "value", "roll", "fdn", "fdz", "fnext"):
                 if isinstance(f.get(k), str):
                     f[k] = fn(f[k])
 

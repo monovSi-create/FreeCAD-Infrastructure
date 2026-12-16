@@ -794,6 +794,245 @@ d.dirty = False
 d.close()
 App.closeDocument(doc.Name)
 
+print("[14] logic nodes")
+
+
+def value_of(ntype, values, fields=None):
+    """Evaluate one node with a number output v through a point's dn."""
+    a, ids = chain([(ntype, values, fields), ("point", {}, {"name": "R"})],
+                   [(0, "v", 1, "dn")])
+    r = ev(a)
+    return r["points"]["R"][0] if "R" in r["points"] else r["errors"]
+
+
+table = (("<", 1, 2, 1), ("<", 2, 2, 0), ("<=", 2, 2, 1), ("=", 0.1 + 0.2, 0.3, 1),
+         ("!=", 1, 2, 1), (">=", 1, 2, 0), (">", 3, 2, 1))
+check(all(value_of("compare", {"a": x, "b": y}, {"op": op}) == w for op, x, y, w in table),
+      "compare: all six operations, with a tolerance for =")
+for op, want in (("AND", [0, 0, 0, 1]), ("OR", [0, 1, 1, 1]), ("XOR", [0, 1, 1, 0]),
+                 ("NAND", [1, 1, 1, 0]), ("NOR", [1, 0, 0, 0])):
+    got = [value_of("logic", {"a": x, "b": y}, {"op": op}) for x in (0, 1) for y in (0, 1)]
+    check(got == want, "truth table of %s" % op)
+check(value_of("not", {"a": 0}) == 1 and value_of("not", {"a": 5}) == 0, "not")
+check(value_of("in_range", {"x": 3, "min": 1, "max": 3}) == 1
+      and value_of("in_range", {"x": 4, "min": 1, "max": 3}) == 0, "in range, ends included")
+check(value_of("select", {"index": 2, "v0": 10, "v1": 11, "v2": 12, "v3": "1 / 0"}) == 12,
+      "choose by number evaluates only the chosen input")
+check(isinstance(value_of("select", {"index": 7}), list), "an index out of range is an error")
+
+print("[15] loop nodes")
+
+
+def numbers(ntype, values, fields=None):
+    a, ids = chain([(ntype, values, fields), ("points_xy", {}, {"name": "R"})],
+                   [(0, "list", 1, "dn")])
+    r = ev(a)
+    return [v[0] for k, v in r["points"].items() if k.startswith("R")]
+
+
+check(numbers("loop_range", {"from": 2, "to": 10, "step": 2}) == [2, 4, 6, 8, 10], "for 2..10 step 2")
+check(numbers("loop_range", {"from": 3, "to": 1, "step": -1}) == [3, 2, 1], "for downwards")
+for bad, text in (({"step": 0}, "a zero step"), ({"step": -1}, "a step leading away"),
+                  ({"to": 1e9}, "a runaway range")):
+    a, ids = chain([("loop_range", bad, None)])
+    check(ev(a)["errors"], "%s is refused" % text)
+check(numbers("loop_while", {"start": 1}, {"expr": "x < 20", "fnext": "x * 2"}) == [1, 2, 4, 8, 16],
+      "while x < 20: x * 2")
+a, ids = chain([("loop_while", {"start": 1}, {"expr": "1", "fnext": "x"})])
+check(any("still true" in e for e in ev(a)["errors"]), "an endless while is stopped")
+
+
+def fed(ntype, fields, values=None, out="list"):
+    a, ids = chain([("loop_range", {"from": -2, "to": 3}, None), (ntype, values or {}, fields),
+                    ("points_xy", {}, {"name": "R"})], [(0, "list", 1, "list"), (1, out, 2, "dn")])
+    r = ev(a)
+    return [v[0] for k, v in r["points"].items() if k.startswith("R")]
+
+
+check(fed("filter", {"expr": "x > 0"}) == [1, 2, 3], "filter numbers")
+check(fed("reduce", {"expr": "acc + x"}, {"start": 100}, out="v") == [103], "accumulate a sum")
+a, ids = chain([("points_row", {"dn": 1.0, "count": 5}, {"name": "Q"}),
+                ("filter_points", {}, {"expr": "pn >= 2"}),
+                ("shape", {}, {"name": "S", "kind": "Surface"}),
+                ("loop_points", {"a": 10}, {"name": "L", "fdn": "pn + a", "fdz": "i"})],
+               [(0, "list", 1, "list"), (1, "list", 2, "p1"), (1, "list", 3, "list")])
+r = ev(a)
+check(r["shapes"][0]["point_names"] == ["Q_3", "Q_4", "Q_5"], "filtered points keep their names")
+check([v for k, v in r["points"].items() if k.startswith("L")] == [(12, 0), (13, 1), (14, 2)],
+      "for each point: a formula of pn, pz, i")
+
+for lone in ("map", "filter", "reduce", "filter_points", "loop_points"):
+    a, ids = chain([(lone, {}, None), ("points_xy", {}, {"name": "R"})])
+    r = ev(a)
+    check(lone in ("reduce",) or any("not connected" in e for e in r["errors"]),
+          "%s with nothing wired is a message, not a crash" % lone)
+
+print("[16] loops of a custom node")
+
+
+def custom(inputs, outputs, nodes, wires, outer_values=None):
+    a = GE.new_template()
+    ns = [{"id": "n90", "type": "group_in", "pos": [0, 0], "values": {}, "fields": {}},
+          {"id": "n91", "type": "group_out", "pos": [0, 0], "values": {}, "fields": {}}] + nodes
+    a["groups"]["G1"] = {"title": "Body", "inputs": inputs, "outputs": outputs,
+                         "nodes": ns, "wires": wires}
+    a["graph"]["nodes"].append({"id": "n1", "type": "group", "pos": [0, 0],
+                                "values": outer_values or {}, "fields": {"group": "G1"}})
+    return a
+
+
+def rec(nid, ntype, values, **fields):
+    return {"id": nid, "type": ntype, "pos": [0, 0], "values": values, "fields": fields}
+
+
+a = custom([{"name": "x", "type": "num"}], [{"name": "p", "type": "point"}],
+           [rec("n92", "point", {"dn": "x", "dz": "i"}, name="E")], [["n92", "p", "n91", "p"]])
+a = GE.set_loop(a, None, "n1", "each", each="x")
+ins, outs = G.ports(a, G.node_by_id(a["graph"], "n1"))
+check([p[:2] for p in ins] == [("x", "nums")] and ("p_all", "points") in outs,
+      "for each: the walked input takes a list, every pass is collected")
+a, sid = GE.add_node(a, None, "loop_range", values={"from": 5, "to": 7})
+a = GE.connect(a, None, sid, "list", "n1", "x")
+a, cid = GE.add_node(a, None, "shape", fields={"name": "S", "kind": "Surface"})
+a = GE.connect(a, None, "n1", "p_all", cid, "p1")
+r = ev(a)
+check(not r["errors"] and r["shapes"][0]["points"] == [(5, 0), (6, 1), (7, 2)],
+      "for each number of a list %s" % r["errors"])
+back = GE.set_loop(a, None, "n1", "count")
+check(not any("n1" in (w[0], w[2]) for w in back["graph"]["wires"]),
+      "leaving for-each drops the wires that no longer fit")
+
+b = custom([{"name": "q", "type": "point"}], [{"name": "p", "type": "point"}],
+           [rec("n92", "point", {"dz": 1.0}, name="U")],
+           [["n90", "q", "n92", "from"], ["n92", "p", "n91", "p"]])
+b = GE.set_loop(b, None, "n1", "each")
+b, sid = GE.add_node(b, None, "points_row", values={"dn": 2.0, "count": 3}, fields={"name": "Q"})
+b = GE.connect(b, None, sid, "list", "n1", "q")
+r = ev(b)
+ups = sorted(v for k, v in r["points"].items() if k.startswith("U"))
+check(not r["errors"] and ups == [(0, 1), (2, 1), (4, 1)], "for each point of a list %s" % r["errors"])
+check(sorted(r["links"].values()) == ["Q_1", "Q_2", "Q_3"], "each pass hangs on its own point")
+
+w = custom([{"name": "h", "type": "num"}],
+           [{"name": "h2", "type": "num"}, {"name": "go", "type": "num"}],
+           [rec("n92", "math", {}, expr="a + 1.5"), rec("n93", "compare", {"b": 6.0}, op="<"),
+            rec("n94", "point", {"dz": "h"}, name="W")],
+           [["n90", "h", "n92", "a"], ["n92", "v", "n91", "h2"], ["n92", "v", "n93", "a"],
+            ["n93", "v", "n91", "go"]], {"h": 0.0})
+w = GE.set_loop(w, None, "n1", "while", cond="go")
+w = GE.set_carry(w, None, "n1", "h", "h2")
+r = ev(w)
+check(not r["errors"] and sorted(v[1] for v in r["points"].values()) == [0, 1.5, 3, 4.5],
+      "repeat while the height is under 6 %s" % r["errors"])
+w2 = GE.set_value(w, None, "n1", "count", 2)
+check(any("still true after 2" in e for e in ev(w2)["errors"]), "count is the safety limit of a while")
+try:
+    GE.set_loop(b, None, "n1", "while")
+    check(False, "a while needs a number output")
+except GE.EditError:
+    check(True, "a while needs a number output")
+
+print("[17] Python nodes")
+from InfraSolids import PyNode as PY
+PY.TRUST_FILE = os.path.join(tempfile.mkdtemp(), "trusted.txt")
+marker = os.path.join(tempfile.mkdtemp(), "ran.txt").replace("\\", "/")
+code = ("open(%r, 'w').close()\n"
+        "pts = [(k * w, math.sin(k)) for k in range(4)]\n"
+        "top = (0, s + 1)\n" % marker)
+a, ids = chain([("python", {"w": 2.0}, None), ("shape", {}, {"name": "S", "kind": "Surface"})])
+a = GE.set_python(a, None, ids[0], code, "w:num", "pts:points, top:point")
+a = GE.connect(a, None, ids[0], "pts", ids[1], "p1")
+r = ev(a)
+check(any("not been allowed" in e for e in r["errors"]) and not os.path.exists(marker),
+      "code from a template does not run before it is allowed")
+PY.allow(code)
+r = ev(a)
+check(not r["errors"] and os.path.exists(marker), "allowed code runs %s" % r["errors"])
+check([round(p[0], 6) for p in r["shapes"][0]["points"]] == [0, 2, 4, 6], "a list of points from code")
+check(r["shapes"][0]["point_names"][0] in r["points"] and (0.0, 1.0) in r["points"].values(),
+      "points made by code are named section points; code sees s")
+changed = GE.set_python(a, None, ids[0], code + "extra = 1\n", "w:num", "pts:points, top:point")
+check(any("not been allowed" in e for e in ev(changed)["errors"]), "changed code needs a new permission")
+less = GE.set_python(a, None, ids[0], code, "w:num", "top:point")
+check(less["graph"]["wires"] == [], "removing an output drops its wire")
+
+
+def py_errors(src, outputs="v:num"):
+    t, i_ = chain([("python", {}, None)])
+    t = GE.set_python(t, None, i_[0], src, "", outputs)
+    PY.allow(src)
+    return " | ".join(ev(t)["errors"])
+
+
+check("line 2: ZeroDivisionError" in py_errors("x = 1\nv = x / 0\n"), "an exception names its line")
+check("does not set the output" in py_errors("w = 1\n"), "a missing output is reported")
+check("number is expected" in py_errors("v = 'abc'\n"), "a wrong type is reported")
+check("finite" in py_errors("v = float('nan')\n"), "nan is refused")
+check("pair" in py_errors("v = 5\n", "v:point"), "a bad point is reported")
+check("SystemExit" in py_errors("raise SystemExit\n"), "exit() does not leave FreeCAD")
+keep = PY.TIME_LIMIT
+PY.TIME_LIMIT = 0.3
+before = sys.gettrace()
+check("ran longer" in py_errors("v = 0\nwhile True:\n    v += 1\n"), "an endless loop is stopped")
+check(sys.gettrace() is before, "the tracer is restored")
+PY.TIME_LIMIT = keep
+for bad in (("v = (", "", "v:num"), ("v = 1", "2bad:num", "v:num"), ("v = 1", "", "v:matrix"),
+            ("v = 1", "", "")):
+    t, i_ = chain([("python", {}, None)])
+    try:
+        GE.set_python(t, None, i_[0], *bad)
+        check(False, "refused on apply: %s" % (bad,))
+    except GE.EditError:
+        check(True, "refused on apply: %s" % (bad,))
+t, i_ = chain([("python", {"a": 2, "b": 3}, None), ("point", {}, {"name": "R"})],
+              [(0, "v", 1, "dn")])
+check(ev(t)["points"]["R"][0] == 5, "a new Python node works as it is added")
+
+print("[18] the designer: logic, loops, Python")
+from Views import NodeDesigner as NDM
+doc = App.newDocument("UiLoops")
+d = NDM.NodeDesigner(STW.make_template(doc, label="UiL"))
+d.resize(1400, 800)
+d.show()
+settle()
+menu_types = [t_ for _title, types in NDM.ADD_MENU for t_ in types]
+new_types = ["compare", "logic", "not", "in_range", "select", "loop_range", "loop_while",
+             "loop_points", "filter", "filter_points", "reduce", "python"]
+check(all(t_ in menu_types for t_ in new_types), "the new nodes are in the Add menu")
+for t_ in new_types:
+    nid = d.add_node(t_)
+    d.selected = [nid]
+    d.refresh()
+    check(nid is not None, "%s: added, its form opens" % t_)
+src = "open(%r, 'a').close()\nv = 42\n" % marker
+os.remove(marker)
+pid = [n["id"] for n in d.asm["graph"]["nodes"] if n["type"] == "python"][0]
+d.push(GE.set_python(d.asm, None, pid, src, "", "v:num"))
+d.selected = [pid]
+d.refresh()
+check(not os.path.exists(marker) and not PY.is_allowed(src),
+      "showing and selecting a Python node does not run its code")
+dlg = NDM.PythonDialog(d, G.node_by_id(d.asm["graph"], pid))
+check(dlg.code.toPlainText() == src, "the editor shows the code")
+dlg.reject()
+check(not PY.is_allowed(src), "Cancel does not allow the code")
+dlg.outputs.setText("v:matrix")
+dlg.apply()
+check(dlg.message.text() and not PY.is_allowed(src), "a refused Apply does not allow the code")
+dlg.outputs.setText("v:num")
+dlg.apply()
+d.refresh()
+check(PY.is_allowed(src) and os.path.exists(marker), "Allow and apply runs it")
+d.asm = custom([{"name": "x", "type": "num"}], [{"name": "go", "type": "num"}], [], [])
+for mode in ("each", "while", "count"):
+    d.push(GE.set_loop(d.asm, None, "n1", mode))
+    d.selected = ["n1"]
+    d.refresh()
+    check(G.loop_of(G.node_by_id(d.asm["graph"], "n1")) == mode, "loop form: %s" % mode)
+d.dirty = False
+d.close()
+App.closeDocument(doc.Name)
+
 print()
 if failures:
     print("%d FAILURE(S)" % len(failures))

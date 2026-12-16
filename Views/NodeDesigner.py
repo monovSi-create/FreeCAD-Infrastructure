@@ -36,6 +36,7 @@ from InfraSolids import Layout
 from InfraSolids import Targets as TG
 from InfraSolids import TemplateEdit as TE
 from Views.NodeCanvas import NodeView
+from InfraSolids import PyNode as PY
 from Views.TemplateDesigner import TemplateCanvas, _Scene, _fill_color, _fmt, _parse
 from Views.Widgets import NumberSpin, guard_delete_keys
 
@@ -46,7 +47,9 @@ _open = {}
 ADD_MENU = (
     ("Inputs", ("number", "param", "context", "index", "target")),
     ("Geometry", ("point", "polar", "between", "to_level", "meet", "to_surface", "coords")),
-    ("Logic", ("math", "switch", "switch_point")),
+    ("Logic", ("math", "compare", "logic", "not", "in_range", "switch", "switch_point", "select")),
+    ("Loops", ("loop_range", "loop_while", "loop_points", "filter", "filter_points", "reduce")),
+    ("Code", ("python",)),
     ("Result", ("shape", "ring")),
     ("Along the axis", ("layout",)),
     ("Lists", ("points_row", "points_arc", "points_formula", "points_xy", "series", "map",
@@ -54,6 +57,17 @@ ADD_MENU = (
     ("Blocks", ("element",)),
 )
 DEMO_BLOCK = "Demo bolt"
+
+# tooltips of the formula fields, by node type
+FORMULA_TIPS = {
+    "loop_while": "Condition on x (the current value), i (step number), a, b, parameters",
+    "filter": "An item stays when this is true. x = the number, i = its index, a, b, parameters",
+    "filter_points": "A point stays when this is true. pn, pz = its offset and height, i, a, b",
+    "reduce": "New value of acc for every item. acc = the result so far, x = the number, i, a, b",
+    "map": "New value of every item. x = the number, i = its index, a, b, parameters",
+}
+LOOP_TITLES = (("Repeat N times", "count"), ("For each item of a list", "each"),
+               ("Repeat while an output is true", "while"))
 EXAMPLES = (("Reinforced soil wall", "example_mse_wall"),
             ("Tunnel with segmental lining", "example_tunnel"),
             ("Concrete girder bridge", "example_bridge"),
@@ -66,6 +80,68 @@ GREY_POINT = QColor(130, 130, 130)
 MARK = QColor(240, 140, 0)
 GROUND = QColor(150, 100, 40)
 NONE_TEXT = "(value)"
+
+
+class PythonDialog(QtWidgets.QDialog):
+    """Code and ports of a Python node. Applying the code is also the user's
+    permission to run it on this computer."""
+
+    def __init__(self, designer, node):
+        super().__init__(designer)
+        self.designer, self.nid = designer, node["id"]
+        self.setWindowTitle("Python node")
+        self.resize(720, 520)
+        v = QtWidgets.QVBoxLayout(self)
+        f = QtWidgets.QFormLayout()
+        v.addLayout(f)
+        self.inputs = QtWidgets.QLineEdit(str(G.field(node, "inputs")))
+        self.outputs = QtWidgets.QLineEdit(str(G.field(node, "outputs")))
+        f.addRow("Inputs", self.inputs)
+        f.addRow("Outputs", self.outputs)
+        help_ = QtWidgets.QLabel(
+            "Ports are written as name:type, types: num, point, nums, points.\n"
+            "In the code an input is a variable; a point is a pair (n, z), lists are lists.\n"
+            "Assign every output to a variable of its name. Also available: math, the "
+            "parameters of the template, s, grade, z.\n"
+            "Example:  inputs  r:num, count:num   outputs  pts:points\n"
+            "    pts = [(r * math.cos(k), r * math.sin(k)) for k in range(int(count))]")
+        help_.setStyleSheet("color: #555;")
+        v.addWidget(help_)
+        self.code = QtWidgets.QPlainTextEdit(str(G.field(node, "code") or ""))
+        font = QFont("Consolas")
+        font.setStyleHint(QFont.Monospace)
+        font.setPointSize(10)
+        self.code.setFont(font)
+        self.code.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+        self.code.setTabStopDistance(4 * QtGui.QFontMetricsF(font).horizontalAdvance(" "))
+        v.addWidget(self.code, 1)
+        warn = QtWidgets.QLabel(
+            "Python code has full access to this computer: files, programs, network. "
+            "If the template came from somebody else, read the code first and allow it "
+            "only if you understand it and trust the author.")
+        warn.setWordWrap(True)
+        warn.setStyleSheet("color: #a03000;")
+        v.addWidget(warn)
+        self.message = QtWidgets.QLabel("")
+        self.message.setWordWrap(True)
+        self.message.setStyleSheet("color: #c00000;")
+        v.addWidget(self.message)
+        bb = QtWidgets.QDialogButtonBox()
+        ok = bb.addButton("Allow and apply", QtWidgets.QDialogButtonBox.AcceptRole)
+        ok.setAutoDefault(False)
+        cancel = bb.addButton(QtWidgets.QDialogButtonBox.Cancel)
+        cancel.setDefault(True)         # Enter in a port field must not allow code
+        bb.accepted.connect(self.apply)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+    def apply(self):
+        error = self.designer.apply_python(self.nid, self.code.toPlainText(),
+                                           self.inputs.text().strip(), self.outputs.text().strip())
+        if error:
+            self.message.setText(error)
+        else:
+            self.accept()
 
 
 def library_folder():
@@ -821,6 +897,8 @@ class NodeDesigner(QtWidgets.QWidget):
         node = G.node_by_id(G.scope_of(self.asm, self.scope_name), nid)
         if node is not None and node["type"] == "group":
             self.enter_group(node["fields"].get("group"))
+        elif node is not None and node["type"] == "python":
+            QtCore.QTimer.singleShot(0, lambda: self.edit_python(nid))
 
     def on_input_double(self, nid, port):
         graph = G.scope_of(self.asm, self.scope_name)
@@ -840,6 +918,28 @@ class NodeDesigner(QtWidgets.QWidget):
 
     def set_field(self, nid, name, value):
         return self._edit(lambda: GE.set_field(self.asm, self.scope_name, nid, name, value))
+
+    def edit_python(self, nid):
+        node = G.node_by_id(G.scope_of(self.asm, self.scope_name), nid)
+        if node is not None and node["type"] == "python":
+            PythonDialog(self, node).exec_()
+
+    def apply_python(self, nid, code, inputs, outputs):
+        """Put code into a Python node and allow it here. '' or the problem."""
+        try:
+            new = GE.set_python(self.asm, self.scope_name, nid, code, inputs, outputs)
+            PY.allow(code)
+        except (GE.EditError, PY.PyNodeError, OSError) as e:
+            return str(e)
+        self.push(new, "The code is applied and allowed on this computer.")
+        # solids of the saved template may have been waiting for the permission
+        from InfraSolids import SectionTemplate as ST
+        users = ST.users(self.template)
+        if users:
+            for o in users:
+                o.touch()
+            self.template.Document.recompute()
+        return ""
 
     def enter_group(self, gname):
         if gname in self.asm.get("groups", {}):
@@ -1137,11 +1237,18 @@ class NodeDesigner(QtWidgets.QWidget):
                                         "to the palette.")
                 hint.setWordWrap(True)
                 v.addWidget(hint)
+        if "op" in names:
+            ops = G.COMPARE_OPS if t == "compare" else G.LOGIC_OPS
+            f.addRow("Operation", self._combo(list(ops), G.field(node, "op"),
+                                              lambda s: self.set_field(nid, "op", s)))
         if "fdn" in names:
-            for key, label in (("fdn", "dn(i) ="), ("fdz", "dz(i) =")):
+            each = t == "loop_points"
+            tip = ("pn, pz = the old offset and height of the point, i = its index, a, b"
+                   if each else "Point number i from 0, n points; a, b, parameters")
+            labels = ("new dn =", "new dz =") if each else ("dn(i) =", "dz(i) =")
+            for key, label in zip(("fdn", "fdz"), labels):
                 f.addRow(label, self._line(G.field(node, key),
-                                           lambda s, k=key: self.set_field(nid, k, s or "0"),
-                                           "Point number i from 0, n points; a, b, parameters"))
+                                           lambda s, k=key: self.set_field(nid, k, s or "0"), tip))
         if "mirror" in names:
             f.addRow("Mirror", self._combo(["no", "yes"], G.field(node, "mirror"),
                                            lambda s: self.set_field(nid, "mirror", s)))
@@ -1151,9 +1258,28 @@ class NodeDesigner(QtWidgets.QWidget):
                                              "Turn of a piece about the axis; k = piece number "
                                              "from 0, e.g. 30 if k % 2 else 0"))
         if "expr" in names:
-            f.addRow("Formula", self._line(G.field(node, "expr"),
-                                           lambda s: self.set_field(nid, "expr", s),
-                                           "Uses a, b, c, d, parameters, s, grade, z, i, n"))
+            label = {"loop_while": "Go on while", "filter": "Keep if",
+                     "filter_points": "Keep if"}.get(t, "Formula")
+            f.addRow(label, self._line(G.field(node, "expr"),
+                                       lambda s: self.set_field(nid, "expr", s),
+                                       FORMULA_TIPS.get(t, "Uses a, b, c, d, parameters, s, "
+                                                           "grade, z, i, n")))
+        if "fnext" in names:
+            f.addRow("Next x =", self._line(G.field(node, "fnext"),
+                                            lambda s: self.set_field(nid, "fnext", s),
+                                            "The value of the next step, from x, i, a, b"))
+        if "code" in names:
+            code = str(G.field(node, "code") or "")
+            allowed = PY.is_allowed(code)
+            state = QtWidgets.QLabel("The code is allowed on this computer." if allowed else
+                                     "The code is NOT allowed on this computer and does not run.")
+            state.setWordWrap(True)
+            state.setStyleSheet("color: %s;" % ("#2a7030" if allowed else "#c00000"))
+            v.addWidget(state)
+            b = QtWidgets.QPushButton("Edit code...")
+            b.clicked.connect(lambda _c=False: QtCore.QTimer.singleShot(
+                0, lambda: self.edit_python(nid)))
+            v.addWidget(b)
         if "value" in names:
             f.addRow("Value", self._line(G.field(node, "value"),
                                          lambda s: self.set_field(nid, "value", _parse(s) or 0.0)))
@@ -1188,6 +1314,8 @@ class NodeDesigner(QtWidgets.QWidget):
                                "Number or expression of parameters")
                 e.setPlaceholderText(_fmt(default) if default is not None else "")
                 label = {"on": "on (condition)", "count": "count (repeat)"}.get(name, name)
+                if t == "group" and name == "count" and G.loop_of(node) == G.LOOP_WHILE:
+                    label = "at most, passes"
                 if t == "layout":
                     label = {"length": "piece length, m", "step": "step, m",
                              "first": "first piece at, m", "count": "count (0 = all)"}.get(name, name)
@@ -1216,6 +1344,28 @@ class NodeDesigner(QtWidgets.QWidget):
         nid = node["id"]
         ins, outs = G.ports(self.asm, node, self.scope_name)
         carry = node["fields"].get("carry") or {}
+        grp = self.asm.get("groups", {}).get(gname) or {}
+        mode = G.loop_of(node)
+
+        def set_loop(**kw):
+            args = {"mode": mode, "each": node["fields"].get("each"),
+                    "cond": node["fields"].get("while")}
+            args.update(kw)
+            self._edit(lambda: GE.set_loop(self.asm, self.scope_name, nid, **args))
+        loop = QtWidgets.QGroupBox("Loop")
+        lf = QtWidgets.QFormLayout(loop)
+        titles = [x[0] for x in LOOP_TITLES]
+        lf.addRow(self._combo(titles, titles[G.LOOPS.index(mode)],
+                              lambda s: set_loop(mode=LOOP_TITLES[titles.index(s)][1])))
+        if mode == G.LOOP_EACH:
+            names_ = [p["name"] for p in grp.get("inputs", []) if p["type"] in G.LIST_OF]
+            lf.addRow("Items go to", self._combo(names_, node["fields"].get("each") or "",
+                                                 lambda s: set_loop(each=s)))
+        elif mode == G.LOOP_WHILE:
+            names_ = [p["name"] for p in grp.get("outputs", []) if p["type"] == G.NUM]
+            lf.addRow("Go on while", self._combo(names_, node["fields"].get("while") or "",
+                                                 lambda s: set_loop(cond=s)))
+        v.addWidget(loop)
         box = QtWidgets.QGroupBox("Repeat: the next pass takes")
         f = QtWidgets.QFormLayout(box)
         any_row = False

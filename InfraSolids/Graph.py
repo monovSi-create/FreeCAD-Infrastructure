@@ -26,6 +26,7 @@
 # shapes made in a repeated group get the pass number (or use {i} in the name).
 
 from InfraSolids import Assembly as AS
+from InfraSolids import PyNode as PY
 from InfraSolids import Targets as TG
 
 MAX_DEPTH = 8
@@ -40,6 +41,12 @@ TYPE_NAMES = {NUM: "number", POINT: "point", LAYOUT: "layout",
 ROLES = ("Separate", "Cut", "Both")
 FACINGS = ("Up", "Down", "Left", "Right", "Along", "Back")
 MAX_ITEMS = 5000
+COMPARE_OPS = ("<", "<=", "=", "!=", ">=", ">")
+LOGIC_OPS = ("AND", "OR", "XOR", "NAND", "NOR")
+# how a custom node is repeated
+LOOP_COUNT, LOOP_EACH, LOOP_WHILE = "count", "each", "while"
+LOOPS = (LOOP_COUNT, LOOP_EACH, LOOP_WHILE)
+WHILE_DEFAULT_MAX = 100
 ARC_STEP = 5.0          # degrees per chord of a ring segment
 
 
@@ -77,6 +84,26 @@ NODE_TYPES = {
                    [("name", "T"), ("target", "")]),
     "switch_point": ("If / else point", [_inp("cond", NUM, 1.0), _inp("a", POINT, None),
                                          _inp("b", POINT, None)], [("p", POINT)], []),
+    "compare": ("Compare", [_inp("a"), _inp("b")], [("v", NUM)], [("op", ">")]),
+    "logic": ("And / or", [_inp("a"), _inp("b")], [("v", NUM)], [("op", "AND")]),
+    "not": ("Not", [_inp("a")], [("v", NUM)], []),
+    "in_range": ("In range", [_inp("x"), _inp("min"), _inp("max", NUM, 1.0)], [("v", NUM)], []),
+    "select": ("Choose by number", [_inp("index"), _inp("v0"), _inp("v1"), _inp("v2"), _inp("v3")],
+               [("v", NUM)], []),
+    "loop_range": ("For from ... to", [_inp("from"), _inp("to", NUM, 10.0), _inp("step", NUM, 1.0)],
+                   [("list", NUMS)], []),
+    "loop_while": ("While", [_inp("start", NUM, 1.0), _inp("a"), _inp("b")],
+                   [("list", NUMS), ("last", NUM)], [("expr", "x < 100"), ("fnext", "x * 2")]),
+    "loop_points": ("For each point", [_inp("list", POINTS, None), _inp("a"), _inp("b")],
+                    [("list", POINTS)], [("name", "L"), ("fdn", "pn"), ("fdz", "pz + 1")]),
+    "filter": ("Filter numbers", [_inp("list", NUMS, None), _inp("a"), _inp("b")],
+               [("list", NUMS)], [("expr", "x > 0")]),
+    "filter_points": ("Filter points", [_inp("list", POINTS, None), _inp("a"), _inp("b")],
+                      [("list", POINTS)], [("expr", "pn > 0")]),
+    "reduce": ("Accumulate", [_inp("list", NUMS, None), _inp("start"), _inp("a"), _inp("b")],
+               [("v", NUM)], [("expr", "acc + x")]),
+    "python": ("Python", [], [], [("name", "Y"), ("code", PY.DEFAULT_CODE),
+                                  ("inputs", PY.DEFAULT_INPUTS), ("outputs", PY.DEFAULT_OUTPUTS)]),
     "series": ("Number series", [_inp("start"), _inp("step", NUM, 1.0), _inp("count", NUM, 5.0)],
                [("list", NUMS)], []),
     "map": ("Formula for a list", [_inp("list", NUMS, None), _inp("a"), _inp("b")],
@@ -163,11 +190,25 @@ def ports(asm, node, scope=None):
         ins = [_inp(i["name"], i["type"], i.get("default", 0.0 if i["type"] == NUM else None))
                for i in g.get("inputs", [])]
         outs = [(o["name"], o["type"]) for o in g.get("outputs", [])]
-        if "count" in node.get("values", {}) or \
+        mode = loop_of(node)
+        if mode == LOOP_EACH:           # the walked input takes the whole list
+            each = node["fields"].get("each")
+            ins = [(n_, LIST_OF.get(t_, t_), None) if n_ == each else (n_, t_, d_)
+                   for n_, t_, d_ in ins]
+        if mode != LOOP_COUNT or "count" in node.get("values", {}) or \
                 wire_into(scope_of(asm, scope), node["id"], "count") is not None:
             # a repeated node also gives the list of every pass
             outs += [(name + "_all", LIST_OF[typ]) for name, typ in list(outs) if typ in LIST_OF]
-        return ins + [_inp("count", NUM, 1)], outs
+        if mode == LOOP_EACH:
+            return ins, outs
+        return ins + [_inp("count", NUM, WHILE_DEFAULT_MAX if mode == LOOP_WHILE else 1)], outs
+    if t == "python":
+        try:
+            return ([_inp(n_, t_, 0.0 if t_ == NUM else None)
+                     for n_, t_ in PY.parse_ports(field(node, "inputs"))],
+                    PY.parse_ports(field(node, "outputs")))
+        except PY.PyNodeError:
+            return [], []
     if t in ("group_in", "group_out"):
         g = (asm.get("groups") or {}).get(scope) or {}
         if t == "group_in":
@@ -184,6 +225,11 @@ def ports(asm, node, scope=None):
     if spec is None:
         return [], []
     return list(spec[1]), list(spec[2])
+
+
+def loop_of(node):
+    mode = node.get("fields", {}).get("loop") or LOOP_COUNT
+    return mode if mode in LOOPS else LOOP_COUNT
 
 
 def field(node, name):
@@ -231,6 +277,8 @@ class _Frame:
             return v
         v = node.get("values", {}).get(name, default)
         if typ == NUMS:
+            if v is None and required:
+                raise GraphError("input '%s' is not connected" % name)
             return [AS.eval_expr(v, self.env)] if v is not None else None
         if typ != NUM:
             if v is None and required:
@@ -295,6 +343,12 @@ class _Frame:
             return {"p": self.input(node, "a" if cond else "b", POINT, None)}
         if t in ("point", "polar", "between", "to_level", "meet"):
             return {"p": self.point(node)}
+        if t in ("compare", "logic", "not", "in_range", "select"):
+            return {"v": self.logic(node)}
+        if t in ("loop_range", "loop_while", "loop_points", "filter", "filter_points", "reduce"):
+            return getattr(self, t)(node)
+        if t == "python":
+            return self.python(node)
         if t in ("series", "map", "points_row", "points_arc", "points_formula",
                  "points_xy", "move", "join", "item", "count"):
             return getattr(self, "list_" + t)(node)
@@ -521,6 +575,143 @@ class _Frame:
     def list_count(self, node):
         return {"v": float(len(self.input(node, "list", POINTS, None)))}
 
+    # -- logic -----------------------------------------------------------
+    def logic(self, node):
+        t = node["type"]
+
+        def num(port, default=0.0):
+            return self.input(node, port, NUM, default)
+        if t == "not":
+            return float(not num("a"))
+        if t == "in_range":
+            return float(num("min") - 1e-9 <= num("x") <= num("max", 1.0) + 1e-9)
+        if t == "select":
+            k = int(round(num("index")))
+            if not 0 <= k <= 3:
+                raise GraphError("the index is 0, 1, 2 or 3, got %d" % k)
+            return num("v%d" % k)           # only the chosen input is evaluated
+        op = field(node, "op")
+        a, b = num("a"), num("b")
+        if t == "compare":
+            same = abs(a - b) <= 1e-9
+            table = {"<": a < b and not same, "<=": a < b or same, "=": same,
+                     "!=": not same, ">=": a > b or same, ">": a > b and not same}
+        else:
+            x, y = bool(a), bool(b)
+            table = {"AND": x and y, "OR": x or y, "XOR": x != y,
+                     "NAND": not (x and y), "NOR": not (x or y)}
+        if op not in table:
+            raise GraphError("unknown operation '%s'" % op)
+        return float(table[op])
+
+    # -- loops over values -----------------------------------------------
+    def loop_env(self, node, count):
+        env = dict(self.env)
+        env["a"] = self.input(node, "a", NUM, 0.0)
+        env["b"] = self.input(node, "b", NUM, 0.0)
+        env["n"] = count
+        return env
+
+    def loop_range(self, node):
+        a = self.input(node, "from", NUM, 0.0)
+        b = self.input(node, "to", NUM, 10.0)
+        step = self.input(node, "step", NUM, 1.0)
+        if abs(step) < 1e-12:
+            raise GraphError("the step cannot be 0")
+        span = (b - a) / step
+        if span < -1e-9:
+            raise GraphError("the step leads away from 'to'")
+        count = int(AS.math.floor(span + 1e-9)) + 1
+        if count > MAX_ITEMS:
+            raise GraphError("a list of %d items is over %d" % (count, MAX_ITEMS))
+        return {"list": [a + step * i for i in range(count)]}
+
+    def loop_while(self, node):
+        env = self.loop_env(node, 0)
+        x = self.input(node, "start", NUM, 1.0)
+        out = []
+        while True:
+            env["x"], env["i"] = x, len(out)
+            if not AS.eval_expr(field(node, "expr"), env):
+                return {"list": out, "last": x}
+            if len(out) >= MAX_ITEMS:
+                raise GraphError("the condition is still true after %d steps" % MAX_ITEMS)
+            out.append(x)
+            x = float(AS.eval_expr(field(node, "fnext"), env))
+
+    def loop_points(self, node):
+        pts = self.input(node, "list", POINTS, None)
+        env = self.loop_env(node, len(pts))
+        out = []
+        for i, (pn, pz) in enumerate(pts):
+            env["pn"], env["pz"], env["i"] = pn, pz, i
+            out.append((AS.eval_expr(field(node, "fdn"), env),
+                        AS.eval_expr(field(node, "fdz"), env)))
+        return self.add_points(node, out)
+
+    def filter(self, node):
+        values = self.input(node, "list", NUMS, None)
+        env = self.loop_env(node, len(values))
+        out = []
+        for i, x in enumerate(values):
+            env["x"], env["i"] = x, i
+            if AS.eval_expr(field(node, "expr"), env):
+                out.append(x)
+        return {"list": out}
+
+    def filter_points(self, node):
+        pts = self.input(node, "list", POINTS, None)
+        names = self.names_of(node, "list", len(pts))
+        env = self.loop_env(node, len(pts))
+        out, kept = [], []
+        for i, (pn, pz) in enumerate(pts):
+            env["pn"], env["pz"], env["i"] = pn, pz, i
+            if AS.eval_expr(field(node, "expr"), env):
+                out.append((pn, pz))
+                kept.append(names[i] if i < len(names) else "")
+        self.run.point_of[(self.path_key(), node["id"], "list")] = kept
+        return {"list": out}
+
+    def reduce(self, node):
+        values = self.input(node, "list", NUMS, None)
+        env = self.loop_env(node, len(values))
+        acc = self.input(node, "start", NUM, 0.0)
+        for i, x in enumerate(values):
+            env["x"], env["i"], env["acc"] = x, i, acc
+            acc = float(AS.eval_expr(field(node, "expr"), env))
+        return {"v": acc}
+
+    # -- Python ----------------------------------------------------------
+    def python(self, node):
+        try:
+            ins = PY.parse_ports(field(node, "inputs"))
+            outs = PY.parse_ports(field(node, "outputs"))
+            values = {}
+            for name, typ in ins:
+                values[name] = self.input(node, name, typ, 0.0 if typ == NUM else None)
+            env = {k: v for k, v in self.env.items() if isinstance(v, (int, float))}
+            got = PY.run(str(field(node, "code") or ""), values, env, outs, MAX_ITEMS)
+        except PY.PyNodeError as e:
+            raise GraphError(str(e))
+        base = "%s%s" % (field(node, "name") or "Y", self.suffix)
+        for name, typ in outs:          # points made by code are section points
+            if typ not in (POINT, POINTS):
+                continue
+            pts = [got[name]] if typ == POINT else got[name]
+            names = []
+            for k, pt in enumerate(pts):
+                stem = "%s_%s" % (base, name) if typ == POINT else "%s_%s_%d" % (base, name, k + 1)
+                pname, j = stem, 2
+                while pname in self.run.points:
+                    pname = "%s_%d" % (stem, j)
+                    j += 1
+                self.run.points[pname] = pt
+                self.run.sources[pname] = self.run.source(self, node)
+                names.append(pname)
+            self.run.point_of[(self.path_key(), node["id"], name)] = \
+                names[0] if typ == POINT else names
+        return got
+
     # -- blocks ----------------------------------------------------------
     def element(self, node):
         if not self.input(node, "on", NUM, 1.0):
@@ -683,16 +874,34 @@ class _Frame:
             raise GraphError("the group definition is missing")
         if len(self.path) >= MAX_DEPTH:
             raise GraphError("groups nested too deep (a group inside itself?)")
-        ins, outs = ports(self.run.asm, node)
+        ins, outs = ports(self.run.asm, node, self.gname)
+        mode = loop_of(node)
+        each = node.get("fields", {}).get("each") if mode == LOOP_EACH else None
+        cond = node.get("fields", {}).get("while") if mode == LOOP_WHILE else None
+        items, item_names = [], []
+        if mode == LOOP_EACH:
+            typ = next((t_ for n_, t_, _d in ins if n_ == each), None)
+            if typ not in (NUMS, POINTS):
+                raise GraphError("choose the input to take the items of")
+            items = self.input(node, each, typ, None)
+            if typ == POINTS:
+                item_names = self.names_of(node, each, len(items))
+        if mode == LOOP_WHILE and not any(o["name"] == cond and o["type"] == NUM
+                                          for o in g.get("outputs", [])):
+            raise GraphError("choose the number output that says whether to go on")
         values = {}
         lists = {}
         for name, typ, default in ins:
-            if name == "count":
+            if name in ("count", each):
                 continue
             v = self.input(node, name, typ, default, required=False)
             if v is not None:
                 values[name] = v
-        count = int(round(self.input(node, "count", NUM, 1)))
+        if mode == LOOP_EACH:
+            count = len(items)
+        else:
+            count = int(round(self.input(node, "count", NUM,
+                                         WHILE_DEFAULT_MAX if mode == LOOP_WHILE else 1)))
         if count > MAX_PASSES:
             raise GraphError("repeat count %d is over %d" % (count, MAX_PASSES))
         carry = node.get("fields", {}).get("carry") or {}
@@ -701,18 +910,24 @@ class _Frame:
         for k in range(max(0, count)):
             env = dict(self.env)
             env["i"], env["n"] = k, count
+            if each:
+                values[each] = items[k]
             for name, v in values.items():
                 if isinstance(v, (int, float)):
                     env[name] = v
-            suffix = self.suffix + (str(k + 1) if count > 1 else "")
+            suffix = self.suffix + (str(k + 1) if count > 1 or cond else "")
             sub = _Frame(self.run, g, env, gname, values, suffix,
                          self.path + [node["id"]], self.top or node["id"])
             sub.chain = self.made_by(node)
             # points arriving from outside keep their names (dependency links)
             for name, typ, _d in ins:
                 w = self.wires.get((node["id"], name))
-                if typ == POINT and w is not None:
-                    ref = self.run.point_of.get((self.path_key(),) + w)
+                walked = name == each and typ == POINTS
+                if (typ == POINT or walked) and w is not None:
+                    if walked:
+                        ref = item_names[k] if k < len(item_names) and item_names[k] else None
+                    else:
+                        ref = self.run.point_of.get((self.path_key(),) + w)
                     if isinstance(ref, list):
                         ref = None
                     for inner in sub.by_id.values():
@@ -745,6 +960,15 @@ class _Frame:
                         ref = self.run.point_of.get((self.path_key(), node["id"], base))
                         names = lists.setdefault(name + "#", [])
                         names.extend(ref if isinstance(ref, list) else [ref or ""])
+            if cond:
+                if result.get(cond) is None:
+                    raise GraphError("the output '%s' gave no value, the loop is stopped" % cond)
+                if not result[cond]:
+                    break
+        else:
+            if cond:
+                self.run.err("%s: '%s' is still true after %d passes (raise 'count', the limit)"
+                             % (self.title(node), cond, count), self.top or node["id"])
         for name, typ in outs:
             if name.endswith("_all"):
                 result[name] = lists.get(name, [])
@@ -779,7 +1003,9 @@ class _Frame:
             if node["type"] in ("point", "polar", "between", "to_level", "meet",
                                 "target", "to_surface", "shape", "ring", "layout",
                                 "group", "rules", "element", "points_row", "points_arc",
-                                "points_formula", "points_xy", "move", "join", "series", "map"):
+                                "points_formula", "points_xy", "move", "join", "series", "map",
+                                "loop_range", "loop_while", "loop_points", "filter",
+                                "filter_points", "reduce", "python"):
                 self.outputs(node)
 
 
