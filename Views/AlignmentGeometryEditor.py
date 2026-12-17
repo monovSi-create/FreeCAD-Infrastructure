@@ -14,6 +14,8 @@
 #
 # On Accept: writes new Points and CurveParams back to the FreeCAD object.
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import json
 
 from PySide2 import QtWidgets, QtCore, QtGui
@@ -47,7 +49,7 @@ class AlignmentGeometryEditor(QDialog):
 
     def __init__(self, alignment_obj, parent=None, on_row_selected=None):
         super().__init__(parent)
-        self.setWindowTitle("Alignment Geometry Editor - %s" % alignment_obj.Label)
+        self.setWindowTitle(_tr("Alignment Geometry Editor - %s") % alignment_obj.Label)
         self.setMinimumSize(560, 420)
         self._obj = alignment_obj
         self._on_row_selected = on_row_selected
@@ -63,9 +65,9 @@ class AlignmentGeometryEditor(QDialog):
 
         # Info label
         info = QLabel(
-            "Edit PI point coordinates and geometry type.\n"
+            _tr("Edit PI point coordinates and geometry type.\n"
             "Type 'Arc' + Radius inserts a circular curve at that PI.\n"
-            "First and last PI cannot have arcs (no incoming/outgoing tangent)."
+            "First and last PI cannot have arcs (no incoming/outgoing tangent).")
         )
         info.setStyleSheet("color: #555; font-size: 11px; padding: 4px;")
         layout.addWidget(info)
@@ -73,7 +75,7 @@ class AlignmentGeometryEditor(QDialog):
         # Table
         self._table = QTableWidget()
         self._table.setColumnCount(5)
-        self._table.setHorizontalHeaderLabels(["#", "X (m)", "Y (m)", "Type", "Radius (m)"])
+        self._table.setHorizontalHeaderLabels(["#", _tr("X (m)"), _tr("Y (m)"), _tr("Type"), _tr("Radius (m)")])
         self._table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
         self._table.horizontalHeader().setStretchLastSection(True)
         self._table.setSelectionBehavior(QTableWidget.SelectRows)
@@ -83,9 +85,9 @@ class AlignmentGeometryEditor(QDialog):
 
         # Row buttons
         row_btns = QHBoxLayout()
-        btn_add = QPushButton("Add Row")
-        btn_ins = QPushButton("Insert Above")
-        btn_del = QPushButton("Delete Row")
+        btn_add = QPushButton(_tr("Add Row"))
+        btn_ins = QPushButton(_tr("Insert Above"))
+        btn_del = QPushButton(_tr("Delete Row"))
         btn_add.clicked.connect(self._add_row)
         btn_ins.clicked.connect(self._insert_row)
         btn_del.clicked.connect(self._delete_row)
@@ -146,7 +148,7 @@ class AlignmentGeometryEditor(QDialog):
         self._table.setItem(row, COL_Y, QTableWidgetItem("%.4f" % y))
 
         # Geometry type via ComboBox
-        combo = QComboBox()
+        combo = _combo()
         combo.addItems(["Line", "Arc"])
         combo.setCurrentText(geom_type if geom_type in ("Line", "Arc") else "Line")
         combo.currentTextChanged.connect(lambda _: self._refresh_arc_constraints())
@@ -191,7 +193,7 @@ class AlignmentGeometryEditor(QDialog):
         if row < 0:
             return
         if self._table.rowCount() <= 2:
-            QMessageBox.warning(self, "Cannot Delete", "Alignment needs at least 2 PI points.")
+            QMessageBox.warning(self, _tr("Cannot Delete"), _tr("Alignment needs at least 2 PI points."))
             return
         self._table.removeRow(row)
         self._update_index_column()
@@ -253,7 +255,7 @@ class AlignmentGeometryEditor(QDialog):
                 y = float(self._table.item(i, COL_Y).text())
                 pts.append(Vector(x, y, 0.0))
             except (ValueError, AttributeError) as e:
-                errors.append("Row %d: invalid coordinate (%s)" % (i, str(e)))
+                errors.append(_tr("Row %d: invalid coordinate (%s)") % (i, str(e)))
                 continue
 
             combo = self._table.cellWidget(i, COL_TYPE)
@@ -272,21 +274,21 @@ class AlignmentGeometryEditor(QDialog):
                                     entry[key] = old[key]
                             curve_params[str(i)] = entry
                         else:
-                            errors.append("Row %d: arc radius must be > 0.1 m" % i)
+                            errors.append(_tr("Row %d: arc radius must be > 0.1 m") % i)
                     except ValueError:
-                        errors.append("Row %d: invalid arc radius" % i)
+                        errors.append(_tr("Row %d: invalid arc radius") % i)
                 else:
-                    errors.append("Row %d: Arc type requires a radius" % i)
+                    errors.append(_tr("Row %d: Arc type requires a radius") % i)
 
         if errors:
             QMessageBox.warning(
-                self, "Input Errors",
-                "Fix these issues before applying:\n\n" + "\n".join(errors)
+                self, _tr("Input Errors"),
+                _tr("Fix these issues before applying:\n\n") + "\n".join(errors)
             )
             return
 
         if len(pts) < 2:
-            QMessageBox.warning(self, "Error", "Need at least 2 PI points.")
+            QMessageBox.warning(self, _tr("Error"), _tr("Need at least 2 PI points."))
             return
 
         self._obj.Points = pts

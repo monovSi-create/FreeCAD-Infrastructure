@@ -18,6 +18,8 @@
 # removed again when writing). Nothing is written until Apply / OK.
 # Data logic: InfraProfile/ProfileTable.py (pure, tested).
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import json
 
 import FreeCAD as App
@@ -31,12 +33,12 @@ from InfraProfile import ProfileGeometry as G
 from InfraAlignment.AlignmentStyle import format_station
 from Views.Widgets import NumberSpin, LengthSpin
 
-PI_COLUMNS = ["#", "Station", "Elevation", "Curve", "Length", "Radius",
-              "Spiral", "Grade in", "Grade out", "A %", "K", "Tangent",
-              "Curve start", "Curve end"]
+PI_COLUMNS = ["#", _tr("Station"), _tr("Elevation"), _tr("Curve"), _tr("Length"), _tr("Radius"),
+              _tr("Spiral"), _tr("Grade in"), _tr("Grade out"), "A %", "K", _tr("Tangent"),
+              _tr("Curve start"), _tr("Curve end")]
 _NUMERIC = {1: "s", 2: "z", 4: "length", 5: "radius", 6: "spiral"}
-ELEMENT_COLUMNS = ["#", "Type", "Start station", "End station", "Start z",
-                   "End z", "Length", "Grade in", "Grade out", "Radius", "K"]
+ELEMENT_COLUMNS = ["#", _tr("Type"), _tr("Start station"), _tr("End station"), _tr("Start z"),
+                   _tr("End z"), _tr("Length"), _tr("Grade in"), _tr("Grade out"), _tr("Radius"), "K"]
 
 _GREY = QtGui.QColor(238, 238, 238)
 _WHITE = QtGui.QColor(255, 255, 255)
@@ -70,19 +72,19 @@ class _GradeDialog(QtWidgets.QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Grade by length")
+        self.setWindowTitle(_tr("Grade by length"))
         form = QtWidgets.QFormLayout(self)
         self.length = LengthSpin()
         self.length.setRange(0.001, 1e7)
         self.length.setDecimals(3)
         self.length.setValue(100.0)
-        self.length.setSuffix(" m")
-        form.addRow("Length (horizontal)", self.length)
+        self.length.setSuffix(_tr(" m"))
+        form.addRow(_tr("Length (horizontal)"), self.length)
         self.grade = NumberSpin()
         self.grade.setRange(-2000.0, 2000.0)
         self.grade.setDecimals(3)
-        self.grade.setSuffix(" per mille")
-        form.addRow("Grade", self.grade)
+        self.grade.setSuffix(_tr(" per mille"))
+        form.addRow(_tr("Grade"), self.grade)
         box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         box.accepted.connect(self.accept)
@@ -103,7 +105,7 @@ class ProfileTableDialog(QtWidgets.QDialog):
         self._loading = False
         self._applying = False
         self._read_only = False
-        self.setWindowTitle("Table view - %s" % profile.Label)
+        self.setWindowTitle(_tr("Table view - %s") % profile.Label)
         self.resize(980, 560)
         self.setWindowFlag(Qt.Window, True)
 
@@ -111,8 +113,8 @@ class ProfileTableDialog(QtWidgets.QDialog):
         head = QtWidgets.QHBoxLayout()
         head.addWidget(QtWidgets.QLabel("<b>%s</b>" % profile.Label))
         head.addSpacing(16)
-        head.addWidget(QtWidgets.QLabel("Kind:"))
-        self._kind = QtWidgets.QComboBox()
+        head.addWidget(QtWidgets.QLabel(_tr("Kind:")))
+        self._kind = _combo()
         self._kind.addItems(list(G.KINDS))
         self._kind.currentTextChanged.connect(self._mark_dirty)
         head.addWidget(self._kind)
@@ -127,25 +129,25 @@ class ProfileTableDialog(QtWidgets.QDialog):
         self._pvi.itemChanged.connect(self._on_item_changed)
         self._pvi.itemSelectionChanged.connect(self._on_selected)
         self._pvi.horizontalHeader().setStretchLastSection(True)
-        self._tabs.addTab(self._pvi, "PVI")
+        self._tabs.addTab(self._pvi, _tr("PVI"))
         self._el = QtWidgets.QTableWidget(0, len(ELEMENT_COLUMNS))
         self._el.setHorizontalHeaderLabels(_headers(ELEMENT_COLUMNS, (4, 5, 6, 9, 10)))
         self._el.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self._el.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self._el.horizontalHeader().setStretchLastSection(True)
-        self._tabs.addTab(self._el, "Elements")
+        self._tabs.addTab(self._el, _tr("Elements"))
         lay.addWidget(self._tabs, 1)
 
         row = QtWidgets.QHBoxLayout()
         self._buttons = []
         for text, tip, slot in (
-            ("Add row", "Add a PVI after the selected row (or at the end)", self.add_row),
-            ("Insert before", "Insert a PVI before the selected row", self.insert_row),
-            ("Delete", "Delete the selected rows (Del)", self.delete_rows),
-            ("Sort", "Sort by station (Function profiles)", self.sort_rows),
-            ("Up", "Move the selected row up (Polyline)", lambda: self.move_row(-1)),
-            ("Down", "Move the selected row down (Polyline)", lambda: self.move_row(1)),
-            ("Grade by length...", "Append a tangent: length and grade", self.grade_dialog),
+            (_tr("Add row"), _tr("Add a PVI after the selected row (or at the end)"), self.add_row),
+            (_tr("Insert before"), _tr("Insert a PVI before the selected row"), self.insert_row),
+            (_tr("Delete"), _tr("Delete the selected rows (Del)"), self.delete_rows),
+            (_tr("Sort"), _tr("Sort by station (Function profiles)"), self.sort_rows),
+            (_tr("Up"), _tr("Move the selected row up (Polyline)"), lambda: self.move_row(-1)),
+            (_tr("Down"), _tr("Move the selected row down (Polyline)"), lambda: self.move_row(1)),
+            (_tr("Grade by length..."), _tr("Append a tangent: length and grade"), self.grade_dialog),
         ):
             b = QtWidgets.QPushButton(text)
             b.setToolTip(tip)
@@ -162,7 +164,7 @@ class ProfileTableDialog(QtWidgets.QDialog):
         box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Apply
             | QtWidgets.QDialogButtonBox.Reset | QtWidgets.QDialogButtonBox.Close)
-        box.button(QtWidgets.QDialogButtonBox.Reset).setText("Revert")
+        box.button(QtWidgets.QDialogButtonBox.Reset).setText(_tr("Revert"))
         box.button(QtWidgets.QDialogButtonBox.Apply).clicked.connect(self.apply)
         box.button(QtWidgets.QDialogButtonBox.Reset).clicked.connect(self.load)
         box.accepted.connect(self._ok)
@@ -205,7 +207,7 @@ class ProfileTableDialog(QtWidgets.QDialog):
         self._loading = True
         self._kind.setCurrentText(obj.ProfileKind)
         self._loading = False
-        reason = "The profile has breaks (deleted figures) - the table is read only." \
+        reason = _tr("The profile has breaks (deleted figures) - the table is read only.") \
             if self._gaps() else ""
         self._read_only = bool(reason)
         for b in self._buttons:
@@ -233,7 +235,7 @@ class ProfileTableDialog(QtWidgets.QDialog):
         self._fill_pvi()
         chain = self._chain()
         self._fill_elements(chain)
-        self._info.setText("   %d PVI   |   %d elements" % (len(self._rows), len(chain)))
+        self._info.setText(_tr("   %d PVI   |   %d elements") % (len(self._rows), len(chain)))
 
     def _fill_pvi(self):
         self._loading = True
@@ -287,9 +289,9 @@ class ProfileTableDialog(QtWidgets.QDialog):
         t = self._pvi
         box = t.cellWidget(i, 3)
         if box is None:
-            box = QtWidgets.QComboBox()
+            box = _combo()
             box.addItems(list(PT.CURVE_KINDS))
-            box.currentTextChanged.connect(lambda text, box=box: self._on_curve_changed(box, text))
+            box.currentTextChanged.connect(lambda _t, box=box: self._on_curve_changed(box, box.currentText()))
             t.setCellWidget(i, 3, box)
         box.blockSignals(True)
         box.setCurrentText(r["curve"])
@@ -334,13 +336,13 @@ class ProfileTableDialog(QtWidgets.QDialog):
     # ------------------------------------------------------------------
     def _set_dirty(self, on):
         self._dirty = bool(on)
-        self.setWindowTitle("Table view - %s%s" % (self._obj.Label, " *" if on else ""))
+        self.setWindowTitle(_tr("Table view - %s%s") % (self._obj.Label, " *" if on else ""))
 
     def _mark_dirty(self, *_):
         if not self._loading:
             self._set_dirty(True)
-            self._status.setText("Edited - press Apply to rebuild the profile "
-                                 "(the element list shows the last applied state).")
+            self._status.setText(_tr("Edited - press Apply to rebuild the profile "
+                                 "(the element list shows the last applied state)."))
             self._status.setStyleSheet("color: #666;")
 
     def _on_item_changed(self, item):
@@ -357,7 +359,7 @@ class ProfileTableDialog(QtWidgets.QDialog):
                 raise ValueError
         except ValueError:
             item.setBackground(QtGui.QBrush(_BAD))
-            self._status.setText("Row %d: '%s' is not a number." % (i, item.text()))
+            self._status.setText(_tr("Row %d: '%s' is not a number.") % (i, item.text()))
             self._status.setStyleSheet("color: #a00;")
             return
         import InfraUnits as U
@@ -420,8 +422,8 @@ class ProfileTableDialog(QtWidgets.QDialog):
         if len(sel) != 1:
             return
         if self._kind.currentText() == G.KIND_FUNCTION:
-            self._status.setText("A Function profile keeps its PVI in station order - "
-                                 "switch to Polyline to reorder.")
+            self._status.setText(_tr("A Function profile keeps its PVI in station order - "
+                                 "switch to Polyline to reorder."))
             return
         i = sel[0]
         j = i + delta
@@ -436,7 +438,7 @@ class ProfileTableDialog(QtWidgets.QDialog):
         try:
             self._rows = PT.append_grade(self._rows, dlg.length.value(), dlg.grade.value())
         except ValueError as e:
-            QtWidgets.QMessageBox.warning(self, "Grade", str(e))
+            QtWidgets.QMessageBox.warning(self, _tr("Grade"), str(e))
             return
         self._reload_rows(len(self._rows) - 1)
         self.apply()
@@ -448,7 +450,7 @@ class ProfileTableDialog(QtWidgets.QDialog):
         kind = self._kind.currentText()
         problems = PT.validate_rows(self._rows, kind)
         if problems:
-            QtWidgets.QMessageBox.warning(self, "Table view", "\n".join(problems))
+            QtWidgets.QMessageBox.warning(self, _tr("Table view"), "\n".join(problems))
             return False
         pts, curves = PT.rows_to_model(self._rows)
         obj = self._obj
@@ -467,7 +469,7 @@ class ProfileTableDialog(QtWidgets.QDialog):
             self._status.setText("\n".join(notes))
             self._status.setStyleSheet("color: #a60;")
         else:
-            self._status.setText("Applied.")
+            self._status.setText(_tr("Applied."))
             self._status.setStyleSheet("color: #070;")
         return True
 
@@ -499,7 +501,7 @@ class ProfileTableDialog(QtWidgets.QDialog):
     def closeEvent(self, event):
         if self._dirty:
             ans = QtWidgets.QMessageBox.question(
-                self, "Table view", "Apply the changes to '%s'?" % self._obj.Label,
+                self, _tr("Table view"), _tr("Apply the changes to '%s'?") % self._obj.Label,
                 QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No
                 | QtWidgets.QMessageBox.Cancel, QtWidgets.QMessageBox.Yes)
             if ans == QtWidgets.QMessageBox.Cancel:

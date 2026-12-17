@@ -6,6 +6,7 @@
 # section and the section actions. It only emits signals; SectionView /
 # SectionEditMode act on them.
 
+from InfraI18n import tr as _tr
 from PySide2 import QtWidgets, QtCore, QtGui
 from PySide2.QtCore import Qt
 
@@ -77,7 +78,7 @@ class SectionToolPanel(QtWidgets.QWidget):
         self.set_tool(ST_NONE if self._tool == tool else tool)
 
     def set_section_name(self, text):
-        self._title.setText(text or "No section")
+        self._title.setText(text or _tr("No section"))
 
     def set_figures(self, figures, selected=None):
         """Fill the list of the figures (dicts of SectionModel)."""
@@ -111,18 +112,18 @@ class SectionToolPanel(QtWidgets.QWidget):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(10)
 
-        box = QtWidgets.QGroupBox("Figure")
+        box = QtWidgets.QGroupBox(_tr("Figure"))
         grid = QtWidgets.QGridLayout(box)
         grid.setHorizontalSpacing(6)
         self._group = QtWidgets.QButtonGroup(self)
         self._group.setExclusive(False)
         self._buttons = {}
         tools = (
-            (ST_POLYLINE, "Polyline: click points; right click / Esc ends it. "
-                          "Shift = horizontal / vertical segments"),
-            (ST_POLYGON, "Polygon: a closed filled outline"),
-            (ST_RECT, "Rectangle: click two opposite corners"),
-            (ST_DELETE, "Delete a figure: click it"),
+            (ST_POLYLINE, _tr("Polyline: click points; right click / Esc ends it. "
+                          "Shift = horizontal / vertical segments")),
+            (ST_POLYGON, _tr("Polygon: a closed filled outline")),
+            (ST_RECT, _tr("Rectangle: click two opposite corners")),
+            (ST_DELETE, _tr("Delete a figure: click it")),
         )
         for i, (tool, tip) in enumerate(tools):
             b = QtWidgets.QToolButton()
@@ -138,30 +139,30 @@ class SectionToolPanel(QtWidgets.QWidget):
         self._buttons[ST_POLYLINE].setChecked(True)
         root.addWidget(box)
 
-        sbox = QtWidgets.QGroupBox("Section")
+        sbox = QtWidgets.QGroupBox(_tr("Section"))
         sv = QtWidgets.QVBoxLayout(sbox)
         sv.setSpacing(8)
-        self._title = QtWidgets.QLabel("No section")
+        self._title = QtWidgets.QLabel(_tr("No section"))
         self._title.setStyleSheet("font-weight: bold;")
         sv.addWidget(self._title)
         self._list = QtWidgets.QListWidget()
         self._list.setMaximumHeight(120)
-        self._list.setToolTip("The figures drawn in this section")
+        self._list.setToolTip(_tr("The figures drawn in this section"))
         self._list.currentItemChanged.connect(self._on_list)
         sv.addWidget(self._list)
         for action, text, tip in (
-            ("bounds", "Boundaries and station...",
-             "Station, skew angle and the boundaries of the section "
-             "(left, right, lower, upper)"),
-            ("style", "Display settings...",
-             "How the section looks on the Plan and the Profile View: line, "
-             "head symbols, label, extent"),
-            ("extrude", "Extrude along alignment...",
-             "Make a solid by pulling the selected figure along the alignment "
-             "and its profile"),
-            ("rename", "Rename...", "Name of the section"),
-            ("delete_section", "Delete section",
-             "Delete this section and the figures drawn in it"),
+            ("bounds", _tr("Boundaries and station..."),
+             _tr("Station, skew angle and the boundaries of the section "
+             "(left, right, lower, upper)")),
+            ("style", _tr("Display settings..."),
+             _tr("How the section looks on the Plan and the Profile View: line, "
+             "head symbols, label, extent")),
+            ("extrude", _tr("Extrude along alignment..."),
+             _tr("Make a solid by pulling the selected figure along the alignment "
+             "and its profile")),
+            ("rename", _tr("Rename..."), _tr("Name of the section")),
+            ("delete_section", _tr("Delete section"),
+             _tr("Delete this section and the figures drawn in it")),
         ):
             b = QtWidgets.QPushButton(text)
             b.setToolTip(tip)

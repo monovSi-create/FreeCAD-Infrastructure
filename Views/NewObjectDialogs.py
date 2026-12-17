@@ -6,6 +6,8 @@
 # profile kind, initial elevation). A default name is proposed
 # ("Alignment 2", "Profile 3", ...); an empty name falls back to it.
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import FreeCAD as App
 
 from PySide2 import QtWidgets
@@ -34,19 +36,19 @@ class NewAlignmentDialog(QtWidgets.QDialog):
 
     def __init__(self, doc=None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("New Alignment")
+        self.setWindowTitle(_tr("New Alignment"))
         self.setMinimumWidth(300)
         self._default = default_label(doc or App.ActiveDocument, "Alignment", _is_alignment)
         form = QtWidgets.QFormLayout(self)
         self.name = QtWidgets.QLineEdit(self._default)
         self.name.selectAll()
-        form.addRow("Name", self.name)
-        self.type = QtWidgets.QComboBox()
+        form.addRow(_tr("Name"), self.name)
+        self.type = _combo()
         self.type.addItems(["Alignment", "Structure"])
         self.type.setToolTip(
-            "Alignment - main road axis with independent stationing\n"
-            "Structure - secondary axis referenced to a parent Alignment")
-        form.addRow("Axis type", self.type)
+            _tr("Alignment - main road axis with independent stationing\n"
+            "Structure - secondary axis referenced to a parent Alignment"))
+        form.addRow(_tr("Axis type"), self.type)
         box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         box.accepted.connect(self.accept)
@@ -63,28 +65,28 @@ class NewProfileDialog(QtWidgets.QDialog):
 
     def __init__(self, alignment=None, with_elevation=False, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("New Profile")
+        self.setWindowTitle(_tr("New Profile"))
         self.setMinimumWidth(320)
         doc = alignment.Document if alignment is not None else App.ActiveDocument
         self._default = default_label(doc, "Profile", _is_profile)
         form = QtWidgets.QFormLayout(self)
         if alignment is not None:
-            form.addRow(QtWidgets.QLabel("Alignment: <b>%s</b>" % alignment.Label))
+            form.addRow(QtWidgets.QLabel(_tr("Alignment: <b>%s</b>") % alignment.Label))
         self.name = QtWidgets.QLineEdit(self._default)
         self.name.selectAll()
-        form.addRow("Name", self.name)
-        self.kind = QtWidgets.QComboBox()
+        form.addRow(_tr("Name"), self.name)
+        self.kind = _combo()
         self.kind.addItems(["Function", "Polyline"])
-        self.kind.setToolTip("Function: z = f(s), vertical jumps allowed.\n"
-                             "Polyline: any layout in the plane (may loop).")
-        form.addRow("Kind", self.kind)
+        self.kind.setToolTip(_tr("Function: z = f(s), vertical jumps allowed.\n"
+                             "Polyline: any layout in the plane (may loop)."))
+        form.addRow(_tr("Kind"), self.kind)
         self.elev = None
         if with_elevation:
             self.elev = LengthSpin()
             self.elev.setRange(-10000.0, 10000.0)
             self.elev.setDecimals(3)
-            self.elev.setSuffix(" m")
-            form.addRow("Initial elevation", self.elev)
+            self.elev.setSuffix(_tr(" m"))
+            form.addRow(_tr("Initial elevation"), self.elev)
         box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         box.accepted.connect(self.accept)

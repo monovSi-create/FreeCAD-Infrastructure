@@ -11,6 +11,7 @@
 #
 # Also contains AlignmentInteractiveHandler for 3D view point input (fallback).
 
+from InfraI18n import tr as _tr
 import os
 import FreeCAD as App
 import FreeCADGui as Gui
@@ -129,10 +130,10 @@ class Cmd_CreateAlignment_Interactive:
     def GetResources(self):
         return {
             "Pixmap":   os.path.join(_icons_dir(), "create_alignment.svg"),
-            "MenuText": "Create Alignment (Interactive)",
+            "MenuText": _tr("Create Alignment (Interactive)"),
             "ToolTip":  (
-                "Create alignment by clicking points in Plan View.\n"
-                "LMB = add point | RMB/ESC = finish"
+                _tr("Create alignment by clicking points in Plan View.\n"
+                "LMB = add point | RMB/ESC = finish")
             ),
             "Accel": "A, I",
         }
@@ -187,10 +188,10 @@ class Cmd_CreateAlignment_FromSelection:
     def GetResources(self):
         return {
             "Pixmap":   os.path.join(_icons_dir(), "create_alignment_sel.svg"),
-            "MenuText": "Create Alignment (From Selection)",
+            "MenuText": _tr("Create Alignment (From Selection)"),
             "ToolTip":  (
-                "Create alignment from selected objects.\n"
-                "Select Draft lines, Sketch, or Part edges first."
+                _tr("Create alignment from selected objects.\n"
+                "Select Draft lines, Sketch, or Part edges first.")
             ),
             "Accel": "A, S",
         }
@@ -274,8 +275,8 @@ class Cmd_EditAlignment:
     def GetResources(self):
         return {
             "Pixmap":   os.path.join(_icons_dir(), "create_alignment.svg"),
-            "MenuText": "Edit Alignment",
-            "ToolTip":  "Edit the selected alignment in the Plan View",
+            "MenuText": _tr("Edit Alignment"),
+            "ToolTip":  _tr("Edit the selected alignment in the Plan View"),
         }
 
     def IsActive(self):
@@ -296,11 +297,11 @@ class Cmd_OffsetAlignment:
     def GetResources(self):
         return {
             "Pixmap":   os.path.join(_icons_dir(), "create_alignment_sel.svg"),
-            "MenuText": "Offset Alignment...",
+            "MenuText": _tr("Offset Alignment..."),
             "ToolTip":  (
-                "Create an alignment derived from the selected one: offset "
+                _tr("Create an alignment derived from the selected one: offset "
                 "for the whole length, from / up to a station, or between "
-                "stations. It follows the parent until detached."
+                "stations. It follows the parent until detached.")
             ),
         }
 
@@ -327,11 +328,11 @@ class Cmd_DetachAlignment:
     def GetResources(self):
         return {
             "Pixmap":   os.path.join(_icons_dir(), "alignment_structure.svg"),
-            "MenuText": "Detach from Parent...",
+            "MenuText": _tr("Detach from Parent..."),
             "ToolTip":  (
-                "Freeze parts of an offset alignment so that editing the "
+                _tr("Freeze parts of an offset alignment so that editing the "
                 "parent no longer moves them (from / to a station, ranges, "
-                "or the whole alignment)."
+                "or the whole alignment).")
             ),
         }
 

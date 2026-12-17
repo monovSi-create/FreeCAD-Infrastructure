@@ -12,6 +12,7 @@
 # Each layout is a QSplitter containing the view widgets.
 # The manager tracks open views so they share the same ViewSyncBus.
 
+from InfraI18n import tr as _tr
 import FreeCAD as App
 import FreeCADGui as Gui
 
@@ -105,12 +106,12 @@ class ViewLayoutManager:
         mdi = _get_mdi_area()
         if mdi is not None:
             sub = mdi.addSubWindow(widget)
-            sub.setWindowTitle("Infrastructure - %s" % layout_key)
+            sub.setWindowTitle(_tr("Infrastructure - %s") % layout_key)
             sub.show()
             widget.show()
         else:
             # Fallback: standalone window
-            widget.setWindowTitle("Infrastructure - %s" % layout_key)
+            widget.setWindowTitle(_tr("Infrastructure - %s") % layout_key)
             widget.resize(1200, 800)
             widget.show()
 
@@ -259,8 +260,8 @@ class ViewLayoutManager:
     def _make_quad(self, alignment):
         """
         2x2 grid of all four views:
-            [ Plan    | Profile ]
-            [ Section | 3D      ]
+            [ Plan    | Section ]
+            [ Profile | 3D      ]
         """
         from PySide2 import QtWidgets, QtCore
 
@@ -268,11 +269,11 @@ class ViewLayoutManager:
 
         top = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         top.addWidget(_make_view_widget("plan",    alignment))
-        top.addWidget(_make_view_widget("profile", alignment))
+        top.addWidget(_make_view_widget("section", alignment))
         top.setSizes([500, 500])
 
         bottom = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
-        bottom.addWidget(_make_view_widget("section", alignment))
+        bottom.addWidget(_make_view_widget("profile", alignment))
         bottom.addWidget(_make_view_widget("3d",      alignment))
         bottom.setSizes([500, 500])
 
@@ -357,7 +358,7 @@ def _make_3d_placeholder(alignment):
     Full 3D view implementation in View3D.py.
     """
     from PySide2 import QtWidgets
-    label = QtWidgets.QLabel("3D View\n(uses FreeCAD native viewport)")
+    label = QtWidgets.QLabel(_tr("3D View\n(uses FreeCAD native viewport)"))
     label.setAlignment(__import__("PySide2.QtCore", fromlist=["Qt"]).Qt.AlignCenter)
     label.setStyleSheet("background: #1a1a2e; color: #aaaacc; font-size: 14px;")
     return label

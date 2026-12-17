@@ -7,6 +7,7 @@
 # choice makes that alignment the active one (the bus event drives the view).
 # Same look as CoordSystems.CoordSystemSelector.
 
+from InfraI18n import tr as _tr
 from PySide2 import QtWidgets
 
 
@@ -29,7 +30,7 @@ class AxisSelector(QtWidgets.QToolButton):
         super().__init__(parent)
         self._view = view
         self.setPopupMode(QtWidgets.QToolButton.InstantPopup)
-        self.setToolTip("Axis shown in this view")
+        self.setToolTip(_tr("Axis shown in this view"))
         self.setStyleSheet(
             "QToolButton { border: 1px solid #aaa; border-radius: 3px; "
             "padding: 1px 14px 1px 6px; background: #fff; color: #333; "
@@ -46,7 +47,7 @@ class AxisSelector(QtWidgets.QToolButton):
     def refresh(self):
         try:
             a = getattr(self._view, "_alignment", None)
-            self.setText(a.Label if a is not None else "(no axis)")
+            self.setText(a.Label if a is not None else _tr("(no axis)"))
         except RuntimeError:
             pass
 
@@ -55,7 +56,7 @@ class AxisSelector(QtWidgets.QToolButton):
         cur = getattr(self._view, "_alignment", None)
         items = _alignments()
         if not items:
-            act = self._menu.addAction("(no alignments)")
+            act = self._menu.addAction(_tr("(no alignments)"))
             act.setEnabled(False)
             return
         for a in items:

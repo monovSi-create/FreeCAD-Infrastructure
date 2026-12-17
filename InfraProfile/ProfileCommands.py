@@ -11,6 +11,7 @@
 # Further PVI editing happens via console for now, and via the ProfileView
 # editor later.
 
+from InfraI18n import tr as _tr
 import os
 import FreeCAD as App
 import FreeCADGui as Gui
@@ -30,9 +31,9 @@ class Cmd_CreateProfile:
     def GetResources(self):
         return {
             "Pixmap":   os.path.join(_icons_dir(), "create_profile.svg"),
-            "MenuText": "Create Profile",
-            "ToolTip":  "Create a longitudinal profile on the selected axis.\n"
-                        "Select an InfraAlignment first.",
+            "MenuText": _tr("Create Profile"),
+            "ToolTip":  _tr("Create a longitudinal profile on the selected axis.\n"
+                        "Select an InfraAlignment first."),
             "Accel":    "P, C",
         }
 

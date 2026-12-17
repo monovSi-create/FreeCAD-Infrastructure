@@ -20,6 +20,8 @@
 # Layout (like the Profile View): mode tabs Preview / Edit section, toolbar,
 # left tool panel (Edit mode), the graphics view, status bar.
 
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
 import math
 import FreeCAD as App
 import FreeCADGui as Gui
@@ -65,7 +67,9 @@ class SectionView(QtWidgets.QWidget):
 
     def __init__(self, alignment=None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Section View")
+        from Views.Widgets import guard_delete_keys
+        guard_delete_keys(self)
+        self.setWindowTitle(_tr("Section View"))
         self.setMinimumSize(400, 300)
 
         self._alignment = alignment
@@ -130,7 +134,7 @@ class SectionView(QtWidgets.QWidget):
         row.addWidget(self._view, 1)
         layout.addLayout(row, 1)
 
-        self._status = QtWidgets.QLabel("  n: --  z: --")
+        self._status = QtWidgets.QLabel(_tr("  n: --  z: --"))
         self._status.setFixedHeight(22)
         self._status.setStyleSheet(
             "background: #f0f0f0; color: #444; font-size: 11px; "
@@ -147,13 +151,13 @@ class SectionView(QtWidgets.QWidget):
         row.setSpacing(8)
         self._tabs = QtWidgets.QTabBar()
         self._tabs.setDrawBase(False)
-        self._tabs.addTab("Preview")
-        self._tabs.addTab("Edit section")
-        self._tabs.setToolTip("Preview: look at any station (analysis only).\n"
-                              "Edit section: draw inside a defined section.")
+        self._tabs.addTab(_tr("Preview"))
+        self._tabs.addTab(_tr("Edit section"))
+        self._tabs.setToolTip(_tr("Preview: look at any station (analysis only).\n"
+                              "Edit section: draw inside a defined section."))
         self._tabs.currentChanged.connect(lambda i: self.set_editing(i == 1))
         row.addWidget(self._tabs)
-        self._lbl_mode = QtWidgets.QLabel("Mode: PREVIEW")
+        self._lbl_mode = QtWidgets.QLabel(_tr("Mode: PREVIEW"))
         self._lbl_mode.setStyleSheet("color: #333; font-size: 11px; font-weight: bold;")
         row.addWidget(self._lbl_mode, 1)
         return bar
@@ -165,24 +169,24 @@ class SectionView(QtWidgets.QWidget):
         tb.setStyleSheet("QToolBar { border-bottom: 1px solid #ddd; }")
 
         from Views.CoordSystems import CoordSystemSelector
-        tb.addWidget(QtWidgets.QLabel(" CS: "))
+        tb.addWidget(QtWidgets.QLabel(_tr(" CS: ")))
         self._cs_selector = CoordSystemSelector(self)
         tb.addWidget(self._cs_selector)
         tb.addSeparator()
 
-        act_prev = QtWidgets.QAction("< Prev", self)
-        act_prev.setToolTip("Previous defined section (before the current station)")
+        act_prev = QtWidgets.QAction(_tr("< Prev"), self)
+        act_prev.setToolTip(_tr("Previous defined section (before the current station)"))
         act_prev.triggered.connect(self._go_prev)
         tb.addAction(act_prev)
 
-        tb.addWidget(QtWidgets.QLabel(" Station: "))
+        tb.addWidget(QtWidgets.QLabel(_tr(" Station: ")))
         self._spin_station = LengthSpin()
         self._spin_station.setDecimals(2)
         self._spin_station.setRange(-1e7, 1e8)
         self._spin_station.setFixedWidth(110)
         self._spin_station.setToolTip(
-            "Station of the section (absolute). In Preview mode it moves the "
-            "preview; with a defined section it moves the section.")
+            _tr("Station of the section (absolute). In Preview mode it moves the "
+            "preview; with a defined section it moves the section."))
         self._spin_station.setKeyboardTracking(False)
         self._spin_station.valueChanged.connect(self._on_station_typed)
         tb.addWidget(self._spin_station)
@@ -191,41 +195,41 @@ class SectionView(QtWidgets.QWidget):
         self._lbl_station.setStyleSheet("font-weight: bold; color: #333;")
         tb.addWidget(self._lbl_station)
 
-        act_next = QtWidgets.QAction("Next >", self)
-        act_next.setToolTip("Next defined section (after the current station)")
+        act_next = QtWidgets.QAction(_tr("Next >"), self)
+        act_next.setToolTip(_tr("Next defined section (after the current station)"))
         act_next.triggered.connect(self._go_next)
         tb.addAction(act_next)
 
-        tb.addWidget(QtWidgets.QLabel("  Section: "))
-        self._combo = QtWidgets.QComboBox()
+        tb.addWidget(QtWidgets.QLabel(_tr("  Section: ")))
+        self._combo = _combo()
         self._combo.setMinimumWidth(130)
-        self._combo.setToolTip("Preview, or one of the defined sections")
+        self._combo.setToolTip(_tr("Preview, or one of the defined sections"))
         self._combo.activated.connect(self._on_combo)
         tb.addWidget(self._combo)
 
-        self._act_create = QtWidgets.QAction("Create cross section", self)
+        self._act_create = QtWidgets.QAction(_tr("Create cross section"), self)
         self._act_create.setToolTip(
-            "Make a defined section at the station in the field: it remembers "
+            _tr("Make a defined section at the station in the field: it remembers "
             "the figures drawn in it, can be extruded along the alignment and "
-            "is shown on the plan and the profile")
+            "is shown on the plan and the profile"))
         self._act_create.triggered.connect(self.create_section)
         tb.addAction(self._act_create)
 
         tb.addSeparator()
 
-        act_fit = QtWidgets.QAction("Fit All", self)
+        act_fit = QtWidgets.QAction(_tr("Fit All"), self)
         act_fit.setShortcut("F")
         act_fit.triggered.connect(self._fit_all)
         tb.addAction(act_fit)
-        act_zi = QtWidgets.QAction("Zoom +", self)
+        act_zi = QtWidgets.QAction(_tr("Zoom +"), self)
         act_zi.triggered.connect(lambda: self._scale.wheel_zoom(self._view, 1.25))
         tb.addAction(act_zi)
-        act_zo = QtWidgets.QAction("Zoom -", self)
+        act_zo = QtWidgets.QAction(_tr("Zoom -"), self)
         act_zo.triggered.connect(lambda: self._scale.wheel_zoom(self._view, 0.8))
         tb.addAction(act_zo)
 
         tb.addSeparator()
-        tb.addWidget(QtWidgets.QLabel("  V.Exag: "))
+        tb.addWidget(QtWidgets.QLabel(_tr("  V.Exag: ")))
         self._spin_vexag = QtWidgets.QDoubleSpinBox()
         self._spin_vexag.setRange(1.0, 50.0)
         self._spin_vexag.setValue(1.0)
@@ -235,17 +239,17 @@ class SectionView(QtWidgets.QWidget):
         tb.addWidget(self._spin_vexag)
 
         tb.addSeparator()
-        self._act_grid = QtWidgets.QAction("Grid", self)
+        self._act_grid = QtWidgets.QAction(_tr("Grid"), self)
         self._act_grid.setCheckable(True)
         self._act_grid.setChecked(True)
         self._act_grid.toggled.connect(lambda v: self._view.set_grid(v))
         tb.addAction(self._act_grid)
-        self._act_zr = QtWidgets.QAction("Elevations", self)
+        self._act_zr = QtWidgets.QAction(_tr("Elevations"), self)
         self._act_zr.setCheckable(True)
         self._act_zr.setChecked(True)
         self._act_zr.toggled.connect(lambda v: self._view.set_elevation_labels(v))
         tb.addAction(self._act_zr)
-        self._act_nr = QtWidgets.QAction("Offsets", self)
+        self._act_nr = QtWidgets.QAction(_tr("Offsets"), self)
         self._act_nr.setCheckable(True)
         self._act_nr.setChecked(True)
         self._act_nr.toggled.connect(lambda v: self._view.set_offset_labels(v))
@@ -266,6 +270,7 @@ class SectionView(QtWidgets.QWidget):
         bus.subscribe("object_added", self._on_objects_changed, self)
         bus.subscribe("object_removed", self._on_objects_changed, self)
         bus.subscribe("view_reset", self._on_view_reset, self)
+        bus.subscribe("model_changed", self._on_model_changed, self)
 
     def closeEvent(self, event):
         from Views.ViewSyncBus import get_bus
@@ -322,6 +327,16 @@ class SectionView(QtWidgets.QWidget):
                 self._section = None
                 self._set_editing_flag(False)
                 self._refresh_scene()
+
+    def _on_model_changed(self, event):
+        """A shape or its visibility changed: cut again, once."""
+        t = getattr(self, "_model_timer", None)
+        if t is None:
+            t = self._model_timer = QtCore.QTimer(self)
+            t.setSingleShot(True)
+            t.setInterval(300)
+            t.timeout.connect(self._refresh_scene)
+        t.start()
 
     def _on_view_reset(self, event):
         self._reload_sections()
@@ -482,15 +497,15 @@ class SectionView(QtWidgets.QWidget):
         self._tabs.blockSignals(True)
         self._tabs.setCurrentIndex(1 if on else 0)
         self._tabs.blockSignals(False)
-        self._lbl_mode.setText("Mode: EDIT SECTION" if on else
-                               ("Mode: SECTION (view)" if self._section is not None else "Mode: PREVIEW"))
+        self._lbl_mode.setText(_tr("Mode: EDIT SECTION") if on else
+                               (_tr("Mode: SECTION (view)") if self._section is not None else _tr("Mode: PREVIEW")))
         self._panel.set_section_name(self._section.Label if self._section is not None else "")
         self._edit.rebuild_overlay()
 
     def set_editing(self, on):
         if on and self._section is None:
-            self._status.setText("Preview is only for analysis. Create a cross section "
-                                 "(button on the toolbar) to draw inside it.")
+            self._status.setText(_tr("Preview is only for analysis. Create a cross section "
+                                 "(button on the toolbar) to draw inside it."))
             self._tabs.blockSignals(True)
             self._tabs.setCurrentIndex(0)
             self._tabs.blockSignals(False)
@@ -511,7 +526,7 @@ class SectionView(QtWidgets.QWidget):
         get_bus().set_active_section(sec, source=self)
         self._set_section(sec)
         self.set_editing(True)
-        self._status.setText("Created '%s'. Draw inside it with the tools on the left." % sec.Label)
+        self._status.setText(_tr("Created '%s'. Draw inside it with the tools on the left.") % sec.Label)
         return sec
 
     def _on_combo(self, index):
@@ -591,7 +606,7 @@ class SectionView(QtWidgets.QWidget):
         elif action == "extrude":
             self.open_extrude_dialog()
         elif action == "rename":
-            text, ok = QtWidgets.QInputDialog.getText(self, "Rename section", "Name:",
+            text, ok = QtWidgets.QInputDialog.getText(self, _tr("Rename section"), _tr("Name:"),
                                                       text=self._section.Label)
             if ok and text.strip():
                 self._section.Label = text.strip()
@@ -600,8 +615,8 @@ class SectionView(QtWidgets.QWidget):
                 self._refresh_scene()
         elif action == "delete_section":
             ans = QtWidgets.QMessageBox.question(
-                self, "Delete section",
-                "Delete '%s' and the figures drawn in it?" % self._section.Label,
+                self, _tr("Delete section"),
+                _tr("Delete '%s' and the figures drawn in it?") % self._section.Label,
                 QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
             if ans == QtWidgets.QMessageBox.Yes:
                 self.delete_section()
@@ -640,7 +655,7 @@ class SectionView(QtWidgets.QWidget):
         """Create a body from the selected figures (or all of them)."""
         from Views.SolidDialogs import open_create_body
         if self._section is None:
-            self._status.setText("Make a defined section first (Create cross section).")
+            self._status.setText(_tr("Make a defined section first (Create cross section)."))
             return None
         sel = list(self._edit.selected()) if self._edit is not None else []
         return open_create_body(self._alignment, section=self._section,
@@ -648,11 +663,30 @@ class SectionView(QtWidgets.QWidget):
                                 section_view=self, parent=self)
 
     # -- picking an offset with the mouse -----------------------------------
-    def pick_offset(self, callback, prompt="Pick the offset of the axis"):
+    def start_place_block(self, blk, alignment, doc=None, source=None, copy=False):
+        """Insert block instances in the section (offset + elevation at the
+        station of the section)."""
+        from Views.BlockPlacement import PlacementSession
+        self._end_place(None)
+        cm_start = float(getattr(alignment, "StartStation", 0.0))
+        local = float(self._spin_station.value()) - cm_start
+        session = PlacementSession("section", blk, alignment, self._view,
+                                   doc or App.ActiveDocument, section_station=local,
+                                   finished=self._end_place, source=source, copy=copy)
+        self._view._place = session
+        self._view.setCursor(Qt.CrossCursor)
+        self._view.setFocus(Qt.OtherFocusReason)
+        return session
+
+    def _end_place(self, count):
+        self._view._place = None
+        self._view.setCursor(Qt.ArrowCursor)
+
+    def pick_offset(self, callback, prompt=_tr("Pick the offset of the axis")):
         """The next click gives callback(n) (n = offset, + right); a dashed
         vertical line follows the mouse. Esc / RMB gives callback(None)."""
         self._view.begin_offset_pick(callback)
-        self._status.setText(prompt + " (click, Esc = cancel)")
+        self._status.setText(prompt + _tr(" (click, Esc = cancel)"))
         self._view.setFocus(Qt.OtherFocusReason)
 
     def show_offset_line(self, n):
@@ -736,7 +770,7 @@ class SectionView(QtWidgets.QWidget):
             pk = ""
         if self._section is not None:
             return "%s   %s" % (self._section.Label, pk)
-        return "Preview   %s" % pk
+        return _tr("Preview   %s") % pk
 
     # -------------------------------------------------------------------------
     #  View
@@ -863,7 +897,7 @@ class SectionScene(QtWidgets.QGraphicsScene):
         self._layer_grid.setVisible(self._show_grid)
 
         if alignment is None:
-            self._text("No alignment loaded. Select an InfraAlignment.", 0, 0)
+            self._text(_tr("No alignment loaded. Select an InfraAlignment."), 0, 0)
             return
         wl, wr, z0, z1 = state["bounds"]
         if state["defined"]:
@@ -948,7 +982,7 @@ class SectionScene(QtWidgets.QGraphicsScene):
             ring.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations, True)
             ring.setPos(n, -z * e)
             ring.setZValue(16)
-            ring.setToolTip("%s  n=%.3f  z=%.3f" % (label, n, z))
+            ring.setToolTip(_tr("%s  n=%.3f  z=%.3f") % (label, n, z))
             dot = self.addEllipse(-1.5, -1.5, 3.0, 3.0, QPen(Qt.NoPen), QBrush(COLOR_CUT))
             dot.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations, True)
             dot.setPos(n, -z * e)
@@ -1223,6 +1257,11 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
             owner._activated()
 
     def keyPressEvent(self, event):
+        sess = getattr(self, "_place", None)
+        if sess is not None:
+            sess.on_key(event)
+            event.accept()
+            return
         if getattr(self, "_pick_cb", None) is not None and event.key() == Qt.Key_Escape:
             self._end_pick(None)
             event.accept()
@@ -1234,6 +1273,14 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
         super().keyPressEvent(event)
 
     def mousePressEvent(self, event):
+        sess = getattr(self, "_place", None)
+        if sess is not None and event.button() in (Qt.LeftButton, Qt.RightButton):
+            if event.button() == Qt.LeftButton:
+                sess.on_click()
+            else:
+                sess.finish()
+            event.accept()
+            return
         if getattr(self, "_pick_cb", None) is not None and event.button() in (Qt.LeftButton, Qt.RightButton):
             self._end_pick(self.mapToScene(event.pos()).x() if event.button() == Qt.LeftButton else None)
             event.accept()
@@ -1309,6 +1356,9 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
             self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - delta.x())
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - delta.y())
         pt = self.mapToScene(event.pos())
+        sess = getattr(self, "_place", None)
+        if sess is not None:
+            sess.move(event.pos(), n=pt.x(), z=-pt.y() / self.parent()._vexag())
         if getattr(self, "_pick_cb", None) is not None:
             self._hover_n = pt.x()
             self.viewport().update()

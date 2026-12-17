@@ -5,7 +5,9 @@
 #
 # FreeCAD already has an excellent 3D viewer, so we don't reinvent it.
 # This module:
-#   1. Embeds the native FreeCAD viewer inside our layout system
+#   1. Embeds the native FreeCAD viewer inside our layout system:
+#      a real 3D view of the document is created and moved out of the MDI
+#      area into this widget (navigation, selection, navi cube all work)
 #   2. Connects it to ViewSyncBus (selection sync, active section highlight)
 #   3. Adds a small toolbar with Infrastructure-specific camera presets:
 #      - Top (plan view camera)
@@ -14,6 +16,7 @@
 #      - Highlight active section plane
 #   4. Shows active section plane highlighted in 3D when section changes
 
+from InfraI18n import tr as _tr
 import FreeCAD as App
 import FreeCADGui as Gui
 
@@ -33,12 +36,16 @@ class View3D(QtWidgets.QWidget):
 
     def __init__(self, alignment=None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("3D View")
+        self.setWindowTitle(_tr("3D View"))
         self.setMinimumSize(300, 250)
 
         self._alignment      = alignment
         self._active_section = None
-        self._viewer_widget  = None
+        self._viewer_widget  = None   # native Gui::View3DInventor widget
+        self._view           = None   # its Python view object
+        self._view_doc       = None   # name of the document it shows
+        self._window         = None   # watched QMdiSubWindow
+        self._creating       = False  # view creation in progress
 
         self._build_ui()
         self._subscribe_bus()
@@ -57,28 +64,22 @@ class View3D(QtWidgets.QWidget):
 
         layout.addWidget(self._build_toolbar())
 
-        # Try to embed native FreeCAD 3D viewer
-        viewer = self._create_viewer()
-        if viewer is not None:
-            self._viewer_widget = viewer
-            layout.addWidget(viewer)
-        else:
-            # Fallback: placeholder
-            placeholder = QtWidgets.QLabel(
-                "3D View\n\nFreeCAD native viewport\n"
-                "(active in main window)"
-            )
-            placeholder.setAlignment(Qt.AlignCenter)
-            placeholder.setStyleSheet(
-                "background: #1e1e2e; color: #8888aa; font-size: 13px;"
-            )
-            layout.addWidget(placeholder)
+        # The native viewer is added here on first show (_ensure_viewer)
+        self._placeholder = QtWidgets.QLabel(_tr("3D View\n\nNo open document"))
+        self._placeholder.setAlignment(Qt.AlignCenter)
+        self._placeholder.setStyleSheet(
+            "background: #1e1e2e; color: #8888aa; font-size: 13px;"
+        )
+        self._viewer_layout = QtWidgets.QVBoxLayout()
+        self._viewer_layout.setContentsMargins(0, 0, 0, 0)
+        self._viewer_layout.addWidget(self._placeholder)
+        layout.addLayout(self._viewer_layout, 1)
 
         from Views.CoordSystems import install_tab_cycle
         install_tab_cycle(self)   # Tab = next coordinate system
 
         # Status bar
-        self._status = QtWidgets.QLabel("  3D View")
+        self._status = QtWidgets.QLabel(_tr("  3D View"))
         self._status.setFixedHeight(22)
         self._status.setStyleSheet(
             "background: #f0f0f0; color: #444; "
@@ -94,43 +95,43 @@ class View3D(QtWidgets.QWidget):
 
         # Current coordinate system (shared by all views; Tab = next)
         from Views.CoordSystems import CoordSystemSelector
-        tb.addWidget(QtWidgets.QLabel(" CS: "))
+        tb.addWidget(QtWidgets.QLabel(_tr(" CS: ")))
         self._cs_selector = CoordSystemSelector(self)
         tb.addWidget(self._cs_selector)
         tb.addSeparator()
 
         # Camera presets
-        act_top = QtWidgets.QAction("Top", self)
-        act_top.setToolTip("Top view (plan direction)")
+        act_top = QtWidgets.QAction(_tr("Top"), self)
+        act_top.setToolTip(_tr("Top view (plan direction)"))
         act_top.triggered.connect(self._cam_top)
         tb.addAction(act_top)
 
-        act_front = QtWidgets.QAction("Front", self)
-        act_front.setToolTip("Front view (profile direction)")
+        act_front = QtWidgets.QAction(_tr("Front"), self)
+        act_front.setToolTip(_tr("Front view (profile direction)"))
         act_front.triggered.connect(self._cam_front)
         tb.addAction(act_front)
 
-        act_iso = QtWidgets.QAction("Iso", self)
-        act_iso.setToolTip("Isometric view")
+        act_iso = QtWidgets.QAction(_tr("Iso"), self)
+        act_iso.setToolTip(_tr("Isometric view"))
         act_iso.triggered.connect(self._cam_iso)
         tb.addAction(act_iso)
 
         tb.addSeparator()
 
-        act_fit = QtWidgets.QAction("Fit All", self)
+        act_fit = QtWidgets.QAction(_tr("Fit All"), self)
         act_fit.setShortcut("F")
-        act_fit.setToolTip("Fit alignment in view")
+        act_fit.setToolTip(_tr("Fit alignment in view"))
         act_fit.triggered.connect(self._fit_all)
         tb.addAction(act_fit)
 
         tb.addSeparator()
 
         # Section highlight toggle
-        self._act_section = QtWidgets.QAction("Show Section", self)
+        self._act_section = QtWidgets.QAction(_tr("Show Section"), self)
         self._act_section.setCheckable(True)
         self._act_section.setChecked(True)
         self._act_section.setToolTip(
-            "Highlight active cross section plane in 3D"
+            _tr("Highlight active cross section plane in 3D")
         )
         self._act_section.toggled.connect(self._on_section_toggle)
         tb.addAction(self._act_section)
@@ -138,7 +139,7 @@ class View3D(QtWidgets.QWidget):
         tb.addSeparator()
 
         # Alignment info label
-        self._lbl_info = QtWidgets.QLabel("  No alignment  ")
+        self._lbl_info = QtWidgets.QLabel(_tr("  No alignment  "))
         self._lbl_info.setStyleSheet("color: #666; font-size: 11px;")
         tb.addWidget(self._lbl_info)
 
@@ -148,34 +149,135 @@ class View3D(QtWidgets.QWidget):
     #  Native viewer creation
     # -------------------------------------------------------------------------
 
-    def _create_viewer(self):
-        """
-        Try to create an embedded FreeCAD 3D viewer widget.
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._watch_window()
+        # deferred: creating a view inside a show event is not safe
+        QtCore.QTimer.singleShot(0, self._ensure_viewer)
 
-        FreeCAD provides Gui.createViewer() in newer versions.
-        Falls back gracefully if not available.
+    def _watch_window(self):
+        """Closing the MDI tab does not reach child widgets - watch it."""
+        parent = self.parentWidget()
+        while parent is not None and not isinstance(parent, QtWidgets.QMdiSubWindow):
+            parent = parent.parentWidget()
+        if parent is not None and parent is not self._window:
+            self._window = parent
+            parent.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if watched is self._window and event.type() == QtCore.QEvent.Close:
+            self._release_viewer()
+        return super().eventFilter(watched, event)
+
+    def _target_document(self):
+        """Name of the document to show: of the alignment, else the active one."""
+        try:
+            if self._alignment is not None:
+                return self._alignment.Document.Name
+        except (ReferenceError, RuntimeError):
+            self._alignment = None   # deleted object
+        doc = App.ActiveDocument
+        return doc.Name if doc is not None else None
+
+    def _viewer_alive(self):
+        if self._viewer_widget is None:
+            return False
+        try:
+            self._viewer_widget.objectName()
+            return True
+        except RuntimeError:         # closed together with its document
+            self._viewer_widget = None
+            self._view = None
+            self._view_doc = None
+            return False
+
+    def _ensure_viewer(self):
+        """Embed a 3D view of the target document (no-op if already there)."""
+        try:
+            # creating a view processes events: no re-entry
+            if self._creating or not self.isVisible():
+                return
+            name = self._target_document()
+            alive = self._viewer_alive()
+            if alive and name == self._view_doc:
+                return
+            if alive:
+                self._release_viewer()
+            self._creating = True
+            try:
+                created = name is not None and self._create_viewer(name)
+            finally:
+                self._creating = False
+            if not created:
+                self._placeholder.show()
+                return
+            self._placeholder.hide()
+            QtCore.QTimer.singleShot(100, self._first_fit)
+        except RuntimeError:
+            pass                     # this widget is already deleted
+
+    def _create_viewer(self, doc_name):
+        """
+        Create a new 3D view of the document and move it into this widget.
+
+        Gui.createViewer() is no use here: it opens an empty viewer that
+        shows no document.
         """
         try:
-            # Method 1: Gui.createViewer (FreeCAD 0.21+)
-            if hasattr(Gui, "createViewer"):
-                viewer = Gui.createViewer()
-                if viewer is not None:
-                    widget = viewer.getViewer().getWidget()
-                    return widget
-
-            # Method 2: Grab existing active view widget
             mdi = _get_mdi_area()
-            if mdi is not None:
-                active = mdi.activeSubWindow()
-                if active is not None:
-                    return None   # don't steal main window
+            if mdi is None:
+                return False
+            if App.ActiveDocument is None or App.ActiveDocument.Name != doc_name:
+                App.setActiveDocument(doc_name)
+            previous = mdi.activeSubWindow()
+            before = mdi.subWindowList()
+            states = [(w, w.windowState()) for w in before]
+            Gui.runCommand("Std_ViewCreate", 0)
+            added = [w for w in mdi.subWindowList() if w not in before]
+            if not added:
+                return False
+            sub = added[-1]
+            mdi.setActiveSubWindow(sub)
+            view = Gui.getDocument(doc_name).ActiveView
+            widget = sub.widget()
 
+            # take the view out of its MDI tab, drop the empty tab
+            sub.setWidget(None)
+            mdi.removeSubWindow(sub)
+            sub.deleteLater()
+            self._viewer_layout.addWidget(widget)
+            widget.show()
+            # the temporary tab un-maximized the other ones: put them back
+            for w, state in states:
+                w.setWindowState(state)
+            if previous is not None:
+                mdi.setActiveSubWindow(previous)
+
+            self._viewer_widget = widget
+            self._view = view
+            self._view_doc = doc_name
+            return True
         except Exception as e:
             App.Console.PrintWarning(
                 "[View3D] Could not create embedded viewer: %s\n" % str(e)
             )
+            return False
 
-        return None
+    def _release_viewer(self):
+        """Delete the embedded view (the document detaches it itself)."""
+        if not self._viewer_alive():
+            return
+        widget = self._viewer_widget
+        self._viewer_widget = None
+        self._view = None
+        self._view_doc = None
+        widget.hide()
+        widget.deleteLater()
+        self._placeholder.show()
+
+    def _first_fit(self):
+        self._cam_iso()
+        self._fit_all()
 
     # -------------------------------------------------------------------------
     #  Bus
@@ -191,6 +293,7 @@ class View3D(QtWidgets.QWidget):
         bus.subscribe("view_reset",        self._on_view_reset,        self)
 
     def closeEvent(self, event):
+        self._release_viewer()
         from Views.ViewSyncBus import get_bus
         get_bus().unsubscribe_all(self)
         super().closeEvent(event)
@@ -233,6 +336,7 @@ class View3D(QtWidgets.QWidget):
         self._alignment = alignment
         self._update_info_label()
         self._select_alignment_in_tree(alignment)
+        QtCore.QTimer.singleShot(0, self._ensure_viewer)
         QtCore.QTimer.singleShot(100, self._fit_all)
 
     def _select_alignment_in_tree(self, alignment):
@@ -246,36 +350,35 @@ class View3D(QtWidgets.QWidget):
     def _update_info_label(self):
         if self._alignment:
             self._lbl_info.setText(
-                "  %s  (%.1f m)  " % (
+                _tr("  %s  (%.1f m)  ") % (
                     self._alignment.Label,
                     float(self._alignment.TotalLength)
                 )
             )
         else:
-            self._lbl_info.setText("  No alignment  ")
+            self._lbl_info.setText(_tr("  No alignment  "))
 
     def _update_status(self, section):
         if section:
             self._status.setText(
-                "  Active section: %s  angle: %.1f deg" % (
+                _tr("  Active section: %s  angle: %.1f deg") % (
                     section.StationLabel,
                     float(section.Angle)
                 )
             )
         else:
-            self._status.setText("  3D View")
+            self._status.setText(_tr("  3D View"))
 
     # -------------------------------------------------------------------------
     #  Camera presets (operate on FreeCAD main 3D view)
     # -------------------------------------------------------------------------
 
     def _get_active_view(self):
-        """Return FreeCAD active 3D view or None."""
+        """Return the embedded 3D view or None."""
         try:
-            doc = Gui.ActiveDocument
-            if doc:
-                return doc.ActiveView
-        except Exception:
+            if self._viewer_alive():
+                return self._view
+        except RuntimeError:
             pass
         return None
 
@@ -283,42 +386,25 @@ class View3D(QtWidgets.QWidget):
         """Top view - looking down Z (plan direction)."""
         view = self._get_active_view()
         if view:
-            try:
-                view.viewTop()
-            except Exception:
-                Gui.runCommand("Std_ViewTop", 0)
+            view.viewTop()
 
     def _cam_front(self):
         """Front view - looking along Y (profile direction)."""
         view = self._get_active_view()
         if view:
-            try:
-                view.viewFront()
-            except Exception:
-                Gui.runCommand("Std_ViewFront", 0)
+            view.viewFront()
 
     def _cam_iso(self):
         """Isometric view."""
         view = self._get_active_view()
         if view:
-            try:
-                view.viewIsometric()
-            except Exception:
-                Gui.runCommand("Std_ViewIsometric", 0)
+            view.viewIsometric()
 
     def _fit_all(self):
         """Fit all objects in 3D view."""
-        try:
-            view = self._get_active_view()
-            if view:
-                view.fitAll()
-            else:
-                Gui.runCommand("Std_ViewFitAll", 0)
-        except Exception:
-            try:
-                Gui.runCommand("Std_ViewFitAll", 0)
-            except Exception:
-                pass
+        view = self._get_active_view()
+        if view:
+            view.fitAll()
 
     # -------------------------------------------------------------------------
     #  Section highlighting

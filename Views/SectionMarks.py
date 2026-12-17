@@ -11,6 +11,7 @@
 #
 # A mark's items carry setData(0, section name) so that clicks find them.
 
+from InfraI18n import tr as _tr
 import math
 
 import FreeCAD as App
@@ -217,7 +218,7 @@ class SectionInteraction:
         get_bus().publish(ViewEvent("section_preview_request", source=self.owner,
                                     alignment=al, station=local))
         try:
-            self.owner._status.setText("Section preview: %s" % _pk(al, local))
+            self.owner._status.setText(_tr("Section preview: %s") % _pk(al, local))
         except Exception:
             pass
 
@@ -231,7 +232,7 @@ class SectionInteraction:
             if b is not None:
                 self._bvalue = b
                 self.owner._scene.draw_drag_mark(sec, float(sec.Station), bounds=b)
-                self.owner._status.setText("Section '%s': left %.2f  right %.2f  z %.2f .. %.2f" % ((sec.Label,) + tuple(b)))
+                self.owner._status.setText(_tr("Section '%s': left %.2f  right %.2f  z %.2f .. %.2f") % ((sec.Label,) + tuple(b)))
             return True
         if self._drag is None:
             return False
@@ -243,7 +244,7 @@ class SectionInteraction:
             self._drag[2] = True
             self._drag[3] = T.clamp_station(self.owner._alignment, local)
             self.owner._scene.draw_drag_mark(sec, self._drag[3])
-            self.owner._status.setText("Section '%s' -> %s" % (sec.Label, _pk(self.owner._alignment, self._drag[3])))
+            self.owner._status.setText(_tr("Section '%s' -> %s") % (sec.Label, _pk(self.owner._alignment, self._drag[3])))
         return True
 
     def release(self, event, sx, sy):
@@ -316,7 +317,7 @@ class SectionInteraction:
         from Views.ViewSyncBus import get_bus
         get_bus().set_active_section(sec, source=None)
         try:
-            self.owner._status.setText("Created '%s' at %s. Drag it to move; right click for its settings."
+            self.owner._status.setText(_tr("Created '%s' at %s. Drag it to move; right click for its settings.")
                                        % (sec.Label, _pk(al, float(sec.Station))))
         except Exception:
             pass
@@ -325,11 +326,11 @@ class SectionInteraction:
     def menu(self, sec, global_pos):
         """Right-click menu of a section mark."""
         menu = QtWidgets.QMenu(self.owner)
-        menu.addAction("Open in Section View").triggered.connect(lambda: open_in_section_view(sec, self.owner))
-        menu.addAction("Display settings...").triggered.connect(lambda: open_style(sec, self.owner))
-        menu.addAction("Boundaries and station...").triggered.connect(lambda: open_bounds(sec, self.owner))
+        menu.addAction(_tr("Open in Section View")).triggered.connect(lambda: open_in_section_view(sec, self.owner))
+        menu.addAction(_tr("Display settings...")).triggered.connect(lambda: open_style(sec, self.owner))
+        menu.addAction(_tr("Boundaries and station...")).triggered.connect(lambda: open_bounds(sec, self.owner))
         menu.addSeparator()
-        menu.addAction("Delete section").triggered.connect(lambda: delete_section(sec))
+        menu.addAction(_tr("Delete section")).triggered.connect(lambda: delete_section(sec))
         menu.exec_(global_pos)
 
 

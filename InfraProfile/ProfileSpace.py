@@ -129,8 +129,9 @@ def _candidates(space):
     if listed:
         return [o for o in listed if hasattr(o, "Shape") and not o.Shape.isNull()
                 and not _own_product(space, o) and not _is_container(o)]
+    from CrossSection.ModelObjects import model_objects
     out = []
-    for o in doc.Objects:
+    for o in model_objects(doc):
         if _own_product(space, o) or _is_container(o):
             continue
         t = getattr(getattr(o, "Proxy", None), "PROXY_TYPE", "")

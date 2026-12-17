@@ -13,8 +13,6 @@ import FreeCAD as App
 import Part
 from FreeCAD import Vector
 
-_SKIP_TYPES = ("CrossSectionFeature", "ProfileSpaceFeature")
-
 
 def ensure_section_properties(obj):
     """Boundaries, content and style; idempotent. Old sections (HalfWidth /
@@ -114,15 +112,21 @@ def _rotate_z(v, angle_deg):
     return Vector(v.x * c - v.y * s, v.x * s + v.y * c, v.z)
 
 
-def plane_face(alignment, station, angle=0.0, wl=20.0, wr=20.0, z0=-10.0, z1=10.0):
-    """The cutting rectangle of a (possibly not yet created) section at a LOCAL
-    station."""
+def plane_frame(alignment, station, angle=0.0):
+    """(base, across) of the cutting plane at a LOCAL station: the point of the
+    axis at z = 0 and the horizontal unit vector towards + n (right)."""
     from CoordinateManager.CoordinateManager import CoordinateManager
     cm = CoordinateManager(alignment)
     origin = cm.point_on_axis(float(station))
     across = _rotate_z(cm.normal_at_station(float(station)), float(angle))
+    return Vector(origin.x, origin.y, 0.0), across
+
+
+def plane_face(alignment, station, angle=0.0, wl=20.0, wr=20.0, z0=-10.0, z1=10.0):
+    """The cutting rectangle of a (possibly not yet created) section at a LOCAL
+    station."""
+    base, across = plane_frame(alignment, station, angle)
     up = Vector(0.0, 0.0, 1.0)
-    base = Vector(origin.x, origin.y, 0.0)
     p1 = base + across * (-wl) + up * z0
     p2 = base + across * wr + up * z0
     p3 = base + across * wr + up * z1
@@ -147,30 +151,29 @@ def _sample_edge(edge, steps=20):
 
 def cut_items(alignment, station, angle=0.0, wl=20.0, wr=20.0, z0=-10.0, z1=10.0,
               doc=None, steps=20):
-    """What the cutting plane at a LOCAL station meets in the document:
-    (polylines, points). Objects with faces (solids, surfaces) give polylines
+    """What the cutting plane at a LOCAL station meets in the visible model
+    (`ModelObjects.is_model`): (polylines, points). n is measured IN the plane -
+    projecting on the nearest station instead is wrong far from a curved axis. Objects with faces (solids, surfaces) give polylines
     [(n, z), ...]; objects that are only lines (other alignments, profiles, 3D
     polylines) cross the plane in a point: (n, z, label). n = offset, + right;
     z = elevation. The parent alignment itself is not reported (the section
     view draws its axis as a line). Works for any station - no section object
     is needed."""
-    from CoordinateManager.CoordinateManager import CoordinateManager
+    from CrossSection.ModelObjects import model_objects, world_shape
     doc = doc or getattr(alignment, "Document", None) or App.ActiveDocument
     lines, points = [], []
     if doc is None or alignment is None:
         return lines, points
     try:
         face = plane_face(alignment, station, angle, wl, wr, z0, z1)
-        cm = CoordinateManager(alignment)
+        base, across = plane_frame(alignment, station, angle)
     except Exception:
         return lines, points
-    for obj in doc.Objects:
-        if obj is alignment or not hasattr(obj, "Shape"):
-            continue
-        if getattr(getattr(obj, "Proxy", None), "PROXY_TYPE", "") in _SKIP_TYPES:
+    for obj in model_objects(doc):
+        if obj is alignment:
             continue
         try:
-            shape = obj.Shape
+            shape = world_shape(obj)
             if shape.isNull() or (not shape.Edges and not shape.Faces):
                 continue
             cut = shape.section(face)
@@ -181,16 +184,12 @@ def cut_items(alignment, station, angle=0.0, wl=20.0, wr=20.0, z0=-10.0, z1=10.0
                     pts = _sample_edge(edge, steps)
                     if len(pts) < 2:
                         continue
-                    line = []
-                    for pt in pts:
-                        s_, n_, z_ = cm.world_to_station(pt)
-                        line.append((n_, pt.z))
-                    lines.append(line)
+                    lines.append([((pt - base).dot(across), pt.z) for pt in pts])
             else:
                 seen = []
                 for v in cut.Vertexes:
                     pt = Vector(v.X, v.Y, v.Z)
-                    s_, n_, z_ = cm.world_to_station(pt)
+                    n_ = (pt - base).dot(across)
                     if any(abs(n_ - a_) < 1e-6 and abs(pt.z - b_) < 1e-6 for a_, b_ in seen):
                         continue
                     seen.append((n_, pt.z))

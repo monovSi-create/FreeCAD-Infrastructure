@@ -4,6 +4,7 @@
 # ViewProvider for CrossSection objects.
 # Displays a semi-transparent cutting plane in 3D view.
 
+from InfraI18n import tr as _tr
 import os
 import FreeCAD as App
 import FreeCADGui as Gui
@@ -111,7 +112,7 @@ def _open_section_panel(obj):
     from PySide2 import QtWidgets
 
     dialog = QtWidgets.QDialog(Gui.getMainWindow())
-    dialog.setWindowTitle("Cross Section - %s" % obj.Label)
+    dialog.setWindowTitle(_tr("Cross Section - %s") % obj.Label)
     dialog.setMinimumWidth(300)
 
     layout = QtWidgets.QFormLayout(dialog)
@@ -120,37 +121,37 @@ def _open_section_panel(obj):
     spin_station = QtWidgets.QDoubleSpinBox()
     spin_station.setRange(0.0, 999999.0)
     spin_station.setDecimals(2)
-    spin_station.setSuffix(" m")
+    spin_station.setSuffix(_tr(" m"))
     spin_station.setValue(float(obj.Station))
-    layout.addRow("Station:", spin_station)
+    layout.addRow(_tr("Station:"), spin_station)
 
     # Angle input
     spin_angle = QtWidgets.QDoubleSpinBox()
     spin_angle.setRange(-89.9, 89.9)
     spin_angle.setDecimals(1)
-    spin_angle.setSuffix(" deg")
+    spin_angle.setSuffix(_tr(" deg"))
     spin_angle.setValue(float(obj.Angle))
-    layout.addRow("Angle from perpendicular:", spin_angle)
+    layout.addRow(_tr("Angle from perpendicular:"), spin_angle)
 
     # HalfWidth
     spin_width = QtWidgets.QDoubleSpinBox()
     spin_width.setRange(1.0, 9999.0)
     spin_width.setDecimals(1)
-    spin_width.setSuffix(" m")
+    spin_width.setSuffix(_tr(" m"))
     spin_width.setValue(float(obj.HalfWidth))
-    layout.addRow("Half-width:", spin_width)
+    layout.addRow(_tr("Half-width:"), spin_width)
 
     # HalfHeight
     spin_height = QtWidgets.QDoubleSpinBox()
     spin_height.setRange(1.0, 9999.0)
     spin_height.setDecimals(1)
-    spin_height.setSuffix(" m")
+    spin_height.setSuffix(_tr(" m"))
     spin_height.setValue(float(obj.HalfHeight))
-    layout.addRow("Half-height:", spin_height)
+    layout.addRow(_tr("Half-height:"), spin_height)
 
     # Station label (read-only)
     label_station = QtWidgets.QLabel(obj.StationLabel)
-    layout.addRow("Label:", label_station)
+    layout.addRow(_tr("Label:"), label_station)
 
     # Update label preview as station changes
     def on_station_changed(val):
@@ -196,8 +197,8 @@ def _cmd_edit_station(obj):
     current = float(obj.Station)
     val, ok = QtWidgets.QInputDialog.getDouble(
         Gui.getMainWindow(),
-        "Edit Station",
-        "Station (meters):",
+        _tr("Edit Station"),
+        _tr("Station (meters):"),
         current, 0.0, 999999.0, 2
     )
     if ok:

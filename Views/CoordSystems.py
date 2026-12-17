@@ -14,6 +14,7 @@
 #
 # A change is published on the ViewSyncBus as "cs_changed" (data["key"]).
 
+from InfraI18n import tr as _tr
 import json
 import math
 
@@ -85,13 +86,13 @@ def _alignments(doc=None):
 
 def list_systems(doc=None):
     """[{key, name, kind}] in Tab order: World, UCS..., alignments..."""
-    out = [{"key": KEY_WORLD, "name": "World", "kind": "world"}]
+    out = [{"key": KEY_WORLD, "name": _tr("World"), "kind": "world"}]
     for u in load_ucs(doc):
         out.append({"key": "ucs:" + u["name"], "name": "UCS: " + u["name"],
                     "kind": "ucs"})
     for a in _alignments(doc):
         out.append({"key": "align:" + a.Name,
-                    "name": "Alignment: " + a.Label, "kind": "alignment"})
+                    "name": _tr("Alignment: ") + a.Label, "kind": "alignment"})
     return out
 
 
@@ -105,7 +106,7 @@ def current_name(doc=None):
     for s in list_systems(doc):
         if s["key"] == key:
             return s["name"]
-    return "World"
+    return _tr("World")
 
 
 def set_current(key, source=None):
@@ -170,7 +171,7 @@ def describe_point(world_pt, key=None, doc=None):
     except Exception:
         pass
     import InfraUnits as U
-    return "World  X: %s  Y: %s  Z: %s %s" % (
+    return _tr("World  X: %s  Y: %s  Z: %s %s") % (
         U.fmt_length(world_pt.x), U.fmt_length(world_pt.y),
         U.fmt_length(world_pt.z), U.length_unit())
 
@@ -184,12 +185,12 @@ class UcsDialog(QtWidgets.QDialog):
 
     def __init__(self, parent=None, origin=(0.0, 0.0, 0.0)):
         super().__init__(parent)
-        self.setWindowTitle("New user coordinate system")
+        self.setWindowTitle(_tr("New user coordinate system"))
         form = QtWidgets.QFormLayout(self)
         self.name = QtWidgets.QLineEdit("UCS%d" % (len(load_ucs()) + 1))
-        form.addRow("Name", self.name)
+        form.addRow(_tr("Name"), self.name)
         self.spins = []
-        for label, v in zip(("Origin X", "Origin Y", "Origin Z"), origin):
+        for label, v in zip((_tr("Origin X"), _tr("Origin Y"), _tr("Origin Z")), origin):
             sp = LengthSpin()
             sp.setRange(-1e9, 1e9)
             sp.setDecimals(3)
@@ -199,8 +200,8 @@ class UcsDialog(QtWidgets.QDialog):
         self.angle = NumberSpin()
         self.angle.setRange(-360.0, 360.0)
         self.angle.setDecimals(4)
-        self.angle.setSuffix(" deg")
-        form.addRow("Rotation of the X axis", self.angle)
+        self.angle.setSuffix(_tr(" deg"))
+        form.addRow(_tr("Rotation of the X axis"), self.angle)
         box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         box.accepted.connect(self.accept)
@@ -218,7 +219,7 @@ class CoordSystemSelector(QtWidgets.QToolButton):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setPopupMode(QtWidgets.QToolButton.InstantPopup)
-        self.setToolTip("Current coordinate system (Tab = next)")
+        self.setToolTip(_tr("Current coordinate system (Tab = next)"))
         self.setStyleSheet(
             "QToolButton { border: 1px solid #aaa; border-radius: 3px; "
             "padding: 1px 14px 1px 6px; background: #fff; color: #333; "
@@ -249,10 +250,10 @@ class CoordSystemSelector(QtWidgets.QToolButton):
             act.setChecked(s["key"] == cur)
             act.triggered.connect(lambda _=False, k=s["key"]: set_current(k))
         self._menu.addSeparator()
-        self._menu.addAction("Add UCS...").triggered.connect(self._add_ucs)
+        self._menu.addAction(_tr("Add UCS...")).triggered.connect(self._add_ucs)
         ucs = load_ucs()
         if ucs:
-            rm = self._menu.addMenu("Remove UCS")
+            rm = self._menu.addMenu(_tr("Remove UCS"))
             for u in ucs:
                 rm.addAction(u["name"]).triggered.connect(
                     lambda _=False, n=u["name"]: remove_ucs(n))

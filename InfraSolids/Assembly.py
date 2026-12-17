@@ -34,6 +34,17 @@
 # `evaluate` never raises on a bad rule: it records the problem in
 # result["errors"] and skips what depends on it, so a half-built assembly can
 # still be previewed.
+#
+# A parameter is a number / expression, or a record
+#   {"value": 3.5, "min": 2.75, "max": 4.0, "desc": "lane width"}
+# (min / max are checked: a value outside is an error of the evaluation).
+# A shape may carry "kind": Solid (default, closed, filled) / Shell (closed,
+# hollow) / Surface (open chain, 2 points are enough).
+# The result also tells WHERE every point comes from (result["sources"]:
+# name -> {"path": [...], "loop": bool}, the path of keys from the assembly
+# root to the rule, e.g. ["steps", 3, "then", 0]) and what it hangs on
+# (result["links"]: name -> name of its `from` point) - the designer needs
+# both to map a point on the canvas back to its rule.
 
 import ast
 import copy
@@ -124,7 +135,11 @@ def _ev(n, env):
     if isinstance(n, ast.Call):
         if not isinstance(n.func, ast.Name) or n.func.id not in _FUNCS or n.keywords:
             raise ExprError("function not allowed")
-        return _FUNCS[n.func.id](*[_ev(a, env) for a in n.args])
+        args = [_ev(a, env) for a in n.args]
+        try:
+            return _FUNCS[n.func.id](*args)
+        except (ValueError, TypeError, OverflowError, ZeroDivisionError) as e:
+            raise ExprError("%s: %s" % (n.func.id, e))
     raise ExprError("expression not allowed")
 
 
@@ -139,53 +154,79 @@ def _name(template, env):
     return _FIELD.sub(sub, str(template))
 
 
+SHAPE_KINDS = ("Solid", "Shell", "Surface")
+
+
+def param_value(spec):
+    """The value (number / expression) of a parameter record."""
+    if isinstance(spec, dict):
+        return spec.get("value", 0.0)
+    return spec
+
+
 class _Run:
     def __init__(self, env):
         self.env = env
         self.points = {}
         self.shapes = []
         self.errors = []
+        self.sources = {}
+        self.links = {}
         self.count = 0
+        self.loop = 0
 
     def err(self, msg):
         self.errors.append(msg)
 
-    def steps(self, steps):
-        for step in steps or []:
+    def steps(self, steps, base=None):
+        base = list(base or ["steps"])
+        for idx, step in enumerate(steps or []):
             self.count += 1
             if self.count > MAX_STEPS:
                 self.err("too many steps (runaway loop?)")
                 return
             try:
-                self.one(step)
+                if not isinstance(step, dict):
+                    raise ExprError("a rule must be a record")
+                self.one(step, base + [idx])
             except ExprError as e:
-                self.err("%s: %s" % (step.get("point") or step.get("shape")
-                                      or step.get("repeat") or "rule", e))
+                label = "rule"
+                if isinstance(step, dict):
+                    label = (step.get("point") or step.get("shape")
+                             or step.get("repeat") or step.get("if") or "rule")
+                self.err("%s: %s" % (label, e))
 
-    def one(self, step):
+    def one(self, step, path):
         if "repeat" in step:
             n = int(eval_expr(step["repeat"], self.env))
             var = step.get("var", "i")
             saved = self.env.get(var)
-            for k in range(max(0, min(n, 1000))):
-                self.env[var] = k
-                self.steps(step.get("steps", []))
-            if saved is None:
-                self.env.pop(var, None)
-            else:
-                self.env[var] = saved
+            self.loop += 1
+            try:
+                for k in range(max(0, min(n, 1000))):
+                    self.env[var] = k
+                    self.steps(step.get("steps", []), path + ["steps"])
+            finally:
+                self.loop -= 1
+                if saved is None:
+                    self.env.pop(var, None)
+                else:
+                    self.env[var] = saved
         elif "if" in step:
             branch = "then" if eval_expr(step["if"], self.env) else "else"
-            self.steps(step.get(branch, []))
+            self.steps(step.get(branch, []), path + [branch])
         elif "point" in step:
-            self.point(step)
+            self.point(step, path)
         elif "shape" in step:
-            self.shape(step)
+            self.shape(step, path)
         else:
             raise ExprError("rule has none of point / shape / repeat / if")
 
-    def point(self, step):
+    def point(self, step, path=None):
         name = _name(step["point"], self.env)
+        if not name:
+            raise ExprError("a point needs a name")
+        ref = None
         if "at" in step:
             n = eval_expr(step["at"][0], self.env)
             dz = eval_expr(step["at"][1], self.env)
@@ -204,21 +245,32 @@ class _Run:
                 dd += eval_expr(step["slope"], self.env) * dn
             n, dz = n0 + dn, dz0 + dd
         self.points[name] = (float(n), float(dz))
+        self.sources[name] = {"path": list(path or []), "loop": self.loop > 0}
+        if ref is not None:
+            self.links[name] = ref
+        else:
+            self.links.pop(name, None)
 
-    def shape(self, step):
+    def shape(self, step, path=None):
         name = _name(step["shape"], self.env)
-        pts = []
+        kind = step.get("kind", "Solid")
+        if kind not in SHAPE_KINDS:
+            raise ExprError("unknown shape kind '%s'" % kind)
+        names, pts = [], []
         for p in step.get("points", []):
             ref = _name(p, self.env)
             if ref not in self.points:
                 raise ExprError("point '%s' is not defined" % ref)
+            names.append(ref)
             pts.append(self.points[ref])
-        if len(pts) < 3:
-            raise ExprError("a shape needs at least 3 points")
+        need = 2 if kind == "Surface" else 3
+        if len(pts) < need:
+            raise ExprError("a %s needs at least %d points" % (kind.lower(), need))
         self.shapes.append({
-            "name": name, "points": pts,
+            "name": name, "points": pts, "point_names": names, "kind": kind,
             "fill": step.get("fill", ""),
             "properties": copy.deepcopy(step.get("properties", {})),
+            "path": list(path or []), "loop": self.loop > 0,
         })
 
 
@@ -227,21 +279,42 @@ def evaluate(assembly, context=None, overrides=None):
 
     context   dict of situation values (s, grade, z, ...)
     overrides dict that replaces parameters (the 'what if' of the designer)
-    Returns {"points": {name: (n, dz)}, "shapes": [...], "errors": [...]}.
+    Returns {"points": {name: (n, dz)}, "shapes": [...], "errors": [...],
+             "sources": {...}, "links": {...}, "env": {...}}.
     """
     env = {}
     errors = []
-    for k, v in (assembly.get("params") or {}).items():
+    params = assembly.get("params") or {}
+    for k, v in params.items():
         try:
-            env[k] = eval_expr(v, env)
+            env[k] = eval_expr(param_value(v), env)
         except ExprError as e:
             errors.append("parameter %s: %s" % (k, e))
     env.update(overrides or {})
-    env.update(context or {})
+    for k, v in params.items():
+        if isinstance(v, dict) and k in env:
+            try:
+                lo, hi = v.get("min"), v.get("max")
+                if lo is not None and env[k] < float(lo) - 1e-12:
+                    errors.append("parameter %s = %g is below its minimum %g" % (k, env[k], float(lo)))
+                if hi is not None and env[k] > float(hi) + 1e-12:
+                    errors.append("parameter %s = %g is above its maximum %g" % (k, env[k], float(hi)))
+            except (TypeError, ValueError):
+                errors.append("parameter %s: bad min / max" % k)
+    context = dict(context or {})
+    targets = context.pop("targets", None)      # {name: fn(n)} of this station
+    env.update(context)
+    if assembly.get("graph") is not None:
+        # a node graph template (InfraSolids/Graph.py)
+        from InfraSolids import Graph
+        result = {"points": {}, "shapes": [], "errors": errors, "sources": {},
+                  "links": {}, "env": dict(env), "node_errors": {}}
+        return Graph.run(assembly, env, result, targets)
     run = _Run(env)
     run.errors = errors
     run.steps(assembly.get("steps"))
-    return {"points": run.points, "shapes": run.shapes, "errors": run.errors}
+    return {"points": run.points, "shapes": run.shapes, "errors": run.errors,
+            "sources": run.sources, "links": run.links, "env": dict(run.env)}
 
 
 def sweep(assembly, contexts, overrides=None):
@@ -264,6 +337,10 @@ def check_result(result):
     problems = list(result["errors"])
     for sh in result["shapes"]:
         pts = sh["points"]
+        if sh.get("kind", "Solid") == "Surface":
+            if sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])) < 1e-9:
+                problems.append("surface %s has no length" % sh["name"])
+            continue
         if _self_intersects(pts):
             problems.append("shape %s crosses itself" % sh["name"])
         elif abs(polygon_area(pts)) < 1e-9:
