@@ -252,6 +252,8 @@ class ProfileSolidFeature:
             shape = self.build(obj, prof, pts, assembly)
         except Exception as e:
             App.Console.PrintError("[ProfileSolid] %s\n" % str(e))
+            obj.BuildProblems = ["Not built: %s" % str(e)]
+            obj.ShapeInfo = "[]"
             shape = Part.Shape()
         obj.Shape = shape
         try:
@@ -330,6 +332,9 @@ def _frame_context(prof, f):
             "z": f.z}
 
 
+MAX_SOLIDS = 600        # one loft takes ~15 ms; thousands of pieces freeze FreeCAD
+
+
 def _build_assembly(obj, prof, assembly, pieces):
     """One solid per run of frames in which a shape keeps its vertex count
     (a rule that changes the topology - an `if`, a loop count - starts a new
@@ -354,6 +359,12 @@ def _build_assembly(obj, prof, assembly, pieces):
 
     def loft(name, run, piece=None):
         """run: [(frame, shape dict, points)] of one solid."""
+        if len(solids) >= MAX_SOLIDS:
+            note = ("Stopped at %d solids: the range is too long for this template "
+                    "(rings / pieces). Use 'Limit range' or a longer piece step." % MAX_SOLIDS)
+            if note not in problems:
+                problems.append(note)
+            return
         if len(run) < 2:
             return
         first = run[0][1]
@@ -418,6 +429,9 @@ def _build_assembly(obj, prof, assembly, pieces):
                 raise ValueError("pieces along the axis need a Function profile")
             a0, b0 = frames[0].s, frames[-1].s
             for k, a, b in Layout.spans(layout, lo, hi):
+                if len(solids) >= MAX_SOLIDS:
+                    loft(name, [])
+                    break
                 a, b = max(a, a0), min(b, b0)
                 if b - a <= Layout.EPS:
                     continue

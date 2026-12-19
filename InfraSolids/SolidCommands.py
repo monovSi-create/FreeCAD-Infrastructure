@@ -463,11 +463,14 @@ class Cmd_SolidFromTemplate:
         _show_in_tree(obj)
         edit_targets(obj)
         info = json.loads(obj.ShapeInfo or "[]")
+        why = "\n".join(list(obj.BuildProblems)[:5])
         if not info:
             QtWidgets.QMessageBox.warning(
                 None, _tr("Solid from template"),
                 _tr("Nothing was built: check the template in the designer "
-                "(Problems list, behaviour check)."))
+                "(Problems list, behaviour check).") + ("\n\n" + why if why else ""))
+        elif why and "Stopped at" in why:
+            QtWidgets.QMessageBox.warning(None, _tr("Solid from template"), why)
         App.Console.PrintMessage("[Solids] '%s': %d part(s), %.2f m3\n"
                                  % (obj.Label, len(info), float(obj.Volume3D)))
 
