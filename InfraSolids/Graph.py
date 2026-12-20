@@ -138,7 +138,7 @@ NODE_TYPES = {
              [], [("name", "Ring"), ("kind", "Solid"), ("fill", ""), ("properties", "")]),
     "layout": ("Along the axis", [_inp("length"), _inp("step"), _inp("first"),
                                   _inp("count"), _inp("pivot", POINT, None)],
-               [("layout", LAYOUT)], [("roll", "0")]),
+               [("layout", LAYOUT)], [("roll", "0"), ("copies", "no")]),
     "group": ("Group", [], [], [("group", "")]),
     "group_in": ("Inputs", [], [], []),
     "group_out": ("Outputs", [], [], []),
@@ -864,6 +864,7 @@ class _Frame:
         pivot = self.input(node, "pivot", POINT, None, required=False) or (0.0, 0.0)
         values.update({"count": int(round(values["count"])), "roll": roll,
                        "pivot": (pivot[0], pivot[1]), "env": env,
+                       "copies": field(node, "copies") == "yes",
                        "made_by": self.made_by(node)})
         return values
 

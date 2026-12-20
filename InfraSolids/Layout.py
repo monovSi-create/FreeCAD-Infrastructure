@@ -14,6 +14,8 @@
 #    "roll": expr,  rotation of a piece about the axis direction, degrees,
 #                   counter-clockwise in the section view; uses k (piece
 #                   number from 0), s (station of the piece) and parameters
+#    "copies": bool, every piece is a RIGID copy of one built piece (precast
+#                   rings, beams): built once, placed by a transform - fast
 #    "pivot": (n, dz), "env": {name: number}}
 
 import math

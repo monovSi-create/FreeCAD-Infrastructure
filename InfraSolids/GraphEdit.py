@@ -817,7 +817,7 @@ def example_tunnel():
         _node_record("n20", "point", 0, 0, {"dz": "axis_h"}, name="C"),
         _node_record("n21", "layout", 230, 0,
                      {"length": "ring_w - joint", "step": "ring_w"},
-                     roll="turn if k % 2 else 0"),
+                     roll="turn if k % 2 else 0", copies="yes"),
         _node_record("n22", "group", 460, 0,
                      {"r_in": "R", "r_out": "R + t", "span": "360 / segments", "gap": 0.6,
                       "count": "segments"}, group="G1", carry={}),

@@ -1259,6 +1259,15 @@ class NodeDesigner(QtWidgets.QWidget):
                                              lambda s: self.set_field(nid, "roll", s or "0"),
                                              _tr("Turn of a piece about the axis; k = piece number "
                                              "from 0, e.g. 30 if k % 2 else 0")))
+        if "copies" in names:
+            f.addRow(_tr("Identical copies"), self._combo(
+                ["no", "yes"], G.field(node, "copies"), lambda s: self.set_field(nid, "copies", s)))
+            hint = QtWidgets.QLabel(_tr("yes: one piece is built and copied along the axis as a rigid "
+                                        "body (fast, like precast rings); no: every piece follows the "
+                                        "curves of the axis"))
+            hint.setWordWrap(True)
+            hint.setStyleSheet("color: #666;")
+            v.addWidget(hint)
         if "expr" in names:
             label = {"loop_while": "Go on while", "filter": "Keep if",
                      "filter_points": "Keep if"}.get(t, "Formula")

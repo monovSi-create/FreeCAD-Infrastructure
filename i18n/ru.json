@@ -1453,5 +1453,21 @@
 "the point": "точки",
 "to angle": "угол до",
 "tps  (smooth)": "tps  (гладко)",
-"two": "две"
+"two": "две",
+"no": "нет",
+"yes": "да",
+"Identical copies": "Одинаковые копии",
+"yes: one piece is built and copied along the axis as a rigid body (fast, like precast rings); no: every piece follows the curves of the axis": "да: одно звено строится один раз и копируется вдоль оси как жёсткое тело (быстро, как сборные кольца); нет: каждое звено повторяет изгибы оси",
+"Detach Pieces...": "Вырвать звенья...",
+"Take chosen repeated pieces (rings, spans) out of the template solid: they become independent solids you can edit by hand. Pick faces in the 3D view first, or choose the pieces in the list.": "Вынуть выбранные повторяющиеся звенья (кольца, пролёты) из тела шаблона: они станут самостоятельными солидами, которые можно править вручную. Сначала выберите грани в 3D или отметьте звенья в списке.",
+"Detach pieces": "Вырвать звенья",
+"This solid has no repeated pieces (a contour with a layout along the axis).": "В этом теле нет повторяющихся звеньев (контура с раскладкой вдоль оси).",
+"Select the pieces to take out. A piece includes all its parts (e.g. every segment of a ring).": "Выберите звенья, которые нужно вынуть. Звено включает все свои части (например, все сегменты кольца).",
+"Restore Pieces...": "Вернуть звенья...",
+"Put detached pieces back into the template solid. The independent solids made from them are deleted.": "Вернуть вырванные звенья в тело шаблона. Самостоятельные солиды, сделанные из них, удаляются.",
+"Restore pieces": "Вернуть звенья",
+"Select the pieces to put back. Your manual changes to them are lost.": "Выберите звенья для возврата. Ваши ручные правки в них будут потеряны.",
+"Piece": "Звено",
+"Select stations": "Выделить по пикетажу",
+"to": "до"
 }

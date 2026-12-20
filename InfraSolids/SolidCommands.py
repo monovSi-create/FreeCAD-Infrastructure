@@ -11,6 +11,7 @@
 
 from InfraI18n import tr as _tr
 from InfraI18n import combo as _combo
+import json
 import os
 
 import FreeCAD as App
@@ -581,8 +582,146 @@ class Cmd_SetTargets:
                     None, _tr("Targets"), _tr("The template of this solid declares no targets."))
 
 
+class _PiecesDialog(QtWidgets.QDialog):
+    """Choose pieces of a template solid (rings, spans) by number or stations."""
+
+    def __init__(self, rows, title, hint, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(520, 480)
+        self.rows = rows
+        lay = QtWidgets.QVBoxLayout(self)
+        lbl = QtWidgets.QLabel(hint)
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+        self.table = QtWidgets.QTableWidget(len(rows), 3)
+        self.table.setHorizontalHeaderLabels([_tr("Piece"), _tr("From, m"), _tr("To, m")])
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        for i, r in enumerate(rows):
+            for c, text in enumerate((str(r["piece"]), "%.2f" % r["from_s"] if "from_s" in r else "",
+                                      "%.2f" % r["to_s"] if "to_s" in r else "")):
+                self.table.setItem(i, c, QtWidgets.QTableWidgetItem(text))
+        lay.addWidget(self.table)
+        if rows and "from_s" in rows[0]:
+            row = QtWidgets.QHBoxLayout()
+            self.s1 = _spin(rows[0]["from_s"], -1e9, 1e9, 2)
+            self.s2 = _spin(rows[-1]["to_s"], -1e9, 1e9, 2)
+            pick = QtWidgets.QPushButton(_tr("Select stations"))
+            pick.clicked.connect(self._select_range)
+            for w in (QtWidgets.QLabel(_tr("From")), self.s1, QtWidgets.QLabel(_tr("to")),
+                      self.s2, pick):
+                row.addWidget(w)
+            lay.addLayout(row)
+        box = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        box.accepted.connect(self.accept)
+        box.rejected.connect(self.reject)
+        lay.addWidget(box)
+
+    def _select_range(self):
+        lo, hi = sorted((self.s1.value(), self.s2.value()))
+        self.table.clearSelection()
+        for i, r in enumerate(self.rows):
+            if r["to_s"] >= lo and r["from_s"] <= hi:
+                self.table.selectRow(i)
+
+    def picked(self):
+        return sorted(set(self.rows[i.row()]["piece"] for i in self.table.selectedIndexes()))
+
+
+def _selected_piece_solid():
+    for o in Gui.Selection.getSelection():
+        if _type(o) == "ProfileSolidFeature":
+            return o
+    return None
+
+
+class Cmd_DetachPieces:
+    def GetResources(self):
+        return {
+            "Pixmap": os.path.join(_icons_dir(), "section_template.svg"),
+            "MenuText": _tr("Detach Pieces..."),
+            "ToolTip": _tr("Take chosen repeated pieces (rings, spans) out of the template solid: "
+                           "they become independent solids you can edit by hand. Pick faces in the "
+                           "3D view first, or choose the pieces in the list."),
+        }
+
+    def IsActive(self):
+        return App.ActiveDocument is not None and _selected_piece_solid() is not None
+
+    def Activated(self):
+        from InfraSolids import Detach as DT
+        obj = _selected_piece_solid()
+        faces = []
+        for sel in Gui.Selection.getSelectionEx():
+            if sel.Object is obj:
+                faces += [n for n in sel.SubElementNames if n.startswith("Face")]
+        try:
+            if faces:
+                pieces = DT.pieces_of_faces(obj, faces)
+            else:
+                rows = DT.piece_table(obj)
+                if not rows:
+                    QtWidgets.QMessageBox.information(
+                        None, _tr("Detach pieces"),
+                        _tr("This solid has no repeated pieces (a contour with a layout along the axis)."))
+                    return
+                dlg = _PiecesDialog(rows, _tr("Detach pieces"),
+                                    _tr("Select the pieces to take out. A piece includes all its "
+                                        "parts (e.g. every segment of a ring)."))
+                if dlg.exec_() != QtWidgets.QDialog.Accepted:
+                    return
+                pieces = dlg.picked()
+            if not pieces:
+                return
+            obj.Document.openTransaction("Detach pieces")
+            try:
+                made = DT.detach(obj, pieces)
+            finally:
+                obj.Document.commitTransaction()
+        except ValueError as e:
+            QtWidgets.QMessageBox.warning(None, _tr("Detach pieces"), str(e))
+            return
+        App.Console.PrintMessage("[Solids] %d piece(s) detached: %d independent solid(s)\n"
+                                 % (len(pieces), len(made)))
+
+
+class Cmd_RestorePieces:
+    def GetResources(self):
+        return {
+            "Pixmap": os.path.join(_icons_dir(), "section_template.svg"),
+            "MenuText": _tr("Restore Pieces..."),
+            "ToolTip": _tr("Put detached pieces back into the template solid. The independent "
+                           "solids made from them are deleted."),
+        }
+
+    def IsActive(self):
+        o = _selected_piece_solid()
+        return App.ActiveDocument is not None and o is not None and \
+            bool(json.loads(getattr(o, "Excluded", "[]") or "[]"))
+
+    def Activated(self):
+        from InfraSolids import Detach as DT
+        obj = _selected_piece_solid()
+        rows = DT.excluded_table(obj)
+        dlg = _PiecesDialog(rows, _tr("Restore pieces"),
+                            _tr("Select the pieces to put back. Your manual changes to them are lost."))
+        if dlg.exec_() != QtWidgets.QDialog.Accepted or not dlg.picked():
+            return
+        obj.Document.openTransaction("Restore pieces")
+        try:
+            DT.restore(obj, dlg.picked())
+        finally:
+            obj.Document.commitTransaction()
+
+
 def register_commands():
     Gui.addCommand("Infra_SetTargets", Cmd_SetTargets())
+    Gui.addCommand("Infra_DetachPieces", Cmd_DetachPieces())
+    Gui.addCommand("Infra_RestorePieces", Cmd_RestorePieces())
     Gui.addCommand("Infra_CreateBody", Cmd_CreateBody())
     Gui.addCommand("Infra_OpenBody", Cmd_OpenBody())
     Gui.addCommand("Infra_ExtrudeAlongProfile", Cmd_ExtrudeAlongProfile())

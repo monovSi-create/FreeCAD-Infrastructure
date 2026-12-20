@@ -132,6 +132,19 @@ def ensure_gap_property(obj):
         obj.Gaps = "[]"
 
 
+def ensure_excluded_property(obj):
+    if "Excluded" not in obj.PropertiesList:
+        obj.addProperty("App::PropertyString", "Excluded", "Extrusion",
+                        "JSON list of pieces taken out of this solid and made independent: "
+                        '[{"name": ..., "piece": k, "object": ...}]')
+        obj.Excluded = "[]"
+
+
+def excluded_pieces(obj):
+    out = _json(obj.Excluded, []) if "Excluded" in obj.PropertiesList else []
+    return [e for e in out if isinstance(e, dict)]
+
+
 BODY_KINDS = ("Solid", "Shell", "Surface")
 
 
@@ -240,6 +253,7 @@ class ProfileSolidFeature:
         ensure_bim_properties(obj)
         ensure_assembly_properties(obj)
         ensure_gap_property(obj)
+        ensure_excluded_property(obj)
         prof = obj.Profile
         pts = [(v.x, v.y) for v in obj.SectionPoints]
         assembly = assembly_of(obj)
@@ -332,6 +346,7 @@ def _frame_context(prof, f):
             "z": f.z}
 
 
+MAX_COPIES = 3000       # rigid copies are cheap to make, but heavy to draw
 MAX_SOLIDS = 600        # one loft takes ~15 ms; thousands of pieces freeze FreeCAD
 
 
@@ -344,6 +359,7 @@ def _build_assembly(obj, prof, assembly, pieces):
     solids, info = [], []
     sources = target_sources(obj)
     problems = []
+    n_copies = [0]
 
     def evaluate(f):
         context = _frame_context(prof, f)
@@ -359,7 +375,7 @@ def _build_assembly(obj, prof, assembly, pieces):
 
     def loft(name, run, piece=None):
         """run: [(frame, shape dict, points)] of one solid."""
-        if len(solids) >= MAX_SOLIDS:
+        if len(solids) - n_copies[0] >= MAX_SOLIDS:
             note = ("Stopped at %d solids: the range is too long for this template "
                     "(rings / pieces). Use 'Limit range' or a longer piece step." % MAX_SOLIDS)
             if note not in problems:
@@ -407,6 +423,52 @@ def _build_assembly(obj, prof, assembly, pieces):
                 run.append((f, sh, Layout.rotate(sh["points"], angle, pivot)))
         loft(name, run, piece)
 
+    skip = set((e.get("name"), e.get("piece")) for e in excluded_pieces(obj))
+    cache = {}                      # template solids of identical pieces
+    at_mid = {}                     # station -> (frame, evaluation)
+
+    def copies(name, layout, frames, results):
+        """Pieces as rigid copies of one built piece."""
+        a0, b0 = frames[0].s, frames[-1].s
+        for k, a, b in Layout.spans(layout, lo, hi):
+            a, b = max(a, a0), min(b, b0)
+            if b - a <= Layout.EPS or (name, k) in skip:
+                continue
+            if n_copies[0] >= MAX_COPIES:
+                note = ("Stopped at %d pieces: use 'Limit range' or a longer piece step."
+                        % MAX_COPIES)
+                if note not in problems:
+                    problems.append(note)
+                return
+            mid = round((a + b) / 2.0, 6)
+            if mid not in at_mid:       # the segments of one ring share the evaluation
+                f = PF.profile_frames_at(prof, [mid], obj.Orientation)[0]
+                at_mid[mid] = (f, evaluate(f))
+            f, res = at_mid[mid]
+            sh = next((x for x in res["shapes"] if x["name"] == name), None)
+            if sh is None or not sh["points"]:
+                continue
+            kind = sh.get("kind", "Solid")
+            pts = Layout.rotate(sh["points"], Layout.roll_angle(layout, k, a + st),
+                                layout.get("pivot") or (0.0, 0.0))
+            pts = [(n + on, dz + oz) for n, dz in pts]
+            key = (name, kind, round(b - a, 6), tuple((round(n, 6), round(z, 6)) for n, z in pts))
+            tmpl = cache.get(key)
+            if tmpl is None:
+                try:
+                    tmpl = _rigid_piece(kind, pts, b - a)
+                except Exception as e:
+                    problems.append("piece %s %d: %s" % (name, k, e))
+                    tmpl = False
+                cache[key] = tmpl
+            if not tmpl:
+                continue
+            solids.append(tmpl[0].transformed(_rigid_matrix(f), False))
+            n_copies[0] += 1
+            info.append({"name": name, "kind": kind, "fill": sh["fill"],
+                         "properties": sh["properties"], "from_s": a + st, "to_s": b + st,
+                         "volume": tmpl[1], "area": tmpl[2], "piece": k})
+
     elements = {}                   # block element name -> its layout
     used = []                       # the thinned pieces of the path
     for frames in pieces:
@@ -427,9 +489,14 @@ def _build_assembly(obj, prof, assembly, pieces):
                 continue
             if prof.ProfileKind != "Function":
                 raise ValueError("pieces along the axis need a Function profile")
+            if layout.get("copies"):
+                copies(name, layout, frames, results)
+                continue
             a0, b0 = frames[0].s, frames[-1].s
             for k, a, b in Layout.spans(layout, lo, hi):
-                if len(solids) >= MAX_SOLIDS:
+                if (name, k) in skip:
+                    continue
+                if len(solids) - n_copies[0] >= MAX_SOLIDS:
                     loft(name, [])
                     break
                 a, b = max(a, a0), min(b, b0)
@@ -463,6 +530,42 @@ def _build_assembly(obj, prof, assembly, pieces):
     if not solids:
         return Part.Shape()
     return solids[0] if len(solids) == 1 else Part.makeCompound(solids)
+
+
+def _rigid_matrix(f):
+    """Matrix taking a piece modelled about the origin (X forward, Y left,
+    Z up) to the frame f; orthonormal, so a copy is a pure move."""
+    fw = Vector(f.forward)
+    fw.normalize()
+    up = Vector(f.up) - fw * (Vector(f.up).dot(fw))
+    if up.Length < 1e-9:
+        up = Vector(0, 0, 1)
+    up.normalize()
+    left = up.cross(fw)
+    o = f.origin
+    return App.Matrix(fw.x, left.x, up.x, o.x,
+                      fw.y, left.y, up.y, o.y,
+                      fw.z, left.z, up.z, o.z, 0, 0, 0, 1)
+
+
+def _rigid_piece(kind, pts, length):
+    """(shape, volume, area) of one piece, centred on the origin and running
+    along X; section points (n, dz), n + to the right (= -Y)."""
+    half = length / 2.0
+    ring = [Vector(-half, -n, dz) for n, dz in pts]
+    if kind == "Surface":
+        w1 = Part.makePolygon(ring)
+        w2 = Part.makePolygon([Vector(half, v.y, v.z) for v in ring])
+        shape = Part.makeLoft([w1, w2], False, True)
+        return shape, 0.0, float(shape.Area)
+    face = Part.Face(Part.makePolygon(ring + [ring[0]]))
+    solid = face.extrude(Vector(length, 0, 0))
+    if kind == "Solid":
+        if solid.Volume < 0:
+            solid.reverse()
+        return solid, abs(float(solid.Volume)), 0.0
+    shell = solid.Shells[0]
+    return shell, 0.0, float(shell.Area)
 
 
 def _thin(frames, limit):
