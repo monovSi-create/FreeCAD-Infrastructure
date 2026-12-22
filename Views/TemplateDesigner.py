@@ -1584,10 +1584,10 @@ def open_designer(template):
     w = _open.get(key)
     if w is not None:
         try:
-            sub = w.parentWidget()
-            if sub is not None and hasattr(sub, "mdiArea"):
-                sub.show()
-                sub.mdiArea().setActiveSubWindow(sub)
+            from Views import Mdi
+            sub = Mdi.subwindow_of(w)
+            if sub is not None:
+                Mdi.activate(sub)
             else:
                 w.show()
                 w.raise_()
@@ -1599,7 +1599,8 @@ def open_designer(template):
     from Views.ViewLayoutManager import _get_mdi_area
     mdi = _get_mdi_area()
     if mdi is not None:
-        sub = mdi.addSubWindow(w)
+        from Views import Mdi
+        sub = Mdi.add(w)
         sub.setAttribute(Qt.WA_DeleteOnClose, True)
         sub.setWindowTitle(_tr("Template: %s") % template.Label)
         sub.show()

@@ -671,12 +671,13 @@ def open_section(section):
     _VIEWS[key] = view
     try:
         import FreeCADGui as Gui
-        mdi = Gui.getMainWindow().findChild(QtWidgets.QMdiArea)
+        from Views import Mdi
+        mdi = Mdi.area()
     except Exception:
         mdi = None
     view.setWindowTitle(_tr("Geology section - %s") % model.Label)
     if mdi is not None:
-        sub = mdi.addSubWindow(view)
+        sub = Mdi.add(view)
         sub.setAttribute(QtCore.Qt.WA_DeleteOnClose)
         sub.show()
     else:

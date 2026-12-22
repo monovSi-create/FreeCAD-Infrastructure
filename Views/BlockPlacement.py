@@ -392,7 +392,8 @@ def active_view_for_placement(blk, doc, source=None, copy=False):
     from Views.SectionMarks import find_view
     cur = None
     try:
-        sub = Gui.getMainWindow().findChild(QtWidgets.QMdiArea).activeSubWindow()
+        from Views import Mdi
+        sub = Mdi.active()
         cur = sub.widget() if sub is not None else None
     except Exception:
         cur = None

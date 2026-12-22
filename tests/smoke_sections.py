@@ -186,6 +186,27 @@ PM.save(d4, s_)
 check(PM.load(d4) == s_, "the view range is stored in the document")
 App.closeDocument(d4.Name)
 
+# heavy shapes on the plan, and the MDI wrapper trap (Views/Mdi.py)
+import io as _io
+from Views import PlanModel as _PM
+boxes = [Part.makeBox(1, 1, 1, Vector(2 * i, 0, 0)) for i in range(_PM.HEAVY_SOLIDS + 50)]
+items = _PM.shape_items(Part.makeCompound(boxes), dict(_PM.DEFAULTS))
+check(len(items) == len(boxes) and all(it["tris"] is None for it in items),
+      "a shape of very many solids is drawn by one outline per solid")
+
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+bad = []
+for folder, dirs, files in os.walk(root):
+    dirs[:] = [d for d in dirs if d not in (".claude", "tests", "stubs", ".git")]
+    for name in files:
+        if name.endswith(".py") and name != "Mdi.py":
+            text = _io.open(os.path.join(folder, name), encoding="utf-8", errors="replace").read()
+            for word in ("QMdiArea)", ".addSubWindow(", ".mdiArea()", ".subWindowList()",
+                         ".activeSubWindow()"):
+                if word in text:
+                    bad.append("%s: %s" % (name, word))
+check(not bad, "FreeCAD's MDI wrappers are taken only through Views/Mdi.py %s" % bad)
+
 print("")
 if fails:
     print("%d FAILURE(S)" % len(fails))
