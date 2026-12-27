@@ -20,6 +20,7 @@ import FreeCADGui as Gui
 from PySide2 import QtWidgets, QtCore
 
 from Views.Widgets import NumberSpin, LengthSpin
+from InfraAlignment.InfraAlignmentFeature import is_alignment
 
 
 def _icons_dir():
@@ -222,15 +223,15 @@ class Cmd_CreateBody:
     @staticmethod
     def _alignment():
         for o in Gui.Selection.getSelection():
-            if hasattr(o, "AlignmentType"):
+            if is_alignment(o):
                 return o
             for attr in ("ParentAxis", "ParentAlignment", "Alignment"):
                 a = getattr(o, attr, None)
-                if a is not None and hasattr(a, "AlignmentType"):
+                if is_alignment(a):
                     return a
         doc = App.ActiveDocument
         if doc is not None:
-            found = [o for o in doc.Objects if hasattr(o, "AlignmentType")]
+            found = [o for o in doc.Objects if is_alignment(o)]
             if len(found) == 1:
                 return found[0]
         return None

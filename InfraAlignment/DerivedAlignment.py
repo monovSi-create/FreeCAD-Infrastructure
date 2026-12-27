@@ -111,10 +111,7 @@ def make_offset_alignment(source, mode, offset, s1=None, ranges=None,
 
     base, zones = OG.zones_from_spec(mode, offset, s1=s1, ranges=ranges)
     label = name or ("%s offset %+.2f" % (source.Label, float(offset)))
-    obj = make_infra_alignment(name="InfraAlignment",
-                               alignment_type=source.AlignmentType
-                               if source.AlignmentType in ("Alignment", "Structure")
-                               else "Alignment")
+    obj = make_infra_alignment(name="InfraAlignment")
     attach_view_provider(obj)
     obj.Label = label
     ensure_derived_properties(obj)

@@ -230,6 +230,12 @@ class InfrastructureWorkbench(Gui.Workbench):
 
 Gui.addWorkbench(InfrastructureWorkbench())
 
+# "Infrastructure project" card on the Start page
+try:
+    __import__("InfraStart").install()
+except Exception as e:
+    App.Console.PrintError("[Infrastructure] Start page card: %s\n" % e)
+
 
 class GeologyWorkbench(Gui.Workbench):
     """Geological model: boreholes, soil layers, sections and layer solids.

@@ -38,7 +38,7 @@ def close(a, b, tol=1e-6):
 
 
 doc = App.newDocument("parts_main")
-ax = make_infra_alignment("Ax", "Alignment")
+ax = make_infra_alignment("Ax")
 ax.Points = [Vector(0, 0, 0), Vector(200, 0, 0)]
 doc.recompute()
 prof = make_profile(ax, "P")

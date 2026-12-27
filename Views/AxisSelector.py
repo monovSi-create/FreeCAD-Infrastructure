@@ -9,6 +9,7 @@
 
 from InfraI18n import tr as _tr
 from PySide2 import QtWidgets
+from InfraAlignment.InfraAlignmentFeature import is_alignment
 
 
 def _alignments():
@@ -20,7 +21,7 @@ def _alignments():
         from InfraModel.InfraModel import InfraModel
         return list(InfraModel.get_or_create(doc).get_alignments())
     except Exception:
-        return [o for o in doc.Objects if hasattr(o, "AlignmentType")]
+        return [o for o in doc.Objects if is_alignment(o)]
 
 
 class AxisSelector(QtWidgets.QToolButton):

@@ -16,6 +16,7 @@ import os
 import FreeCAD as App
 import FreeCADGui as Gui
 from FreeCAD import Vector
+from InfraAlignment.InfraAlignmentFeature import is_alignment
 
 
 # -------------------------------------------------------------------------
@@ -119,7 +120,7 @@ def _icons_dir():
 def _get_selected_alignment():
     """Return first selected InfraAlignment object or None."""
     for obj in Gui.Selection.getSelection():
-        if hasattr(obj, "AlignmentType"):
+        if is_alignment(obj):
             return obj
     return None
 

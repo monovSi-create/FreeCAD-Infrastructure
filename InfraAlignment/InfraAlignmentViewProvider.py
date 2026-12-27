@@ -3,7 +3,7 @@
 #
 # ViewProvider for InfraAlignment objects.
 # Handles only visual representation:
-#   - line color and width (depends on axis subtype)
+#   - line color and width
 #   - icon in model tree
 #   - right-click context menu
 #
@@ -15,18 +15,8 @@ import FreeCAD as App
 import FreeCADGui as Gui
 
 
-# Line colors per axis subtype, RGB in [0.0, 1.0]
-COLORS = {
-    "Alignment": (1.0, 0.5, 0.0),   # orange - main alignment axis
-    "Structure": (0.0, 0.5, 1.0),   # blue   - structure axis
-    "Route":     (1.0, 0.5, 0.0),   # legacy alias for Alignment
-}
-
-LINE_WIDTH = {
-    "Alignment": 3.0,
-    "Structure": 2.0,
-    "Route":     3.0,
-}
+LINE_COLOR = (1.0, 0.5, 0.0)   # orange
+LINE_WIDTH = 3.0
 
 
 class InfraAlignmentViewProvider:
@@ -55,27 +45,17 @@ class InfraAlignmentViewProvider:
         return "Flat Lines"
 
     def updateData(self, obj, prop):
-        if prop == "AlignmentType":
-            self._apply_visual(obj.ViewObject)
+        pass
 
     def onChanged(self, vobj, prop):
         pass
 
     def getIcon(self):
-        obj = self.Object if hasattr(self, "Object") else None
-        icons_dir = os.path.join(
+        icon_path = os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "Icons"
+            "Icons", "alignment_route.svg"
         )
-        if obj and hasattr(obj, "AlignmentType"):
-            atype = obj.AlignmentType
-            if atype in ("Alignment", "Route"):
-                icon_path = os.path.join(icons_dir, "alignment_route.svg")
-            else:
-                icon_path = os.path.join(icons_dir, "alignment_structure.svg")
-            if os.path.exists(icon_path):
-                return icon_path
-        return ""
+        return icon_path if os.path.exists(icon_path) else ""
 
     def setEdit(self, vobj, mode=0):
         return False
@@ -114,13 +94,9 @@ class InfraAlignmentViewProvider:
 
     def _apply_visual(self, vobj):
         try:
-            obj   = vobj.Object
-            atype = obj.AlignmentType if hasattr(obj, "AlignmentType") else "Alignment"
-            color = COLORS.get(atype, (0.5, 0.5, 0.5))
-            width = LINE_WIDTH.get(atype, 2.0)
-            vobj.LineColor  = color
-            vobj.LineWidth  = width
-            vobj.PointColor = color
+            vobj.LineColor  = LINE_COLOR
+            vobj.LineWidth  = LINE_WIDTH
+            vobj.PointColor = LINE_COLOR
             vobj.PointSize  = 4.0
         except Exception as e:
             App.Console.PrintWarning(
@@ -138,7 +114,7 @@ def attach_view_provider(obj):
     Must be called after make_infra_alignment() and before recompute().
 
     Example:
-        obj = make_infra_alignment("MainRoad", "Alignment")
+        obj = make_infra_alignment("MainRoad")
         attach_view_provider(obj)
         App.ActiveDocument.recompute()
     """

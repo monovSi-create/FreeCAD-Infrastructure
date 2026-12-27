@@ -147,7 +147,7 @@ def split_at_gaps(obj):
 
     created = []
     for k, (ppts, pcur) in enumerate(parts[1:], 2):
-        new = make_infra_alignment(name="InfraAlignment", alignment_type=obj.AlignmentType)
+        new = make_infra_alignment(name="InfraAlignment")
         attach_view_provider(new)
         new.Label = "%s (%d)" % (obj.Label, k)
         for name in STYLE_PROP_NAMES:

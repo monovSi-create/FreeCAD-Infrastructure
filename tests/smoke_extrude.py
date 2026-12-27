@@ -69,7 +69,7 @@ from InfraProfile.ProfileFeature import make_profile
 from InfraSolids.SolidFeatures import make_profile_solid
 
 doc = App.newDocument("ex")
-al = make_infra_alignment("A", "Alignment")
+al = make_infra_alignment("A")
 al.Points = [Vector(0, 0, 0), Vector(300, 0, 0)]
 al.StartStation = 1000.0
 doc.recompute()
@@ -126,7 +126,7 @@ check(ac.Shape.isNull() or not ac.Shape.Solids, "zero width: nothing")
 ac.N1, ac.N2 = -3.0, 5.0
 doc.recompute()
 # a curved alignment: the solid follows it
-al2 = make_infra_alignment("B", "Alignment")
+al2 = make_infra_alignment("B")
 al2.Points = [Vector(0, 100, 0), Vector(100, 100, 0), Vector(100, 200, 0)]
 al2.CurveParams = json.dumps({"1": {"type": "Arc", "radius": 40.0}})
 doc.recompute()

@@ -142,17 +142,16 @@ class Cmd_CreateAlignment_Interactive:
         return App.ActiveDocument is not None
 
     def Activated(self):
-        asked = _ask_alignment_type()
-        if asked is None:
+        label = _ask_alignment_name()
+        if label is None:
             return
-        atype, label = asked
 
         from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
         from InfraAlignment.InfraAlignmentViewProvider import attach_view_provider
         from Views.ViewLayoutManager import ViewLayoutManager, LAYOUT_PLAN
         from Views.ViewSyncBus import get_bus
 
-        obj = make_infra_alignment(name="InfraAlignment", alignment_type=atype)
+        obj = make_infra_alignment(name="InfraAlignment")
         apply_label(obj, label)
         attach_view_provider(obj)
         App.ActiveDocument.recompute()
@@ -221,15 +220,14 @@ class Cmd_CreateAlignment_FromSelection:
             )
             return
 
-        asked = _ask_alignment_type()
-        if asked is None:
+        label = _ask_alignment_name()
+        if label is None:
             return
-        atype, label = asked
 
         from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
         from InfraAlignment.InfraAlignmentViewProvider import attach_view_provider
 
-        obj = make_infra_alignment(name="InfraAlignment", alignment_type=atype)
+        obj = make_infra_alignment(name="InfraAlignment")
         apply_label(obj, label)
         obj.Points = points
         attach_view_provider(obj)
@@ -385,9 +383,8 @@ def _icons_dir():
     )
 
 
-def _ask_alignment_type():
-    """Dialog for a new alignment: name and axis type. Returns
-    (type, name) - type is 'Alignment' or 'Structure' - or None."""
+def _ask_alignment_name():
+    """Dialog for a new alignment. Returns its name or None."""
     from Views.NewObjectDialogs import ask_alignment
     return ask_alignment(Gui.getMainWindow())
 

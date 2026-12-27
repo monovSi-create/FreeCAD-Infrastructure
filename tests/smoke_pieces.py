@@ -20,7 +20,7 @@ def check(cond, msg):
 
 
 doc = App.newDocument("Pieces")
-ax = make_infra_alignment("A", "Alignment")
+ax = make_infra_alignment("A")
 ax.Points = [V(0, 0, 0), V(60, 0, 0), V(120, 30, 0), V(200, 30, 0)]
 ax.CurveParams = json.dumps({"1": {"type": "Arc", "radius": 150.0}})
 doc.recompute()

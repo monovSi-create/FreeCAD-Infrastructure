@@ -64,7 +64,7 @@ doc = App.newDocument("smoke_profile")
 # -----------------------------------------------------------------------------
 #  1. Alignment with an arc at PI 1
 # -----------------------------------------------------------------------------
-axis = make_infra_alignment("Axis", "Alignment")
+axis = make_infra_alignment("Axis")
 axis.Points = [Vector(0, 0, 0), Vector(300, 0, 0), Vector(600, 300, 0)]
 # CurveParams is keyed by PI index as a string; endpoints cannot carry a curve.
 axis.CurveParams = json.dumps({"1": {"type": "Arc", "radius": 100.0}})

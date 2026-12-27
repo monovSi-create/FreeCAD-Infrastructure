@@ -160,7 +160,7 @@ from InfraProfile.ProfileFeature import make_profile
 from InfraSolids.SolidFeatures import make_profile_solid
 from InfraSolids import SectionTemplate as ST
 doc = App.newDocument("TplSmoke")
-ax = make_infra_alignment("Ax", "Alignment")
+ax = make_infra_alignment("Ax")
 ax.Points = [Vector(0, 0, 0), Vector(200, 0, 0)]
 doc.recompute()
 prof = make_profile(ax, "P")

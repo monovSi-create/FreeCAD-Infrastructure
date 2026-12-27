@@ -54,7 +54,7 @@ check(rc["1"]["radius"] == 90.0 and rc["1"].get("spiral_in") == 10.0, "spiral_ou
 
 print("[3] reverse an alignment with a section and a profile")
 doc = App.newDocument("TrSmoke")
-a = make_infra_alignment("A", "Alignment")
+a = make_infra_alignment("A")
 a.Points = pts
 a.CurveParams = json.dumps({"1": {"type": "Arc", "radius": 80.0}, "2": {"type": "Arc", "radius": 90.0}})
 doc.recompute()

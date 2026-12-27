@@ -63,7 +63,7 @@ check(parts[1][1] == {"1": {"type": "Arc", "radius": 70.0}} and parts[0][1] == {
 
 print("[5] alignment object: delete, close, split")
 doc = App.newDocument("GapSmoke")
-ax = make_infra_alignment("Ax", "Alignment")
+ax = make_infra_alignment("Ax")
 ax.Points = [Vector(x, y, 0) for x, y in pts]
 ax.CurveParams = json.dumps(cur)
 doc.recompute()
@@ -97,7 +97,7 @@ w2 = CoordinateManager(created[0]).point_on_axis(float(sec.Station))
 check((w2 - world).Length < 0.05, "section is still at the same place")
 
 print("[6] reverse keeps gaps in place")
-ax2 = make_infra_alignment("Ax2", "Alignment")
+ax2 = make_infra_alignment("Ax2")
 ax2.Points = [Vector(x, y, 0) for x, y in pts]
 doc.recompute()
 ax2.Gaps = json.dumps([0])
@@ -158,7 +158,7 @@ p4, c4, g4 = GP.delete_figure(els, ai, pa, ca, [])
 check(len(p4) == 5 and g4 == [1] and not c4, "arc deleted between two straights: gap %s" % g4)
 
 print("[9] alignment object: clear")
-ax3 = make_infra_alignment("Ax3", "Alignment")
+ax3 = make_infra_alignment("Ax3")
 ax3.Points = [Vector(x, y, 0) for x, y in pa]
 ax3.StartStation = 500.0
 doc.recompute()

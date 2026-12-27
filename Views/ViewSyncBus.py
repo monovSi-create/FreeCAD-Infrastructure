@@ -417,7 +417,7 @@ class _DocumentObserver:
 
         if proxy_type == "InfraAlignmentFeature":
             from InfraAlignment.AlignmentStyle import STYLE_PROP_NAMES
-            if (prop in ("Points", "StartStation", "AlignmentType",
+            if (prop in ("Points", "StartStation",
                          "SourceAlignment", "BaseOffset", "OffsetZones",
                          "DetachedParts")
                     or prop in STYLE_PROP_NAMES):

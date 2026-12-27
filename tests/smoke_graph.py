@@ -202,7 +202,7 @@ from InfraSolids import SolidFeatures as SF
 from FreeCAD import Vector
 
 doc = App.newDocument("smoke_graph")
-axis = make_infra_alignment(name="InfraAlignment", alignment_type="Alignment")
+axis = make_infra_alignment(name="InfraAlignment")
 axis.Points = [Vector(0, 0, 0), Vector(20, 0, 0)]
 doc.recompute()
 prof = make_profile(axis, name="Profile")
@@ -377,7 +377,7 @@ from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
 from InfraProfile.ProfileFeature import make_profile
 from InfraSolids.SolidFeatures import make_profile_solid
 doc = App.newDocument("Layouts")
-ax = make_infra_alignment("A", "Alignment")
+ax = make_infra_alignment("A")
 ax.Points = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
 ax.StartStation = 100.0
 doc.recompute()
@@ -482,7 +482,7 @@ for builder in (GE.example_road, GE.example_bridge):
     check(not bad, "%s at the parameter limits" % builder.__name__)
 
 doc = App.newDocument("Targets")
-ax = make_infra_alignment("A", "Alignment")
+ax = make_infra_alignment("A")
 ax.Points = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
 doc.recompute()
 prof = make_profile(ax, "P")
@@ -571,7 +571,7 @@ check(abs(box.ZMin + 4.0) < 0.05 and box.YMax > 9.0, "fill slopes follow the gro
 # a profile and an alignment as targets
 low = make_profile(ax, "Low")
 low.PVIPoints = [App.Vector(0, -5, 0), App.Vector(100, -7, 0)]
-side = make_infra_alignment("Side", "Alignment")
+side = make_infra_alignment("Side")
 side.Points = [App.Vector(0, -6, 0), App.Vector(100, -6, 0)]     # 6 m to the right
 doc.recompute()
 t = GE.new_template()
@@ -695,7 +695,7 @@ check([p[1] for p in L.positions(r["elements"][0]["layout"], 0.0, 8.0)] == [1, 3
       "rows every 2 m")
 
 doc = App.newDocument("Elements")
-ax = make_infra_alignment("A", "Alignment")
+ax = make_infra_alignment("A")
 ax.Points = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
 doc.recompute()
 prof = make_profile(ax, "P")

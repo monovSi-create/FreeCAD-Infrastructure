@@ -50,7 +50,7 @@ check("does not cross" in rep[1]["reason"], "reason text")
 
 print("[2] body on a straight alignment")
 doc = App.newDocument("body")
-al = make_infra_alignment("A", "Alignment")
+al = make_infra_alignment("A")
 al.Points = [Vector(0, 0, 0), Vector(200, 0, 0)]
 al.StartStation = 1000.0
 doc.recompute()
@@ -125,7 +125,7 @@ check(pr and near(pr[0]["pts"][0][1], 10.0, 1e-6) and near(pr[0]["pts"][-1][1], 
 check(B.opened_body(doc) is None and B.close_body(doc) is False, "isolation needs a GUI, nothing open")
 
 print("[6] curved alignment: the axis is offset along the curve")
-al2 = make_infra_alignment("C", "Alignment")
+al2 = make_infra_alignment("C")
 al2.Points = [Vector(0, 0, 0), Vector(100, 0, 0), Vector(100, 100, 0)]
 al2.CurveParams = json.dumps({"1": {"type": "Arc", "radius": 40.0}})
 doc.recompute()

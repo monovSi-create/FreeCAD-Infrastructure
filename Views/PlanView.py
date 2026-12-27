@@ -27,6 +27,7 @@ import FreeCADGui as Gui
 from PySide2 import QtWidgets, QtCore, QtGui
 from PySide2.QtCore import Qt, QPointF, QRectF
 from PySide2.QtGui import QPen, QBrush, QColor, QFont, QPainterPath, QTransform
+from InfraAlignment.InfraAlignmentFeature import is_alignment
 
 
 # -------------------------------------------------------------------------
@@ -938,7 +939,7 @@ class PlanView(QtWidgets.QWidget):
         # a selection made elsewhere (model tree, another view)
         found = None
         for o in objects:
-            if hasattr(o, "AlignmentType") and hasattr(o, "Elements"):
+            if is_alignment(o):
                 found = o
                 break
         self._sel_alignment = found
@@ -1010,7 +1011,7 @@ class PlanView(QtWidgets.QWidget):
 
     def _on_object_added(self, event):
         obj = event.data.get("object")
-        if obj and hasattr(obj, "AlignmentType"):
+        if is_alignment(obj):
             self._scene.add_alignment_item(obj)
 
     def _on_object_removed(self, event):
@@ -1285,7 +1286,7 @@ class PlanScene(QtWidgets.QGraphicsScene):
         doc = getattr(active, "Document", None) or App.ActiveDocument
         if doc is None:
             return []
-        result = [o for o in doc.Objects if hasattr(o, "AlignmentType")]
+        result = [o for o in doc.Objects if is_alignment(o)]
         # Draw the active one last so it ends up on top
         if active is not None and active in result:
             result.remove(active)
@@ -1303,7 +1304,6 @@ class PlanScene(QtWidgets.QGraphicsScene):
 
         from InfraAlignment.AlignmentStyle import read_style
         style   = read_style(alignment)
-        is_main = alignment.AlignmentType in ("Alignment", "Route")
         r, g, b = style["LineColor"]
         color   = QColor(int(round(r * 255)), int(round(g * 255)),
                          int(round(b * 255)))
@@ -1353,7 +1353,7 @@ class PlanScene(QtWidgets.QGraphicsScene):
             self._layer_alignment.addToGroup(circle)
 
         # Station ticks and labels (main Alignment only)
-        if is_main and self._show_stations:
+        if self._show_stations:
             self._draw_station_marks(alignment, color, style)
 
         if style["ShowEndMarks"]:
@@ -1988,7 +1988,7 @@ class PlanGraphicsView(QtWidgets.QGraphicsView):
             return
         QtWidgets.QToolTip.showText(
             self.mapToGlobal(self._tip_pos),
-            "%s  (%s)" % (obj.Label, obj.AlignmentType), self)
+            obj.Label, self)
 
     def _alignment_name_at(self, pos):
         """Name of the alignment drawn under the widget position, or None."""

@@ -15,6 +15,7 @@
 from InfraI18n import tr as _tr
 import FreeCAD as App
 import FreeCADGui as Gui
+from InfraAlignment.InfraAlignmentFeature import is_alignment
 
 
 # Layout constants - used as keys in menus and commands
@@ -294,7 +295,7 @@ class ViewLayoutManager:
         """
         # 1. Selected object
         for obj in Gui.Selection.getSelection():
-            if hasattr(obj, "AlignmentType"):
+            if is_alignment(obj):
                 return obj
 
         # 2. Bus state
@@ -307,7 +308,7 @@ class ViewLayoutManager:
         doc = App.ActiveDocument
         if doc:
             for obj in doc.Objects:
-                if hasattr(obj, "AlignmentType"):
+                if is_alignment(obj):
                     return obj
 
         return None

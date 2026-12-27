@@ -187,7 +187,7 @@ def text_rotation(axis_bearing_deg, angle, ref):
 DEFAULTS = dict((p[0], p[2]) for p in STYLE_PROPS)
 
 # Structure axes are blue by default (same as the old hard-coded colour)
-STRUCTURE_COLOR = (30 / 255.0, 130 / 255.0, 1.0)
+
 
 
 def ensure_style_properties(obj):
@@ -206,9 +206,6 @@ def ensure_style_properties(obj):
         if name == "LineStyle":
             obj.LineStyle = LINE_STYLES
             obj.LineStyle = default
-        elif name == "LineColor":
-            is_struct = getattr(obj, "AlignmentType", "") == "Structure"
-            obj.LineColor = STRUCTURE_COLOR if is_struct else default
         else:
             setattr(obj, name, default)
             try:       # an imperial document: steps of 100 ft / 20 ft, not metres

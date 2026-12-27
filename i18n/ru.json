@@ -156,7 +156,6 @@
 "Alignment": "Трасса",
 "Alignment '%s' was left in %d parts (a figure was deleted).": "Трасса '%s' осталась из %d частей (элемент был удалён).",
 "Alignment '%s', length %.2f m": "Трасса '%s', длина %.2f м",
-"Alignment - main road axis with independent stationing\nStructure - secondary axis referenced to a parent Alignment": "Alignment - главная ось дороги с независимым пикетажем\nStructure - второстепенная ось, привязанная к родительской трассе",
 "Alignment <b>%s</b> follows <b>%s</b>.": "Трасса <b>%s</b> следует за <b>%s</b>.",
 "Alignment Geometry Editor - %s": "Редактор геометрии трассы - %s",
 "Alignment in parts": "Трасса из частей",
@@ -206,7 +205,6 @@
 "Axis CS (pk / offset / elevation)": "СК трассы (пикет / смещение / отметка)",
 "Axis Z": "Z оси",
 "Axis shown in this view": "Ось, показанная в этом виде",
-"Axis type": "Тип оси",
 "Axis: <b>%s</b> (offset %+.3f). Figures: %d.": "Ось: <b>%s</b> (смещение %+.3f). Фигур: %d.",
 "Azimuth: 0 = North, clockwise": "Азимут: 0 = север, по часовой стрелке",
 "Back": "Назад",
@@ -1233,7 +1231,6 @@
 "Straight": "Прямая",
 "Straight by bearing and length": "Прямая по азимуту и длине",
 "Straight by bearing...": "Прямая по азимуту...",
-"Structure": "Сооружение",
 "Style": "Начертание",
 "Surface": "Поверхность",
 "Symbol at both ends:": "Знак на обоих концах:",
@@ -1469,5 +1466,7 @@
 "Select the pieces to put back. Your manual changes to them are lost.": "Выберите звенья для возврата. Ваши ручные правки в них будут потеряны.",
 "Piece": "Звено",
 "Select stations": "Выделить по пикетажу",
-"to": "до"
+"to": "до",
+"Infrastructure project": "Проект инфраструктуры",
+"Create an empty linear infrastructure project": "Создать пустой проект линейного сооружения"
 }

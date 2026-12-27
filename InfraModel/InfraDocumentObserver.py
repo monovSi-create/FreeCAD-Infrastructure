@@ -49,13 +49,13 @@ class InfraDocumentObserver:
             from Views.ViewSyncBus import get_bus
 
             model  = InfraModel.get_or_create(doc)
-            routes = model.get_routes()
+            alignments = model.get_alignments()
 
-            if routes:
-                get_bus().set_active_alignment(routes[0])
+            if alignments:
+                get_bus().set_active_alignment(alignments[0])
                 App.Console.PrintLog(
                     "[InfraDocumentObserver] Active alignment: %s\n"
-                    % routes[0].Label
+                    % alignments[0].Label
                 )
 
         except Exception as e:

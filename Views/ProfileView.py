@@ -43,8 +43,7 @@ from PySide2.QtGui import QPen, QBrush, QColor, QFont, QPainterPath, QTransform
 COLOR_BG            = QColor(252, 252, 252)
 COLOR_GRID          = QColor(220, 220, 220)
 COLOR_GRID_MAJOR    = QColor(180, 180, 180)
-COLOR_GRADE_ROUTE   = QColor(255, 140,   0)   # orange - Route grade line
-COLOR_GRADE_STRUCT  = QColor( 30, 130, 255)   # blue   - Structure
+COLOR_GRADE         = QColor(255, 140,   0)   # orange - grade line
 COLOR_SECTION_MARK  = QColor(200,  50,  50)   # red    - section vertical line
 COLOR_SECTION_ACTIVE= QColor(255,   0,   0)   # bright red
 COLOR_LABEL         = QColor( 60,  60,  60)
@@ -1127,10 +1126,7 @@ class ProfileScene(QtWidgets.QGraphicsScene):
         # drawn only when it carries information or when asked for.
         if not self._show_axis_z and not any(abs(p.z) > 1e-9 for p in pts):
             return
-        is_route = (self._alignment.AlignmentType == "Route")
-        color = COLOR_GRADE_ROUTE if is_route else COLOR_GRADE_STRUCT
-
-        pen = QPen(color, GRADE_WIDTH)
+        pen = QPen(COLOR_GRADE, GRADE_WIDTH)
         pen.setCosmetic(True)
 
         # Build (s, z) pairs for each vertex

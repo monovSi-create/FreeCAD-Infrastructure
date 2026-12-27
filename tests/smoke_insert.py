@@ -10,7 +10,7 @@ app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
 from InfraBlocks import Blocks as B, Insertion as INS
 doc = App.newDocument("T")
-ax = make_infra_alignment("A","Alignment"); ax.Points=[App.Vector(0,0,0),App.Vector(100,0,0),App.Vector(100,100,0)]; doc.recompute()
+ax = make_infra_alignment("A"); ax.Points=[App.Vector(0,0,0),App.Vector(100,0,0),App.Vector(100,100,0)]; doc.recompute()
 cyl = doc.addObject("Part::Cylinder","C"); cyl.Radius, cyl.Height = 50,500
 B.make_block(cyl,"Post",unit="mm"); doc.recompute()
 bad=[]

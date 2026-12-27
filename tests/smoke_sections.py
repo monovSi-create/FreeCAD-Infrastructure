@@ -74,7 +74,7 @@ from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
 from CrossSection import SectionTools as T
 
 doc = App.newDocument("sec")
-al = make_infra_alignment("A", "Alignment")
+al = make_infra_alignment("A")
 al.Points = [Vector(0, 0, 0), Vector(100, 0, 0)]
 al.StartStation = 500.0
 doc.recompute()
@@ -133,7 +133,7 @@ App.closeDocument(d2.Name)
 print("[5] only the visible model is cut; n is measured in the cutting plane")
 from CrossSection import ModelObjects as MO
 d3 = App.newDocument("secmodel")
-hp = make_infra_alignment("H", "Alignment")          # a hairpin: two legs 10 m apart
+hp = make_infra_alignment("H")          # a hairpin: two legs 10 m apart
 hp.Points = [Vector(0, 0, 0), Vector(100, 0, 0), Vector(100, 10, 0), Vector(0, 10, 0)]
 d3.recompute()
 far = d3.addObject("Part::Feature", "Far")

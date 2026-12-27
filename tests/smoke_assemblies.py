@@ -50,7 +50,7 @@ STRIP = {"params": {"b": 0.6, "h": 1.2},
 
 
 def setup(doc, tag=""):
-    ax = make_infra_alignment("Ax" + tag, "Alignment")
+    ax = make_infra_alignment("Ax" + tag)
     ax.Points = [Vector(0, 0, 0), Vector(200, 0, 0)]
     doc.recompute()
     prof = make_profile(ax, "P" + tag)
