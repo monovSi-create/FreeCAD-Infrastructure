@@ -46,18 +46,26 @@ MODE_NODES, MODE_TEST = "nodes", "test"
 _PX = 9.0
 _open = {}
 
+# The Add menu: three groups, each split by what it works with. A node of a
+# family (GraphEdit.FAMILIES) stands for all its modes.
 ADD_MENU = (
-    ("Inputs", ("number", "param", "context", "index", "target")),
-    ("Geometry", ("point", "polar", "between", "to_level", "meet", "to_surface", "coords")),
-    ("Logic", ("math", "compare", "logic", "not", "in_range", "switch", "switch_point", "select")),
-    ("Loops", ("loop_range", "loop_while", "loop_points", "filter", "filter_points", "reduce")),
-    ("Code", ("python",)),
-    ("Result", ("shape", "ring")),
-    ("Along the axis", ("layout",)),
-    ("Lists", ("points_row", "points_arc", "points_formula", "points_xy", "series", "map",
-               "move", "join", "item", "count")),
-    ("Blocks", ("element",)),
+    ("Creation", (
+        ("Values", ("number", "param", "series", "context", "target")),
+        ("Points", ("point", "meet", "to_surface", "points_row", "points_formula")),
+        ("Figures", ("shape", "rect", "circle", "ring")),
+        ("Along the axis", ("layout", "element")),
+    )),
+    ("Editing", (
+        ("Points", ("move",)),
+        ("Values and lists", ("math", "compare", "switch", "join", "filter")),
+    )),
+    ("Get information", (
+        ("Points", ("coords",)),
+        ("Lists", ("item", "count", "reduce")),
+        ("Repeat", ("index",)),
+    )),
 )
+EXTRA_MENU = ("python",)        # for advanced users, below the groups
 DEMO_BLOCK = "Demo bolt"
 
 # tooltips of the formula fields, by node type
@@ -70,7 +78,7 @@ FORMULA_TIPS = {
 }
 LOOP_TITLES = (("Repeat N times", "count"), ("For each item of a list", "each"),
                ("Repeat while an output is true", "while"))
-EXAMPLES = (("Reinforced soil wall", "example_mse_wall"),
+EXAMPLES = (("Reinforced soil wall", "example_wall"),
             ("Tunnel with segmental lining", "example_tunnel"),
             ("Concrete girder bridge", "example_bridge"),
             ("Road on terrain", "example_road"),
@@ -1028,10 +1036,21 @@ class NodeDesigner(QtWidgets.QWidget):
 
     def _fill_add_menu(self, menu, pos):
         menu.clear()
-        for title, types in ADD_MENU:
+        def entry(target, t):
+            fam = GE.family_of(t)
+            title = fam[0] if fam else G.NODE_TYPES[t][0]
+            target.addAction(_tr(title), lambda t=t: self.add_node(t, pos))
+
+        for title, sections in ADD_MENU:
             sub = menu.addMenu(_tr(title))
-            for t in types:
-                sub.addAction(_tr(G.NODE_TYPES[t][0]), lambda t=t: self.add_node(t, pos))
+            for section, types in sections:
+                if sub.actions():
+                    sub.addSeparator()
+                sub.addAction(_tr(section).upper()).setEnabled(False)
+                for t in types:
+                    entry(sub, t)
+        for t in EXTRA_MENU:
+            entry(menu, t)
         lib = menu.addMenu(_tr("Library (custom nodes)"))
         items = GE.library(library_folder())
         for title, data in items:
@@ -1203,6 +1222,19 @@ class NodeDesigner(QtWidgets.QWidget):
         f = QtWidgets.QFormLayout()
         v.addLayout(f)
         names = [name for name, _d in G.NODE_TYPES[t][3]]
+        fam = GE.family_of(t)
+        if fam:
+            labels = [label for _t, label in fam[1]]
+            current = next(label for t_, label in fam[1] if t_ == t)
+
+            def mode(s, fam=fam):
+                new = next(t_ for t_, label in fam[1] if label == s)
+                QtCore.QTimer.singleShot(0, lambda: self._edit(
+                    lambda: GE.set_mode(self.asm, self.scope_name, nid, new)))
+            f.addRow(_tr("Mode"), self._combo(labels, current, mode))
+        if "anchor" in names:
+            f.addRow(_tr("Anchor"), self._combo(list(G.ANCHORS), G.field(node, "anchor"),
+                                           lambda s: self.set_field(nid, "anchor", s)))
         if t == "group" and gname in self.asm.get("groups", {}):
             f.addRow(_tr("Title"), self._line(self.asm["groups"][gname].get("title"), lambda s:
                                          self._edit(lambda: GE.set_title(self.asm, gname, s))))

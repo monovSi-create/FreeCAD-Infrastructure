@@ -995,7 +995,15 @@ d = NDM.NodeDesigner(STW.make_template(doc, label="UiL"))
 d.resize(1400, 800)
 d.show()
 settle()
-menu_types = [t_ for _title, types in NDM.ADD_MENU for t_ in types]
+listed = [t_ for _g, sections in NDM.ADD_MENU for _s, types in sections for t_ in types]
+listed += list(NDM.EXTRA_MENU)
+menu_types = []
+for t_ in listed:
+    fam = GE.family_of(t_)
+    menu_types += [m for m, _l in fam[1]] if fam else [t_]
+hidden = {"group", "group_in", "group_out", "rules"}
+check(set(G.NODE_TYPES) - hidden == set(menu_types),
+      "every node is in the Add menu %s" % sorted(set(G.NODE_TYPES) - hidden - set(menu_types)))
 new_types = ["compare", "logic", "not", "in_range", "select", "loop_range", "loop_while",
              "loop_points", "filter", "filter_points", "reduce", "python"]
 check(all(t_ in menu_types for t_ in new_types), "the new nodes are in the Add menu")
@@ -1085,6 +1093,64 @@ check("boom &lt;b&gt;" in bad and "A &lt;x&gt;" in bad, "names and errors are es
 d.dirty = False
 d.close()
 App.closeDocument(doc.Name)
+
+print("[20] modes of a node, rectangle and circle, the built wall")
+size = lambda sh: abs(AS.polygon_area(sh["points"]))
+m = GE.new_template()
+m, o = GE.add_node(m, None, "point", fields={"name": "O"})
+m, q = GE.add_node(m, None, "point", values={"dn": 2.0})
+m = GE.connect(m, None, o, "p", q, "from")
+m = GE.set_mode(m, None, q, "polar")
+node = G.node_by_id(m["graph"], q)
+check(node["type"] == "polar" and node["fields"]["name"] != "O" and
+      G.wire_into(m["graph"], q, "from") is not None, "offset -> angle keeps the wire and name")
+m = GE.set_mode(m, None, q, "between")
+check(G.wire_into(m["graph"], q, "from") is None, "a wire that no longer fits is dropped")
+try:
+    GE.set_mode(m, None, q, "math")
+    check(False, "a mode of another family")
+except GE.EditError:
+    check(True, "a mode of another family is refused")
+m = GE.new_template()
+m, _r = GE.add_node(m, None, "rect", values={"width": 2.0, "height": 1.0},
+                    fields={"name": "R", "anchor": "bottom right"})
+m, _c = GE.add_node(m, None, "circle", values={"r": 1.0}, fields={"name": "C", "kind": "Shell"})
+r = AS.evaluate(m, {"s": 0.0, "grade": 0.0, "z": 0.0})
+by = {x["name"]: x for x in r["shapes"]}
+check(not r["errors"] and close(size(by["R"]), 2.0) and
+      close(min(p_[0] for p_ in by["R"]["points"]), -2.0), "rectangle %s" % r["errors"])
+check(by["C"]["kind"] == "Shell" and close(size(by["C"]), 3.14159, 0.02), "circle")
+
+wall = GE.example_wall()
+r = AS.evaluate(wall, {"s": 0.0, "grade": 0.0, "z": 0.0})
+check(not r["errors"] and not AS.check_result(r), "wall: %s %s" % (r["errors"], AS.check_result(r)))
+by = {x["name"]: x for x in r["shapes"]}
+for n_ in ("Facing1", "Facing5", "Backfill5", "Grid5", "Drain3", "Pad", "Coping", "Pipe", "Retained"):
+    check(n_ in by, "wall has " + n_)
+# ground at the wall top, 1:1 cut: from (4, 0) to (7, 3); staircase back face 4.0 .. 4.4
+check(close(size(by["Retained"]), 0.5 * 3.0 * 3.0 - 0.6 * (0.1 + 0.2 + 0.3 + 0.4), 1e-3),
+      "retained fill %s" % size(by["Retained"]))
+check(not AS.evaluate(wall, {}, {"layers": 1, "drain_layers": 0})["errors"], "one course")
+
+doc = App.newDocument("wall_built")
+axis = make_infra_alignment("WallAxis")
+axis.Points = [Vector(0, 0, 0), Vector(20, 0, 0)]
+doc.recompute()
+prof = make_profile(axis, name="WallProfile")
+prof.PVIPoints = [Vector(0, 0, 0), Vector(20, 0, 0)]
+doc.recompute()
+tpl2 = ST.make_template(doc, assembly=wall, label="Wall2")
+solid2 = SF.make_profile_solid(prof, [], step=5.0)
+solid2.Template = tpl2
+doc.recompute()
+check(tpl2.Problems == "none" and not solid2.BuildProblems, "build: %s %s"
+      % (tpl2.Problems, solid2.BuildProblems))
+info = json.loads(solid2.ShapeInfo)
+print("   solids:", sorted({i["name"] for i in info}))
+face = [i for i in info if i["name"] == "Facing1"]
+check(face and abs(sum(i["volume"] for i in face) - 0.2 * 0.6 * 20 * (1.49 / 1.5)) < 0.05,
+      "facing volume %s (%d pieces)" % (sum(i["volume"] for i in face), len(face)))
+check(solid2.Shape.isValid(), "valid shape")
 
 print()
 if failures:

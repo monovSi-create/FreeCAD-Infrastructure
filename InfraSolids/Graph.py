@@ -25,6 +25,7 @@
 # (number of passes) and the numeric group inputs by name. Names of points and
 # shapes made in a repeated group get the pass number (or use {i} in the name).
 
+import collections
 from InfraSolids import Assembly as AS
 from InfraSolids import PyNode as PY
 from InfraSolids import Targets as TG
@@ -48,6 +49,11 @@ LOOP_COUNT, LOOP_EACH, LOOP_WHILE = "count", "each", "while"
 LOOPS = (LOOP_COUNT, LOOP_EACH, LOOP_WHILE)
 WHILE_DEFAULT_MAX = 100
 ARC_STEP = 5.0          # degrees per chord of a ring segment
+# which point of a rectangle stands at its input "at": (share of width, of height)
+ANCHORS = collections.OrderedDict((
+    ("bottom left", (0.0, 0.0)), ("bottom middle", (0.5, 0.0)), ("bottom right", (1.0, 0.0)),
+    ("middle", (0.5, 0.5)),
+    ("top left", (0.0, 1.0)), ("top middle", (0.5, 1.0)), ("top right", (1.0, 1.0))))
 
 
 def _inp(name, typ=NUM, default=0.0):
@@ -136,6 +142,14 @@ NODE_TYPES = {
                               _inp("r_out", NUM, 3.0), _inp("a1"), _inp("a2", NUM, 60.0),
                               _inp("on", NUM, 1.0), _inp("along", LAYOUT, None)],
              [], [("name", "Ring"), ("kind", "Solid"), ("fill", ""), ("properties", "")]),
+    "rect": ("Rectangle", [_inp("at", POINT, None), _inp("width", NUM, 1.0),
+                           _inp("height", NUM, 1.0), _inp("on", NUM, 1.0),
+                           _inp("along", LAYOUT, None)],
+             [], [("name", "Body"), ("kind", "Solid"), ("fill", ""), ("properties", ""),
+                  ("anchor", "bottom left")]),
+    "circle": ("Circle", [_inp("center", POINT, None), _inp("r", NUM, 0.5), _inp("on", NUM, 1.0),
+                          _inp("along", LAYOUT, None)],
+               [], [("name", "Round"), ("kind", "Solid"), ("fill", ""), ("properties", "")]),
     "layout": ("Along the axis", [_inp("length"), _inp("step"), _inp("first"),
                                   _inp("count"), _inp("pivot", POINT, None)],
                [("layout", LAYOUT)], [("roll", "0"), ("copies", "no")]),
@@ -367,6 +381,9 @@ class _Frame:
             return {}
         if t == "ring":
             self.ring(node)
+            return {}
+        if t in ("rect", "circle"):
+            getattr(self, t)(node)
             return {}
         if t == "layout":
             return {"layout": self.layout(node)}
@@ -853,6 +870,42 @@ class _Frame:
             pts += arc(r_in)[::-1] if r_in > 1e-9 else [(c[0], c[1])]
         self.emit(node, kind, pts, [])
 
+    def figure_kind(self, node):
+        kind = field(node, "kind") or "Solid"
+        if kind not in AS.SHAPE_KINDS:
+            raise GraphError("unknown contour kind '%s'" % kind)
+        return kind
+
+    def rect(self, node):
+        if not self.input(node, "on", NUM, 1.0):
+            return
+        kind = self.figure_kind(node)
+        n0, z0 = self.origin(node, "at")
+        w = self.input(node, "width", NUM, 1.0)
+        h = self.input(node, "height", NUM, 1.0)
+        if w <= 0 or h <= 0:
+            raise GraphError("width and height must be over 0")
+        anchor = field(node, "anchor")
+        if anchor not in ANCHORS:
+            raise GraphError("unknown anchor '%s'" % anchor)
+        kx, ky = ANCHORS[anchor]
+        x, y = n0 - kx * w, z0 - ky * h
+        self.emit(node, kind, [(x, y), (x + w, y), (x + w, y + h), (x, y + h)], [])
+
+    def circle(self, node):
+        """A full circle. A hollow pipe is the kind Shell."""
+        if not self.input(node, "on", NUM, 1.0):
+            return
+        kind = self.figure_kind(node)
+        cn, cz = self.origin(node, "center")
+        r = self.input(node, "r", NUM, 0.5)
+        if r <= 0:
+            raise GraphError("the radius must be over 0")
+        count = int(round(360.0 / (2 * ARC_STEP)))
+        angles = [AS.math.radians(360.0 * k / count) for k in range(count)]
+        self.emit(node, kind, [(cn + r * AS.math.cos(a), cz + r * AS.math.sin(a))
+                               for a in angles], [])
+
     def layout(self, node):
         """The longitudinal layout record (InfraSolids/Layout.py)."""
         values = {p: self.input(node, p, NUM, 0.0) for p in ("length", "step", "first", "count")}
@@ -1002,7 +1055,7 @@ class _Frame:
         """Build every node that makes something, in the order of the list."""
         for node in self.graph.get("nodes", []):
             if node["type"] in ("point", "polar", "between", "to_level", "meet",
-                                "target", "to_surface", "shape", "ring", "layout",
+                                "target", "to_surface", "shape", "ring", "rect", "circle", "layout",
                                 "group", "rules", "element", "points_row", "points_arc",
                                 "points_formula", "points_xy", "move", "join", "series", "map",
                                 "loop_range", "loop_while", "loop_points", "filter",
