@@ -385,16 +385,29 @@ def _build_assembly(obj, prof, assembly, pieces):
             return
         first = run[0][1]
         kind = first.get("kind", "Solid")
-        wires = []
-        for f, _sh, pts in run:
-            ring = [f.point(n + on, dz + oz) for n, dz in pts]
-            wires.append(Part.makePolygon(ring if kind == "Surface" else ring + [ring[0]]))
-        solid = Part.makeLoft(wires, kind == "Solid", True)
-        try:
-            if kind == "Solid" and solid.Volume < 0:
-                solid.reverse()
-        except Exception:
-            pass
+
+        def lofted(loops):
+            wires = []
+            for (f, _sh, _pts, _holes), pts in zip(run, loops):
+                ring = [f.point(n + on, dz + oz) for n, dz in pts]
+                wires.append(Part.makePolygon(ring if kind == "Surface" else ring + [ring[0]]))
+            shape = Part.makeLoft(wires, kind == "Solid", True)
+            try:
+                if kind == "Solid" and shape.Volume < 0:
+                    shape.reverse()
+            except Exception:
+                pass
+            return shape
+
+        solid = lofted([item[2] for item in run])
+        inner = [lofted([item[3][i] for item in run]) for i in range(len(run[0][3]))]
+        if inner:           # openings of a drawn figure
+            if kind == "Solid":
+                solid = solid.cut(Part.makeCompound(inner))
+                if len(solid.Solids) == 1:
+                    solid = solid.Solids[0]
+            else:
+                solid = Part.makeShell(solid.Faces + [x for h in inner for x in h.Faces])
         solids.append(solid)
         try:
             measure = abs(float(solid.Volume)) if kind == "Solid" else 0.0
@@ -415,12 +428,13 @@ def _build_assembly(obj, prof, assembly, pieces):
         run = []
         for f, r in pairs:
             sh = next((x for x in r["shapes"] if x["name"] == name), None)
-            if sh is None or (run and (len(sh["points"]) != len(run[-1][1]["points"])
+            if sh is None or (run and (_sizes(sh) != _sizes(run[-1][1])
                                        or sh.get("kind") != run[-1][1].get("kind"))):
                 loft(name, run, piece)
                 run = []
             if sh is not None:
-                run.append((f, sh, Layout.rotate(sh["points"], angle, pivot)))
+                run.append((f, sh, Layout.rotate(sh["points"], angle, pivot),
+                            [Layout.rotate(h, angle, pivot) for h in sh.get("holes") or []]))
         loft(name, run, piece)
 
     skip = set((e.get("name"), e.get("piece")) for e in excluded_pieces(obj))
@@ -449,14 +463,16 @@ def _build_assembly(obj, prof, assembly, pieces):
             if sh is None or not sh["points"]:
                 continue
             kind = sh.get("kind", "Solid")
-            pts = Layout.rotate(sh["points"], Layout.roll_angle(layout, k, a + st),
-                                layout.get("pivot") or (0.0, 0.0))
-            pts = [(n + on, dz + oz) for n, dz in pts]
-            key = (name, kind, round(b - a, 6), tuple((round(n, 6), round(z, 6)) for n, z in pts))
+            roll, pivot = Layout.roll_angle(layout, k, a + st), layout.get("pivot") or (0.0, 0.0)
+            loops = [[(n + on, dz + oz) for n, dz in Layout.rotate(lp, roll, pivot)]
+                     for lp in [sh["points"]] + list(sh.get("holes") or [])]
+            pts = loops[0]
+            key = (name, kind, round(b - a, 6),
+                   tuple(tuple((round(n, 6), round(z, 6)) for n, z in lp) for lp in loops))
             tmpl = cache.get(key)
             if tmpl is None:
                 try:
-                    tmpl = _rigid_piece(kind, pts, b - a)
+                    tmpl = _rigid_piece(kind, pts, b - a, loops[1:])
                 except Exception as e:
                     problems.append("piece %s %d: %s" % (name, k, e))
                     tmpl = False
@@ -548,7 +564,12 @@ def _rigid_matrix(f):
                       fw.z, left.z, up.z, o.z, 0, 0, 0, 1)
 
 
-def _rigid_piece(kind, pts, length):
+def _sizes(shape):
+    """What must stay equal along one loft."""
+    return [len(shape["points"])] + [len(h) for h in shape.get("holes") or []]
+
+
+def _rigid_piece(kind, pts, length, holes=()):
     """(shape, volume, area) of one piece, centred on the origin and running
     along X; section points (n, dz), n + to the right (= -Y)."""
     half = length / 2.0
@@ -559,12 +580,16 @@ def _rigid_piece(kind, pts, length):
         shape = Part.makeLoft([w1, w2], False, True)
         return shape, 0.0, float(shape.Area)
     face = Part.Face(Part.makePolygon(ring + [ring[0]]))
+    for h in holes:
+        inner = [Vector(-half, -n, dz) for n, dz in h]
+        face = face.cut(Part.Face(Part.makePolygon(inner + [inner[0]]))).Faces[0]
     solid = face.extrude(Vector(length, 0, 0))
     if kind == "Solid":
         if solid.Volume < 0:
             solid.reverse()
         return solid, abs(float(solid.Volume)), 0.0
-    shell = solid.Shells[0]
+    shell = solid.Shells[0] if len(solid.Shells) == 1 else \
+        Part.makeShell(solid.Faces)
     return shell, 0.0, float(shell.Area)
 
 

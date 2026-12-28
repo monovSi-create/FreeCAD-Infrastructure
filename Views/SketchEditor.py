@@ -1,0 +1,1115 @@
+# -*- coding: utf-8 -*-
+# Infrastructure Workbench - Views/SketchEditor.py
+#
+# The "Drawing" tab of the node designer: a sketcher for the section. Points,
+# lines, rectangles, circles and arcs are drawn with the mouse; constraints and
+# dimensions are set on the selection; figures are combined by boolean
+# operations. The model is InfraSolids/Sketch.py, stored in asm["sketch"];
+# every change goes through the designer's undo history.
+
+import math
+
+from PySide2 import QtWidgets, QtCore, QtGui
+from PySide2.QtCore import Qt
+from PySide2.QtGui import QPen, QBrush, QColor, QFont
+
+from InfraI18n import tr as _tr
+from InfraI18n import combo as _combo
+from InfraSolids import Assembly as AS
+from InfraSolids import GraphEdit as GE
+from InfraSolids import Sketch as SK
+from Views.TemplateDesigner import _fill_color, _fmt
+
+_PX = 9.0
+LINE = QColor(30, 80, 170)
+SEL = QColor(240, 140, 0)
+BAD = QColor(200, 30, 30)
+DIM = QColor(120, 40, 140)
+OTHER = QColor(150, 150, 150)
+
+TOOLS = (("select", "Select"), ("point", "Point"), ("line", "Line"), ("rect", "Rectangle"),
+         ("circle", "Circle"), ("arc", "Arc"))
+
+HINTS = {
+    "select": "Click = select (again = unselect), empty space = clear; drag a point or a line.",
+    "point": "Click = a named point (an anchor other elements can be hung on).",
+    "line": "Click the points; click the first one to close; Enter / right button = open line. "
+            "Shift = horizontal / vertical.",
+    "rect": "Click two opposite corners.",
+    "circle": "Click the centre, then a point of the circle.",
+    "arc": "Click a straight side, then where the arc passes.",
+}
+
+# constraint button: (type, label, tooltip)
+CONSTRAINTS = (
+    ("horizontal", "Horizontal", "Lines, or two points, on one level"),
+    ("vertical", "Vertical", "Lines, or two points, one above the other"),
+    ("coincide", "Coincide", "Make two points one"),
+    ("fix", "Fix", "Lock the selected points where they are"),
+    ("distance", "Length", "Length of a line or distance of two points"),
+    ("dist_n", "Width", "Horizontal distance of two points"),
+    ("dist_z", "Height", "Vertical distance of two points"),
+    ("angle", "Angle", "Direction of a line, degrees from the horizontal"),
+    ("slope", "Slope", "Rise over run of a line (0.02 = 2 %)"),
+    ("radius", "Radius", "Radius of a circle or of an arc"),
+    ("parallel", "Parallel", "Two lines stay parallel"),
+    ("perpendicular", "Perpendicular", "Two lines stay at a right angle"),
+    ("equal", "Equal", "Two lines of equal length"),
+    ("on_line", "On line", "A point stays on a line"),
+    ("midpoint", "Midpoint", "A point stays in the middle of a line"),
+    ("symmetric", "Symmetric", "Two points mirrored about the axis of the section"),
+    ("on_target", "On target", "A point follows a target: a level, a surface or an offset"),
+)
+
+BOOLEANS = (("union", "Union"), ("subtract", "Subtract"), ("exclude", "Exclude"),
+            ("intersect", "Intersect"))
+
+GLYPH = {"horizontal": "H", "vertical": "V", "parallel": "//", "perpendicular": "_|_",
+         "equal": "=", "on_line": "on", "midpoint": "mid", "symmetric": "sym"}
+PREFIX = {"distance": "", "dist_n": "w ", "dist_z": "h ", "angle": "a ", "slope": "i ",
+          "radius": "R ", "on_target": "> "}
+CON_NAMES = dict((t, label) for t, label, _tip in CONSTRAINTS)
+
+
+class SketchEditor(QtCore.QObject):
+    def __init__(self, designer):
+        super().__init__(designer)
+        self.d = designer
+        self.tool = "select"
+        self.sel = []               # ("p", id) ("s", figure, i) ("f", figure) ("c", id)
+        self.chain = []             # points of the line being drawn
+        self.first = None           # first click of a rectangle / circle
+        self.arc_of = None          # (figure, segment) waiting for its arc
+        self.drag = None            # (press pixel, start (n, z), point ids, circle)
+        self.live = None            # the sketch while dragging
+        self.shown = SK.empty()     # the sketch as solved and drawn
+        self.sol = None
+        self.made = []              # resulting figures (after booleans)
+        self.problem = ""
+        self._labels = []           # (constraint id, scene point)
+        self._rubber = None
+
+    # ================================================================ model
+    def env(self):
+        if self.d._timer.isActive():     # a parameter was just changed
+            self.d.evaluate()
+        r = self.d.result
+        return dict(r["env"]) if r else {}
+
+    def targets(self):
+        out = {}
+        for name, decl in (self.d.asm.get("targets") or {}).items():
+            fn = self.d._fns.get(name)
+            if fn is None:
+                try:
+                    value = float(AS.eval_expr(decl.get("default", 0.0), self.env()))
+                except AS.ExprError:
+                    value = 0.0
+                fn = lambda _n, v=value: v
+            out[name] = (fn, decl.get("type", "surface"))
+        return out
+
+    def solve(self):
+        sk = SK.normalized(self.d.asm.get("sketch"))
+        self.problem, self.made = "", []
+        try:
+            self.sol = SK.solve(sk, self.env(), targets=self.targets(), want_dof=True)
+            self.shown = SK.apply_solution(sk, self.sol)
+            self.made = SK.shapes(sk, self.env(), solution=self.sol)[1]
+            if self.sol.bad:
+                self.problem = _tr("The constraints contradict each other (red).")
+        except SK.SketchError as e:
+            self.sol, self.shown, self.problem = None, sk, str(e)
+        self._drop_stale()
+
+    def _drop_stale(self):
+        sk = self.shown
+        figs = {f["name"]: f for f in sk["figures"]}
+        cons = {c["id"] for c in sk["constraints"]}
+
+        def alive(item):
+            if item[0] == "p":
+                return item[1] == SK.ORIGIN or item[1] in sk["points"]
+            if item[0] == "c":
+                return item[1] in cons
+            f = figs.get(item[1])
+            if f is None:
+                return False
+            return item[0] == "f" or item[2] < self._segments(f)
+        self.sel = [i for i in self.sel if alive(i)]
+        self.chain = [p for p in self.chain if p == SK.ORIGIN or p in sk["points"]]
+
+    def commit(self, sk, message=""):
+        a = dict(self.d.asm)
+        a["sketch"] = sk
+        a = GE.normalized(a)
+        GE.sync_sketch_node(a)
+        self.d.push(a, message)
+        self.d.evaluate()
+        self.solve()
+
+    def attempt(self, fn, message=""):
+        """commit(fn()), a refused operation is told in the status line."""
+        try:
+            sk = fn()
+        except (SK.SketchError, GE.EditError, ValueError, KeyError) as e:
+            self.d.set_status(str(e))
+            self.d.refresh_later()
+            return False
+        self.commit(sk, message)
+        return True
+
+    def cancel(self):
+        """Drop whatever is half done."""
+        sk = self.shown
+        loose = [p for p in self.chain if p != SK.ORIGIN]
+        self.chain, self.first, self.arc_of, self.drag, self.live = [], None, None, None, None
+        self._set_rubber(None)
+        if loose:
+            trimmed = SK._prune(SK.normalized(sk), set(loose))
+            if len(trimmed["points"]) != len(sk["points"]):
+                self.commit(trimmed)
+
+    def set_tool(self, tool):
+        self.cancel()
+        self.tool = tool
+        self.sel = []
+        for name, act in getattr(self, "_tool_actions", {}).items():
+            act.setChecked(name == tool)
+        self.d.set_status(_tr(HINTS[tool]))
+        self.d.refresh_later()
+
+    # ================================================================ toolbar
+    def toolbar(self):
+        box = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(box)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        tb = QtWidgets.QToolBar()
+        group = QtWidgets.QActionGroup(tb)
+        self._tool_actions = {}
+        for name, label in TOOLS:
+            act = tb.addAction(_tr(label))
+            act.setCheckable(True)
+            act.setToolTip(_tr(HINTS[name]))
+            act.triggered.connect(lambda _c=False, n=name: self.set_tool(n))
+            group.addAction(act)
+            self._tool_actions[name] = act
+        self._tool_actions["select"].setChecked(True)
+        tb.addSeparator()
+        for op, label in BOOLEANS:
+            act = tb.addAction(_tr(label), lambda op=op: self.boolean(op))
+            act.setToolTip(_tr("Select two or more figures: the first one is changed by the others"))
+        tb.addSeparator()
+        tb.addAction(_tr("Delete"), self.delete_selection)
+        v.addWidget(tb)
+        tb = QtWidgets.QToolBar()
+        for ctype, label, tip in CONSTRAINTS:
+            act = tb.addAction(_tr(label), lambda t=ctype: self.constrain(t))
+            act.setToolTip(_tr(tip))
+        v.addWidget(tb)
+        return box
+
+    # ================================================================ geometry
+    @staticmethod
+    def _segments(fig):
+        if fig["type"] != "polygon":
+            return 0
+        return len(fig["points"]) if fig.get("closed", True) else len(fig["points"]) - 1
+
+    def _fig(self, name):
+        return SK.figure(self.shown, name)
+
+    def segment_ids(self, name, i):
+        ids = self._fig(name)["points"]
+        return ids[i], ids[(i + 1) % len(ids)]
+
+    def segment_path(self, sk, fig, i):
+        ids = fig["points"]
+        a, b = SK.point_xy(sk, ids[i]), SK.point_xy(sk, ids[(i + 1) % len(ids)])
+        mid = (fig.get("arcs") or {}).get(str(i))
+        return SK.arc_points(a, SK.point_xy(sk, mid), b) if mid else [a, b]
+
+    def _tol(self):
+        return _PX / (abs(self.d.canvas.transform().m11()) or 1.0)
+
+    def hit_point(self, n, z, skip=()):
+        best, dist = None, self._tol()
+        pts = [(SK.ORIGIN, (0.0, 0.0))] + [(i, (p["n"], p["z"]))
+                                           for i, p in self.shown["points"].items()]
+        for pid, (pn, pz) in pts:
+            d = math.hypot(pn - n, pz - z)
+            if d <= dist and pid not in skip:
+                best, dist = pid, d
+        return best
+
+    def hit_segment(self, n, z):
+        best, dist = None, self._tol()
+        for f in self.shown["figures"]:
+            if f["type"] == "circle":
+                cn, cz = SK.point_xy(self.shown, f["center"])
+                d = abs(math.hypot(n - cn, z - cz) - f["radius"])
+                if d <= dist:
+                    best, dist = ("f", f["name"]), d
+                continue
+            for i in range(self._segments(f)):
+                path = self.segment_path(self.shown, f, i)
+                for a, b in zip(path, path[1:]):
+                    d = _distance((n, z), a, b)
+                    if d <= dist:
+                        best, dist = ("s", f["name"], i), d
+        return best
+
+    def hit_label(self, pos):
+        for cid, at, box in self._labels:
+            p = self.d.canvas.mapFromScene(at)
+            if box.contains(pos.x() - p.x(), pos.y() - p.y()):
+                return cid
+        return None
+
+    def hit_figure(self, n, z):
+        """A figure whose inside was clicked (the smallest one)."""
+        best, area = None, None
+        for f in self.shown["figures"]:
+            if f["type"] == "polygon" and not f.get("closed", True):
+                continue
+            try:
+                pts = SK.outline(self.shown, f)[0]
+            except SK.SketchError:
+                continue
+            if _inside((n, z), pts):
+                a = abs(AS.polygon_area(pts))
+                if area is None or a < area:
+                    best, area = ("f", f["name"]), a
+        return best
+
+    def snap(self, n, z, shift=False):
+        """(point id or None, n, z) for a click while drawing."""
+        pid = self.hit_point(n, z)
+        if pid is not None:
+            return (pid,) + SK.point_xy(self.shown, pid)
+        if shift and self.chain:
+            pn, pz = SK.point_xy(self.shown, self.chain[-1])
+            if abs(n - pn) > abs(z - pz):
+                z = pz
+            else:
+                n = pn
+        return None, round(n, 2), round(z, 2)
+
+    # ================================================================ drawing tools
+    def add_point(self, n, z):
+        """The Point tool: a named point."""
+        k = 1
+        while "P%d" % k in SK.point_names(self.shown) + SK.figure_names(self.shown):
+            k += 1
+
+        def fn():
+            sk, pid = SK.add_point(self.shown, n, z, name="P%d" % k)
+            self.sel = [("p", pid)]
+            return sk
+        return self.attempt(fn, _tr("Point added."))
+
+    def line_click(self, n, z, shift=False):
+        pid, n, z = self.snap(n, z, shift)
+        if self.chain and pid == self.chain[0] and len(self.chain) >= 3:
+            return self.finish_line(True)
+        if pid is not None and pid in self.chain:
+            return False
+        flat = None
+        if pid is None:
+            if shift and self.chain:
+                pn, pz = SK.point_xy(self.shown, self.chain[-1])
+                flat = "horizontal" if z == pz else "vertical"
+            sk, pid = SK.add_point(self.shown, n, z)
+            if flat:
+                sk["constraints"].append({"id": _next_con(sk), "type": flat,
+                                          "refs": [self.chain[-1], pid]})
+            self.chain.append(pid)
+            self.commit(sk)
+        else:
+            self.chain.append(pid)
+            self.d.redraw()
+        self.d.set_status(_tr(HINTS["line"]))
+        return True
+
+    def finish_line(self, closed):
+        chain, self.chain = self.chain, []
+        self._set_rubber(None)
+        if len(chain) < (3 if closed else 2):
+            self.chain = chain
+            self.cancel()
+            return False
+
+        def fn():
+            sk, name = SK.add_polygon(self.shown, chain, closed=closed)
+            self.sel = [("f", name)]
+            return sk
+        return self.attempt(fn, _tr("Figure added."))
+
+    def rectangle(self, a, b):
+        (ida, an, az), (idb, bn, bz) = a, b
+        if abs(an - bn) < 1e-6 or abs(az - bz) < 1e-6:
+            self.d.set_status(_tr("A rectangle needs a width and a height."))
+            return False
+
+        def fn():
+            sk, ids = self.shown, []
+            for pid, n, z in ((ida, an, az), (None, bn, az), (idb, bn, bz), (None, an, bz)):
+                if pid is None:
+                    sk, pid = SK.add_point(sk, n, z)
+                ids.append(pid)
+            sk, name = SK.add_polygon(sk, ids)
+            for k in range(4):
+                sk["constraints"].append({"id": _next_con(sk),
+                                          "type": "vertical" if k % 2 else "horizontal",
+                                          "refs": [ids[k], ids[(k + 1) % 4]]})
+            self.sel = [("f", name)]
+            return sk
+        return self.attempt(fn, _tr("Figure added."))
+
+    def circle(self, center, radius):
+        pid, n, z = center
+
+        def fn():
+            sk, c = self.shown, pid
+            if c is None:
+                sk, c = SK.add_point(sk, n, z)
+            sk, name = SK.add_circle(sk, c, round(radius, 3))
+            self.sel = [("f", name)]
+            return sk
+        return self.attempt(fn, _tr("Figure added."))
+
+    def arc_click(self, n, z):
+        if self.arc_of is None:
+            hit = self.hit_segment(n, z)
+            if hit is None or hit[0] != "s":
+                self.d.set_status(_tr(HINTS["arc"]))
+                return False
+            self.arc_of = hit[1:]
+            self.sel = [hit]
+            self.d.redraw()
+            return True
+        name, i = self.arc_of
+        self.arc_of = None
+        self._set_rubber(None)
+        return self.attempt(lambda: SK.set_arc(self.shown, name, i, (round(n, 3), round(z, 3))),
+                            _tr("Arc added."))
+
+    # ================================================================ selection
+    def toggle(self, item):
+        if item in self.sel:
+            self.sel.remove(item)
+        else:
+            self.sel.append(item)
+        self.d.refresh_later()
+        self.d.redraw()
+
+    def select(self, items):
+        self.sel = list(items)
+        self.d.refresh_later()
+        self.d.redraw()
+
+    def _picked(self):
+        """(point ids, segments as point pairs, figure names, constraint ids)."""
+        points = [i[1] for i in self.sel if i[0] == "p"]
+        segs = [self.segment_ids(i[1], i[2]) for i in self.sel if i[0] == "s"]
+        figs = [i[1] for i in self.sel if i[0] == "f"]
+        cons = [i[1] for i in self.sel if i[0] == "c"]
+        return points, segs, figs, cons
+
+    def selected_figures(self):
+        out = []
+        for i in self.sel:
+            if i[0] in ("f", "s") and i[1] not in out:
+                out.append(i[1])
+        return out
+
+    # ================================================================ constraints
+    def constraint_refs(self, ctype):
+        """The reference lists `ctype` can be made from the selection."""
+        points, segs, figs, _cons = self._picked()
+        if ctype in ("horizontal", "vertical", "distance", "dist_n", "dist_z", "angle", "slope"):
+            if segs and not points:
+                return [list(s) for s in segs]
+            if len(points) == 2 and not segs:
+                return [points]
+        elif ctype == "symmetric" and len(points) == 2:
+            return [points]
+        elif ctype in ("parallel", "perpendicular", "equal") and len(segs) >= 2:
+            return [list(segs[0]) + list(s) for s in segs[1:]]
+        elif ctype in ("on_line", "midpoint") and len(points) == 1 and len(segs) == 1:
+            return [points + list(segs[0])]
+        elif ctype == "on_target" and points:
+            return [[p] for p in points if p != SK.ORIGIN]
+        elif ctype == "radius":
+            out = [[f] for f in figs if self._fig(f)["type"] == "circle"]
+            for item in self.sel:
+                if item[0] == "s":
+                    mid = (self._fig(item[1]).get("arcs") or {}).get(str(item[2]))
+                    if mid:
+                        a, b = self.segment_ids(item[1], item[2])
+                        out.append([a, mid, b])
+            return out
+        return []
+
+    def constrain(self, ctype, value=None):
+        points = self._picked()[0]
+        if ctype == "coincide":
+            if len(points) != 2:
+                self.d.set_status(_tr("Select two points."))
+                return False
+            keep, other = points
+
+            def fn():
+                sk = SK.merge_points(self.shown, keep, other)
+                self.sel = []
+                return sk
+            return self.attempt(fn, _tr("Points joined."))
+        if ctype == "fix":
+            pids = [p for p in points if p != SK.ORIGIN]
+            if not pids:
+                self.d.set_status(_tr("Select points."))
+                return False
+            sk = SK.normalized(self.shown)
+            lock = not all(sk["points"][p].get("fixed") for p in pids)
+            for p in pids:
+                if lock:
+                    sk["points"][p]["fixed"] = True
+                else:
+                    sk["points"][p].pop("fixed", None)
+            self.commit(sk, _tr("Fixed.") if lock else _tr("Released."))
+            return True
+        refs = self.constraint_refs(ctype)
+        if not refs:
+            tip = next(t for c, _l, t in CONSTRAINTS if c == ctype)
+            self.d.set_status(_tr("Select first: %s") % _tr(tip))
+            return False
+        if ctype == "on_target" and value is None:
+            value = self._ask_target()
+            if value is None:
+                return False
+        made = []
+
+        def fn():
+            sk = self.shown
+            for r in refs:
+                sk, cid = SK.add_constraint(sk, ctype, r, value, env=self.env(),
+                                            targets=self.targets())
+                made.append(cid)
+            return sk
+        if not self.attempt(fn, _tr("Constraint added.")):
+            return False
+        if SK.CONSTRAINTS[ctype][1]:        # type its value right away
+            self.select([("c", made[-1])])
+        return True
+
+    def _ask_target(self):
+        names = list(self.d.asm.get("targets") or {})
+        if not names:
+            self.d.set_status(_tr("Add a target first (the table on the left)."))
+            return None
+        name, ok = QtWidgets.QInputDialog.getItem(
+            self.d, _tr("On target"), _tr("Target:"), names, 0, False)
+        return name if ok else None
+
+    def set_value(self, cid, text, name=None):
+        text = str(text).strip()
+        try:
+            value = float(text.replace(",", "."))
+        except ValueError:
+            value = text
+        return self.attempt(lambda: SK.set_value(self.shown, cid, value, name, env=self.env(),
+                                                 targets=self.targets()))
+
+    # ================================================================ operations
+    def boolean(self, op):
+        figs = self.selected_figures()
+        if len(figs) < 2:
+            self.d.set_status(_tr("Select two or more figures: the first one is changed by the "
+                                  "others."))
+            return False
+
+        def fn():
+            sk = SK.add_boolean(self.shown, op, figs[0], figs[1:])
+            SK.shapes(sk, self.env())       # refuse what cannot be built
+            self.sel = [("f", figs[0])]
+            return sk
+        return self.attempt(fn, _tr("Figures combined."))
+
+    def remove_boolean(self, index):
+        return self.attempt(lambda: SK.remove_boolean(self.shown, index))
+
+    def delete_selection(self):
+        points, _segs, figs, cons = self._picked()
+        arcs = []
+        for item in self.sel:
+            if item[0] == "s":
+                if str(item[2]) in (self._fig(item[1]).get("arcs") or {}):
+                    arcs.append(item[1:])       # an arc becomes straight
+                else:
+                    figs.append(item[1])
+        if not (points or figs or cons or arcs):
+            return False
+
+        def fn():
+            sk = self.shown
+            for name, i in arcs:
+                sk = SK.set_arc(sk, name, i)
+            sk = SK.delete(sk, points, figs, cons)
+            self.sel = []
+            return sk
+        return self.attempt(fn, _tr("Deleted."))
+
+    def set_figure(self, name, key, value):
+        def fn():
+            sk = SK.set_figure(self.shown, name, key, value)
+            if key == "name":
+                new = str(value).strip() or name
+                self.sel = [("f", new)]
+            SK.shapes(sk, self.env())
+            return sk
+        return self.attempt(fn)
+
+    def set_point(self, pid, **kw):
+        return self.attempt(lambda: SK.set_point(self.shown, pid, env=self.env(),
+                                                 targets=self.targets(), **kw))
+
+    def transform(self, dn=0.0, dz=0.0, angle=0.0, mirror=False):
+        points = [p for p in self._picked()[0] if p != SK.ORIGIN]
+        for a, b in self._picked()[1]:
+            points += [a, b]
+        figs = self._picked()[2]
+        dropped = [0]
+
+        def fn():
+            sk, dropped[0] = SK.transform(self.shown, figs, points, dn, dz, angle, mirror)
+            return SK.apply_solution(sk, SK.solve(sk, self.env(), targets=self.targets()))
+        ok = self.attempt(fn)
+        if ok and dropped[0]:
+            self.d.set_status(_tr("%d constraints that the change breaks were removed.")
+                              % dropped[0])
+        return ok
+
+    def duplicate(self):
+        figs = self.selected_figures()
+
+        def fn():
+            sk, made = SK.duplicate(self.shown, figs)
+            self.sel = [("f", n) for n in made]
+            return sk
+        return bool(figs) and self.attempt(fn, _tr("Copied."))
+
+    # ================================================================ mouse
+    def press(self, event, n, z):
+        shift = bool(event.modifiers() & Qt.ShiftModifier)
+        if event.button() == Qt.RightButton:
+            if self.tool == "line" and self.chain:
+                self.finish_line(False)
+            elif self.first or self.arc_of:
+                self.cancel()
+                self.d.redraw()
+            else:
+                self.set_tool("select")
+            return True
+        if event.button() != Qt.LeftButton:
+            return False
+        if self.tool == "point":
+            pid, n, z = self.snap(n, z)
+            if pid is None:
+                self.add_point(n, z)
+        elif self.tool == "line":
+            self.line_click(n, z, shift)
+        elif self.tool in ("rect", "circle"):
+            at = self.snap(n, z)
+            if self.first is None:
+                self.first = at
+            else:
+                first, self.first = self.first, None
+                self._set_rubber(None)
+                if self.tool == "rect":
+                    self.rectangle(first, at)
+                else:
+                    self.circle(first, math.hypot(n - first[1], z - first[2]))
+        elif self.tool == "arc":
+            self.arc_click(n, z)
+        else:
+            self._press_select(event.pos(), n, z)
+        return True
+
+    def _press_select(self, pos, n, z):
+        cid = self.hit_label(pos)
+        if cid is not None:
+            self.toggle(("c", cid))
+            return
+        pid = self.hit_point(n, z)
+        hit = ("p", pid) if pid is not None else self.hit_segment(n, z)
+        if hit is None:
+            hit = self.hit_figure(n, z)
+        if hit is None:
+            self.select([])
+            return
+        if hit[0] == "p":
+            moving = [] if pid == SK.ORIGIN else [pid]
+        elif hit[0] == "s":
+            fig = self._fig(hit[1])
+            moving = [i for i in self.segment_ids(hit[1], hit[2]) if i != SK.ORIGIN]
+            mid = (fig.get("arcs") or {}).get(str(hit[2]))
+            if mid:
+                moving = [mid]
+        else:
+            moving = [i for i in SK.figure_points(self._fig(hit[1])) if i != SK.ORIGIN]
+        circle = None
+        if hit[0] == "f" and self._fig(hit[1])["type"] == "circle":
+            cn, cz = SK.point_xy(self.shown, self._fig(hit[1])["center"])
+            if abs(math.hypot(n - cn, z - cz) - self._fig(hit[1])["radius"]) <= self._tol():
+                circle = (hit[1], cn, cz)
+        self.drag = (pos, (n, z), hit, moving, circle)
+
+    def _dragged(self, n, z):
+        _pos, (sn, sz), _hit, moving, circle = self.drag
+        if circle is not None:
+            name, cn, cz = circle
+            sk = SK.normalized(self.shown)
+            if any(c["type"] == "radius" and c["refs"] == [name] for c in sk["constraints"]):
+                return sk
+            SK.figure(sk, name)["radius"] = round(max(math.hypot(n - cn, z - cz), 0.01), 3)
+            return sk
+        moves = {}
+        for pid in moving:
+            p = self.shown["points"][pid]
+            moves[pid] = (round(p["n"] + n - sn, 3), round(p["z"] + z - sz, 3))
+        return SK.move_points(self.shown, moves, self.env(), self.targets())
+
+    def move(self, event, n, z):
+        if self.drag is not None:
+            if (event.pos() - self.drag[0]).manhattanLength() <= 3 and self.live is None:
+                return
+            try:
+                self.live = self._dragged(n, z)
+            except SK.SketchError:
+                return
+            self.d.redraw()
+            return
+        shift = bool(event.modifiers() & Qt.ShiftModifier)
+        path = None
+        if self.tool == "line" and self.chain:
+            _pid, n, z = self.snap(n, z, shift)
+            path = [SK.point_xy(self.shown, self.chain[-1]), (n, z)]
+        elif self.first is not None:
+            _pid, fn, fz = self.first
+            if self.tool == "rect":
+                path = [(fn, fz), (n, fz), (n, z), (fn, z), (fn, fz)]
+            else:
+                r = math.hypot(n - fn, z - fz)
+                path = [(fn + r * math.cos(k * math.pi / 36), fz + r * math.sin(k * math.pi / 36))
+                        for k in range(73)]
+        elif self.arc_of is not None:
+            name, i = self.arc_of
+            a, b = (SK.point_xy(self.shown, p) for p in self.segment_ids(name, i))
+            path = SK.arc_points(a, (n, z), b)
+        self._set_rubber(path)
+
+    def release(self, event, n, z):
+        if self.drag is None:
+            return False
+        drag, live = self.drag, self.live
+        self.drag, self.live = None, None
+        if live is None:
+            self.toggle(drag[2])
+        elif SK.signature(live) != SK.signature(self.shown):
+            self.commit(live)
+        else:
+            self.d.redraw()
+        return True
+
+    def key(self, event):
+        k = event.key()
+        if k == Qt.Key_Escape:
+            if self.chain or self.first or self.arc_of:
+                self.cancel()
+                self.d.redraw()
+            elif self.sel:
+                self.select([])
+            else:
+                self.set_tool("select")
+            return True
+        if k in (Qt.Key_Return, Qt.Key_Enter) and self.chain:
+            self.finish_line(False)
+            return True
+        if k in (Qt.Key_Delete, Qt.Key_Backspace):
+            self.delete_selection()
+            return True
+        return False
+
+    # ================================================================ painting
+    def _set_rubber(self, path):
+        try:
+            if self._rubber is not None:
+                self.d._scene.removeItem(self._rubber)
+        except RuntimeError:
+            pass
+        self._rubber = None
+        if not path:
+            return
+        p = QtGui.QPainterPath()
+        p.moveTo(self.d._xy(*path[0]))
+        for pt in path[1:]:
+            p.lineTo(self.d._xy(*pt))
+        self._rubber = self.d._scene.addPath(p, _pen(SEL, 1.4, Qt.DashLine))
+        self._rubber.setZValue(8)
+
+    def _text(self, sc, at, text, color, dx=5, dy=-14, size=8):
+        t = sc.addSimpleText(text, QFont("Arial", size))
+        t.setBrush(QBrush(color))
+        t.setPos(at)
+        t.setTransform(QtGui.QTransform().translate(dx, dy))
+        t.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+        t.setZValue(7)
+
+    def draw(self, sc):
+        """Paint the drawing into the (already cleared) scene."""
+        self._rubber = None
+        sk = self.live if self.live is not None else self.shown
+        xy = self.d._xy
+        r = self.d.result
+        own = {n["id"] for n in self.d.asm["graph"]["nodes"] if n["type"] == "sketch"}
+        for sh in (r["shapes"] if r else []):       # made by other nodes
+            if sh.get("node") not in own:
+                sc.addPath(_path(xy, [sh["points"]], sh["kind"] != "Surface"), _pen(OTHER, 1.0))
+        o = xy(0.0, 0.0)
+        for a, b in (((-9, 0), (9, 0)), ((0, -9), (0, 9))):
+            line = sc.addLine(a[0], a[1], b[0], b[1], _pen(BAD, 1.4))
+            line.setPos(o)
+            line.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+
+        made = self.made
+        if self.live is not None:
+            try:
+                made = SK.shapes(sk, self.env(), targets=self.targets())[1]
+            except SK.SketchError:
+                made = []
+        for sh in made:
+            color = _fill_color(sh.get("fill"), 110 if sh["build"] else 40)
+            closed = sh["kind"] != "Surface"
+            brush = QBrush(color) if sh["kind"] == "Solid" else QBrush(Qt.NoBrush)
+            sc.addPath(_path(xy, [sh["points"]] + sh["holes"], closed),
+                       _pen(color.darker(170), 1.0 if sh["build"] else 0.6), brush)
+
+        marked = set(self.sel)
+        used_by_op = {t for b in sk["booleans"] for t in b["tools"]}
+        for f in sk["figures"]:
+            name = f["name"]
+            dashed = name in used_by_op or not SK.prop(f, "build")
+            style = Qt.DashLine if dashed else Qt.SolidLine
+            if f["type"] == "circle":
+                pts = SK.outline(sk, f)[0]
+                on = ("f", name) in marked
+                sc.addPath(_path(xy, [pts], True), _pen(SEL if on else LINE, 3 if on else 1.6, style))
+                continue
+            for i in range(self._segments(f)):
+                on = ("f", name) in marked or ("s", name, i) in marked
+                sc.addPath(_path(xy, [self.segment_path(sk, f, i)], False),
+                           _pen(SEL if on else LINE, 3 if on else 1.6, style))
+
+        self._labels = []
+        bad = set(self.sol.bad) if self.sol else set()
+        stack = {}
+        for c in sk["constraints"]:
+            refs = c["refs"]
+            if c["type"] == "radius" and len(refs) == 1:
+                f = SK.figure(sk, refs[0])
+                cn, cz = SK.point_xy(sk, f["center"])
+                at = (cn + f["radius"] * 0.7, cz + f["radius"] * 0.7)
+            else:
+                pts = [SK.point_xy(sk, p) for p in refs[-2:]]
+                at = (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+                if c["type"] == "radius":
+                    at = SK.point_xy(sk, refs[1])
+            color = BAD if c["id"] in bad else SEL if ("c", c["id"]) in marked else DIM
+            if c["type"] in PREFIX:
+                value = c.get("value")
+                text = PREFIX[c["type"]] + ("%g" % value if isinstance(value, float)
+                                            else str(value))
+                if c.get("name"):
+                    text = "%s: %s" % (c["name"], text)
+                if len(refs) == 2:
+                    a, b = SK.point_xy(sk, refs[0]), SK.point_xy(sk, refs[1])
+                    ends = [a, (b[0], a[1])] if c["type"] == "dist_n" else \
+                        [a, (a[0], b[1])] if c["type"] == "dist_z" else [a, b]
+                    sc.addPath(_path(xy, [ends], False), _pen(color, 0.8, Qt.DotLine))
+                    at = (0.5 * (ends[0][0] + ends[1][0]), 0.5 * (ends[0][1] + ends[1][1]))
+            else:
+                text = GLYPH.get(c["type"], c["type"])
+            key = (round(at[0], 3), round(at[1], 3))
+            k = stack.get(key, 0)
+            stack[key] = k + 1
+            point = xy(*at)
+            # beside and above the anchor, so that it does not cover the line
+            dy = -22 - 13 * k
+            self._text(sc, point, text, color, 6, dy)
+            width = QtGui.QFontMetrics(QFont("Arial", 8)).horizontalAdvance(text)
+            self._labels.append((c["id"], point, QtCore.QRectF(5, dy, max(width, 10) + 4, 13)))
+
+        pts = list(sk["points"].items())
+        if ("p", SK.ORIGIN) in marked:
+            pts.append((SK.ORIGIN, {"n": 0.0, "z": 0.0}))
+        for pid, p in pts:
+            on = ("p", pid) in marked or pid in self.chain
+            color = SEL if on else LINE
+            half = 4.5 if on else 3.5
+            shape = sc.addRect if p.get("fixed") else sc.addEllipse
+            dot = shape(-half, -half, 2 * half, 2 * half, QPen(Qt.NoPen), QBrush(color))
+            dot.setPos(xy(p["n"], p["z"]))
+            dot.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+            dot.setZValue(6)
+            if p.get("name"):
+                self._text(sc, xy(p["n"], p["z"]), p["name"], color, 5, 2)
+
+    def bounds_points(self):
+        out = []
+        for f in self.shown["figures"]:
+            try:
+                out += SK.outline(self.shown, f)[0]
+            except SK.SketchError:
+                pass
+        return out + [(p["n"], p["z"]) for p in self.shown["points"].values()]
+
+    def state_text(self):
+        if self.problem:
+            return self.problem
+        if not self.sol or not self.shown["points"]:
+            return _tr("Draw the section: the cross is its origin (the point on the profile).")
+        if self.sol.dof:
+            return _tr("Free movements left: %d") % self.sol.dof
+        return _tr("The drawing is fully defined.")
+
+    # ================================================================ properties
+    def panel(self, v):
+        """Fill the properties column."""
+        head = QtWidgets.QLabel(self.state_text())
+        head.setWordWrap(True)
+        v.addWidget(head)
+        items = [i for i in self.sel]
+        if len(items) == 1:
+            item = items[0]
+            if item[0] == "p":
+                self._point_form(v, item[1])
+            elif item[0] == "c":
+                self._constraint_form(v, item[1])
+            else:
+                if item[0] == "s":
+                    a, b = (SK.point_xy(self.shown, p)
+                            for p in self.segment_ids(item[1], item[2]))
+                    v.addWidget(QtWidgets.QLabel(_tr("Side: length %g") % round(
+                        math.hypot(b[0] - a[0], b[1] - a[1]), 3)))
+                self._figure_form(v, item[1])
+        elif items:
+            v.addWidget(QtWidgets.QLabel(_tr("%d elements selected") % len(items)))
+        self._lists(v)
+        if any(i[0] != "c" for i in items):
+            self._transform_box(v)
+
+    def _edit_line(self, value, fn):
+        e = QtWidgets.QLineEdit("" if value is None else _fmt(value))
+        e.setMinimumWidth(50)
+
+        def done():
+            if e.isModified():
+                e.setModified(False)
+                text = e.text().strip()
+                QtCore.QTimer.singleShot(0, lambda: fn(text))
+        e.editingFinished.connect(done)
+        return e
+
+    def _check(self, value, fn):
+        c = QtWidgets.QCheckBox()
+        c.setChecked(bool(value))
+        c.clicked.connect(lambda on: QtCore.QTimer.singleShot(0, lambda: fn(on)))
+        return c
+
+    def _point_form(self, v, pid):
+        if pid == SK.ORIGIN:
+            v.addWidget(QtWidgets.QLabel(_tr("The origin of the section.")))
+            return
+        p = self.shown["points"][pid]
+        f = QtWidgets.QFormLayout()
+        v.addLayout(f)
+
+        def number(key):
+            def fn(text):
+                try:
+                    self.set_point(pid, **{key: float(text.replace(",", "."))})
+                except ValueError:
+                    self.d.set_status(_tr("A number is expected."))
+            return fn
+        f.addRow(_tr("Name"), self._edit_line(p.get("name", ""),
+                                              lambda t: self.set_point(pid, name=t)))
+        f.addRow("n", self._edit_line(p["n"], number("n")))
+        f.addRow("z", self._edit_line(p["z"], number("z")))
+        f.addRow(_tr("fixed"), self._check(p.get("fixed"),
+                                           lambda on: self.set_point(pid, fixed=on)))
+
+    def _figure_form(self, v, name):
+        fig = self._fig(name)
+        f = QtWidgets.QFormLayout()
+        v.addLayout(f)
+
+        def setter(key):
+            return lambda value: self.set_figure(name, key, value)
+        f.addRow(_tr("Name"), self._edit_line(name, setter("name")))
+        f.addRow(_tr("Description"), self._edit_line(SK.prop(fig, "desc"), setter("desc")))
+        if fig["type"] == "circle" or fig.get("closed", True):
+            c = _combo()
+            c.addItems(list(SK.KINDS))
+            c.setCurrentText(SK.prop(fig, "kind"))
+            c.activated.connect(lambda _i, c=c: QtCore.QTimer.singleShot(
+                0, lambda: self.set_figure(name, "kind", c.currentText())))
+            f.addRow(_tr("Kind"), c)
+        f.addRow(_tr("Material"), self._edit_line(SK.prop(fig, "fill"), setter("fill")))
+        f.addRow(_tr("build"), self._check(SK.prop(fig, "build"), setter("build")))
+        if fig["type"] == "circle":
+            def radius(text):
+                try:
+                    self.set_figure(name, "radius", float(text.replace(",", ".")))
+                except ValueError:
+                    self.d.set_status(_tr("A number is expected."))
+            f.addRow(_tr("Radius"), self._edit_line(fig["radius"], radius))
+        place = QtWidgets.QGroupBox(_tr("Placement"))
+        place.setToolTip(_tr("Numbers or expressions of the parameters"))
+        g = QtWidgets.QFormLayout(place)
+        g.addRow(_tr("shift n"), self._edit_line(SK.prop(fig, "dn"), setter("dn")))
+        g.addRow(_tr("shift z"), self._edit_line(SK.prop(fig, "dz"), setter("dz")))
+        g.addRow(_tr("rotation, deg"), self._edit_line(SK.prop(fig, "angle"), setter("angle")))
+        g.addRow(_tr("mirror"), self._check(SK.prop(fig, "mirror"), setter("mirror")))
+        v.addWidget(place)
+
+    def _constraint_form(self, v, cid):
+        c = next(c for c in self.shown["constraints"] if c["id"] == cid)
+        v.addWidget(QtWidgets.QLabel("<b>%s</b>" % _tr(CON_NAMES.get(c["type"], c["type"]))))
+        if not SK.CONSTRAINTS[c["type"]][1]:
+            return
+        f = QtWidgets.QFormLayout()
+        v.addLayout(f)
+        if c["type"] == "on_target":
+            box = _combo()
+            for n in self.d.asm.get("targets") or {}:
+                box.addItem(n, n)
+            box.setCurrentIndex(box.findData(c.get("value")))
+            box.activated[int].connect(lambda i, b=box: QtCore.QTimer.singleShot(
+                0, lambda: self.set_value(cid, b.itemData(i))))
+            f.addRow(_tr("Target"), box)
+            return
+        value = self._edit_line(c.get("value"), lambda t: self.set_value(cid, t))
+        value.setToolTip(_tr("A number or an expression of the parameters, e.g. width / 2"))
+        f.addRow(_tr("Value"), value)
+        name = self._edit_line(c.get("name", ""), lambda t: self.set_value(cid, c.get("value"), t))
+        name.setToolTip(_tr("A named dimension is an input of the Drawing node"))
+        f.addRow(_tr("Name"), name)
+
+    def _transform_box(self, v):
+        box = QtWidgets.QGroupBox(_tr("Move / turn / copy"))
+        f = QtWidgets.QFormLayout(box)
+        spins = []
+        from Views.Widgets import NumberSpin
+        for label in ("n", "z", "deg"):
+            s = NumberSpin()
+            s.setDecimals(3)
+            s.setRange(-1e5, 1e5)
+            s.setValue(0.0)
+            f.addRow(_tr("rotation, deg") if label == "deg" else _tr("shift %s") % label, s)
+            spins.append(s)
+        for s in spins:
+            s.setMinimumWidth(50)
+        apply_row = QtWidgets.QHBoxLayout()
+        row = QtWidgets.QHBoxLayout()
+        for text, fn in ((_tr("Apply"), lambda: self.transform(
+                              spins[0].value(), spins[1].value(), spins[2].value())),
+                         (_tr("Mirror"), lambda: self.transform(mirror=True)),
+                         (_tr("Copy"), self.duplicate)):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(lambda _c=False, fn=fn: QtCore.QTimer.singleShot(0, fn))
+            (row if row.count() or apply_row.count() else apply_row).addWidget(b)
+        f.addRow(apply_row)
+        f.addRow(row)
+        v.addWidget(box)
+
+    def _list(self, v, title, rows, fn):
+        """rows: [(text, data, selected)]."""
+        if not rows:
+            return None
+        v.addWidget(QtWidgets.QLabel("<b>%s</b>" % title))
+        w = QtWidgets.QListWidget()
+        w.setMaximumHeight(min(22 * len(rows) + 8, 150))
+        for text, data, on in rows:
+            it = QtWidgets.QListWidgetItem(text)
+            it.setData(Qt.UserRole, data)
+            w.addItem(it)
+            if on:
+                it.setBackground(QBrush(QColor(255, 220, 160)))
+        w.itemClicked.connect(lambda it: QtCore.QTimer.singleShot(
+            0, lambda d=it.data(Qt.UserRole): fn(d)))
+        v.addWidget(w)
+        return w
+
+    def _lists(self, v):
+        sk = self.shown
+        self._list(v, _tr("Figures"), [
+            ("%s  (%s)" % (f["name"], _tr(SK.prop(f, "kind"))), f["name"], ("f", f["name"]) in self.sel)
+            for f in sk["figures"]], lambda name: self.toggle(("f", name)))
+        rows = []
+        for c in sk["constraints"]:
+            text = _tr(CON_NAMES.get(c["type"], c["type"]))
+            if "value" in c:
+                text += " = %s" % _fmt(c["value"])
+            if c.get("name"):
+                text = "%s: %s" % (c["name"], text)
+            rows.append((text, c["id"], ("c", c["id"]) in self.sel))
+        self._list(v, _tr("Constraints and dimensions"), rows,
+                   lambda cid: self.select([("c", cid)]))
+        labels = dict(BOOLEANS)
+        ops = [("%s: %s <- %s" % (_tr(labels[b["op"]]), b["target"], ", ".join(b["tools"])), i, False)
+               for i, b in enumerate(sk["booleans"])]
+        self._list(v, _tr("Operations (click = undo it)"), ops, self.remove_boolean)
+
+
+def _next_con(sk):
+    used = {c["id"] for c in sk["constraints"]}
+    k = 1
+    while "c%d" % k in used:
+        k += 1
+    return "c%d" % k
+
+
+def _pen(color, width, style=Qt.SolidLine):
+    pen = QPen(color, width)
+    pen.setCosmetic(True)
+    pen.setStyle(style)
+    return pen
+
+
+def _path(xy, loops, closed):
+    path = QtGui.QPainterPath()
+    for pts in loops:
+        if not pts:
+            continue
+        path.moveTo(xy(*pts[0]))
+        for p in pts[1:]:
+            path.lineTo(xy(*p))
+        if closed:
+            path.closeSubpath()
+    return path
+
+
+def _distance(p, a, b):
+    dn, dz = b[0] - a[0], b[1] - a[1]
+    l2 = dn * dn + dz * dz
+    t = 0.0 if l2 < 1e-18 else max(0.0, min(1.0, ((p[0] - a[0]) * dn + (p[1] - a[1]) * dz) / l2))
+    return math.hypot(p[0] - a[0] - t * dn, p[1] - a[1] - t * dz)
+
+
+def _inside(p, pts):
+    inside = False
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1]):
+        if (y1 > p[1]) != (y2 > p[1]) and p[0] < x1 + (p[1] - y1) * (x2 - x1) / (y2 - y1):
+            inside = not inside
+    return inside

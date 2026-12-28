@@ -60,6 +60,7 @@
   "group": {"text": "", "in": {"count": "How many times to repeat. In the 'Repeat while' mode: the limit of passes."}},
   "group_in": {"text": "Inputs of the custom node, as seen from inside."},
   "group_out": {"text": "Outputs of the custom node: what is connected here goes outside."},
-  "rules": {"text": "Loops and conditions of a template of the old type, kept as one block."}
+  "rules": {"text": "Loops and conditions of a template of the old type, kept as one block."},
+  "sketch": {"text": "Everything drawn in the Drawing tab. Its outputs are the figures (as outlines) and the named points; its inputs are the named dimensions.", "in": {"along": "Pieces along the axis for all drawn figures (from 'Along the axis')."}}
  }
 }

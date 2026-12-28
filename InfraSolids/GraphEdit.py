@@ -15,6 +15,7 @@ import os
 import re
 
 from InfraSolids import Graph as G
+from InfraSolids import Sketch as SK
 from InfraSolids import PyNode as PY
 from InfraSolids import TemplateEdit as TE
 from InfraSolids import Targets as TG
@@ -22,7 +23,7 @@ from InfraSolids import Targets as TG
 EditError = TE.EditError
 
 POINT_TYPES = ("point", "polar", "between", "to_level", "meet", "target", "to_surface")
-FIXED = ("group_in", "group_out")
+FIXED = ("group_in", "group_out", "sketch")
 
 
 def new_template():
@@ -607,6 +608,9 @@ def rename_target(asm, old, new):
         for n in g["nodes"]:
             if n.get("fields", {}).get("target") == old:
                 n["fields"]["target"] = new
+    for c in (a.get("sketch") or {}).get("constraints", []):
+        if c.get("type") == "on_target" and c.get("value") == old:
+            c["value"] = new
     return a
 
 
@@ -620,7 +624,34 @@ def delete_target(asm, name):
 #  Parameters
 # -------------------------------------------------------------------------
 
+def sync_sketch_node(asm):
+    """The template has one 'Drawing' node exactly while something is drawn.
+    Changes `asm` in place (wires of vanished ports are dropped)."""
+    g = asm["graph"]
+    nodes = [n for n in g["nodes"] if n["type"] == "sketch"]
+    if SK.is_empty(asm.get("sketch")):
+        ids = {n["id"] for n in nodes}
+        g["nodes"] = [n for n in g["nodes"] if n["id"] not in ids]
+        g["wires"] = [w for w in g["wires"] if w[0] not in ids and w[2] not in ids]
+        return asm
+    if not nodes:
+        left = min([n["pos"][0] for n in g["nodes"]] or [260.0])
+        g["nodes"].append({"id": new_id(asm), "type": "sketch",
+                           "pos": [float(left) - 260.0, 0.0], "values": {}, "fields": {}})
+    else:
+        _drop_stale(asm, None, nodes[0]["id"])
+    return asm
+
+
 def _map_strings(asm, fn):
+    sk = asm.get("sketch") or {}
+    for c in sk.get("constraints", []):
+        if c.get("type") != "on_target" and isinstance(c.get("value"), str):
+            c["value"] = fn(c["value"])
+    for f in sk.get("figures", []):
+        for k in ("dn", "dz", "angle"):
+            if isinstance(f.get(k), str):
+                f[k] = fn(f[k])
     for _s, g in _all_graphs(asm):
         for n in g["nodes"]:
             values = n.get("values", {})
@@ -655,6 +686,11 @@ def rename_param(asm, old, new):
 def param_users(asm, name):
     """How many nodes read a parameter."""
     n_users = 0
+    sk = asm.get("sketch") or {}
+    texts = [c.get("value") for c in sk.get("constraints", []) if c.get("type") != "on_target"]
+    texts += [f.get(k) for f in sk.get("figures", []) for k in ("dn", "dz", "angle")]
+    if any(isinstance(t, str) and name in TE.names_in(t) for t in texts):
+        n_users += 1
     for _s, g in _all_graphs(asm):
         for n in g["nodes"]:
             texts = [v for v in n.get("values", {}).values() if isinstance(v, str)]

@@ -245,6 +245,7 @@ from InfraSolids import SectionTemplate as STW
 doc = App.newDocument("GraphUI")
 tpl = STW.make_template(doc, label="Ui")
 d = NodeDesigner(tpl)
+d.set_mode(MODE_NODES)
 a = d.add_node("point")
 b = d.add_node("point")
 d.on_connect(a, "p", b, "from")
@@ -425,6 +426,7 @@ App.closeDocument(doc.Name)
 
 doc = App.newDocument("LayoutUI")
 d = NodeDesigner(STW.make_template(doc, label="Ring"))
+d.set_mode(MODE_NODES)
 d.resize(1400, 800)
 d.show()
 d.push(GE.example_tunnel())
@@ -593,6 +595,7 @@ check(abs(bb.ZMin + 7.0) < 0.01 and abs(bb.YMin + 6.0) < 0.01,
 
 mesh = ground_mesh(-2.0, -12.0, "Slope")
 d = NodeDesigner(STW.make_template(doc, label="UiT"))
+d.set_mode(MODE_NODES)
 d.resize(1400, 800)
 d.show()
 d.push(GE.example_road())
@@ -767,6 +770,7 @@ check(len([i for i in json.loads(so.ShapeInfo) if i["kind"] == "Element"]) == 16
       "save + reopen")
 
 d = NodeDesigner(STW.make_template(doc, label="UiE"))
+d.set_mode(MODE_NODES)
 d.resize(1400, 800)
 d.show()
 d.load_example("example_anchors")
@@ -992,6 +996,7 @@ print("[18] the designer: logic, loops, Python")
 from Views import NodeDesigner as NDM
 doc = App.newDocument("UiLoops")
 d = NDM.NodeDesigner(STW.make_template(doc, label="UiL"))
+d.set_mode(MODE_NODES)
 d.resize(1400, 800)
 d.show()
 settle()
@@ -1001,7 +1006,7 @@ menu_types = []
 for t_ in listed:
     fam = GE.family_of(t_)
     menu_types += [m for m, _l in fam[1]] if fam else [t_]
-hidden = {"group", "group_in", "group_out", "rules"}
+hidden = {"group", "group_in", "group_out", "rules", "sketch"}
 check(set(G.NODE_TYPES) - hidden == set(menu_types),
       "every node is in the Add menu %s" % sorted(set(G.NODE_TYPES) - hidden - set(menu_types)))
 new_types = ["compare", "logic", "not", "in_range", "select", "loop_range", "loop_while",
@@ -1054,6 +1059,7 @@ check(not missing, "every node, input and output has a description %s" % missing
 
 doc = App.newDocument("UiTips")
 d = NDM.NodeDesigner(STW.make_template(doc, label="UiT"))
+d.set_mode(MODE_NODES)
 d.resize(1400, 800)
 d.show()
 settle()

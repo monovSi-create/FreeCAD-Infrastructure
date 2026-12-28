@@ -1,0 +1,264 @@
+# -*- coding: utf-8 -*-
+# The Drawing tab of the node designer and target creation in the test, headless.
+#   QT_QPA_PLATFORM=offscreen freecadcmd tests/smoke_sketch_gui.py
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import FreeCAD as App
+from PySide2 import QtWidgets, QtCore
+from PySide2.QtCore import Qt
+
+app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+from InfraSolids import GraphEdit as GE
+from InfraSolids import SectionTemplate as ST
+from InfraSolids import Sketch as SK
+from Views.NodeDesigner import NodeDesigner, MODE_DRAW, MODE_NODES, MODE_TEST
+
+FAILS = []
+
+
+def check(ok, what):
+    if not ok:
+        FAILS.append(what)
+        print("FAIL: " + what)
+        sys.stdout.flush()
+
+
+def settle():
+    for _i in range(10):
+        time.sleep(0.02)
+        app.processEvents()
+
+
+class Ev:
+    def __init__(self, d, n, z, button=Qt.LeftButton, mods=Qt.NoModifier):
+        self._b, self._m = button, mods
+        self._pos = d.canvas.mapFromScene(d._xy(n, z))
+
+    def button(self):
+        return self._b
+
+    def modifiers(self):
+        return self._m
+
+    def pos(self):
+        return self._pos
+
+
+def click(n, z, button=Qt.LeftButton, mods=Qt.NoModifier):
+    e = Ev(d, n, z, button, mods)
+    d._on_press(e, n, -z)
+    d._on_release(e, n, -z)
+
+
+def drag(a, b):
+    d._on_press(Ev(d, *a), a[0], -a[1])
+    d._on_move(Ev(d, *b), b[0], -b[1])
+    d._on_release(Ev(d, *b), b[0], -b[1])
+
+
+def xy(pid):
+    return SK.point_xy(sk.shown, pid)
+
+
+doc = App.newDocument("SketchUI")
+tpl = ST.make_template(doc, label="Draw")
+d = NodeDesigner(tpl)
+d.resize(1500, 850)
+d.show()
+settle()
+sk = d.sketch
+
+print("[1] a new template opens in Drawing")
+check(d.mode == MODE_DRAW and d.nodes.isHidden() and not d._sketch_bar.isHidden(), "drawing mode")
+
+print("[2] drawing tools")
+sk.set_tool("rect")
+click(0.0, 0.0)
+d._on_move(Ev(d, 2.0, 1.0), 2.0, -1.0)
+click(3.0, 1.5)
+settle()
+check(SK.figure_names(sk.shown) == ["Body"], "rectangle drawn %s" % SK.figure_names(sk.shown))
+check(len(sk.shown["constraints"]) == 4, "with horizontal and vertical sides")
+check([n["type"] for n in d.asm["graph"]["nodes"]] == ["sketch"], "the Drawing node appeared")
+check(len(d.result["shapes"]) == 1, "and builds the contour")
+ids = sk.shown["figures"][0]["points"]
+check(ids[0] == "O", "the first corner snapped to the origin")
+
+sk.set_tool("circle")
+click(1.5, 0.75)
+click(1.9, 0.75)
+settle()
+check(len(sk.shown["figures"]) == 2, "circle drawn")
+hole = sk.shown["figures"][1]["name"]
+sk.set_tool("select")
+sk.select([("f", "Body"), ("f", hole)])
+check(sk.boolean("subtract"), "subtract")
+settle()
+check(d.result["shapes"][0]["holes"] and len(d.result["shapes"]) == 1, "the body has an opening")
+d.undo()
+settle()
+check(len(d.result["shapes"]) == 2, "undo of the operation")
+d.redo()
+settle()
+
+sk.set_tool("line")
+for n, z in ((5.0, 0.0), (6.0, 0.0), (6.0, 1.0)):
+    click(n, z)
+click(5.0, 0.0)
+settle()
+check(len(sk.shown["figures"]) == 3 and sk.shown["figures"][2]["closed"], "a closed polygon")
+click(8.0, 0.0)
+click(9.0, 0.02, mods=Qt.ShiftModifier)
+click(9.0, 0.0, Qt.RightButton)
+settle()
+line = sk.shown["figures"][3]
+check(not line["closed"] and line["kind"] == "Surface", "an open line is a surface")
+check(xy(line["points"][0])[1] == xy(line["points"][1])[1], "Shift made it horizontal")
+sk.set_tool("point")
+click(-1.0, -0.5)
+settle()
+check("P1" in d.result["points"], "a named point is in the result")
+sk.set_tool("arc")
+click(8.5, 0.0)
+click(8.5, 0.4)
+settle()
+check(sk.shown["figures"][3]["arcs"], "arc through a clicked point")
+
+print("[3] selection, dimensions, dragging")
+sk.set_tool("select")
+a, b = ids[0], ids[1]
+click(1.5, 0.0)
+check(sk.sel == [("s", "Body", 0)], "a side is selected %s" % sk.sel)
+d.add_param("width", 3.0)
+check(sk.constrain("distance"), "dimension of the side")
+settle()
+cid = sk.sel[0][1]
+check(sk.set_value(cid, "width", "w"), "typed as an expression with a name")
+settle()
+d.add_param("height", 2.0)
+sk.select([("s", "Body", 1)])
+check(sk.constrain("distance", "height"), "dimension of the height")
+settle()
+check(abs(xy(ids[2])[0] - 3.0) < 1e-6 and abs(xy(ids[2])[1] - 2.0) < 1e-6,
+      "the rectangle took the sizes %s" % (xy(ids[2]),))
+sk.select([("s", "Body", 0)])
+check(not sk.constrain("distance", 99.0) and "contradicts" in d._status.text(), "conflict refused")
+sk.select([])
+before = xy(ids[2])
+drag(before, (4.0, 3.0))
+settle()
+check(abs(xy(ids[2])[0] - 3.0) < 1e-6, "dragging does not break the dimensions")
+circle = sk.shown["figures"][1]
+drag(xy(circle["center"]), (1.0, 0.75))
+settle()
+check(abs(xy(circle["center"])[0] - 1.0) < 0.05, "a free centre is dragged %s" % (xy(circle["center"]),))
+sk.select([("f", hole)])
+check(sk.set_figure(hole, "dn", "width / 10"), "placement from the properties")
+settle()
+sk.select([("f", "Body")])
+check(sk.set_figure("Body", "fill", "Concrete") and sk.set_figure("Body", "desc", "footing"),
+      "material and description")
+settle()
+sk.select([("f", "Body_2" if "Body_2" in SK.figure_names(sk.shown) else
+            SK.figure_names(sk.shown)[2])])
+n_before = len(sk.shown["figures"])
+check(sk.duplicate(), "copy")
+settle()
+check(len(sk.shown["figures"]) == n_before + 1, "one more figure")
+check(sk.transform(angle=45.0), "turn it")
+check(sk.delete_selection(), "delete it")
+settle()
+check(len(sk.shown["figures"]) == n_before, "deleted")
+
+print("[4] the Drawing node in the Nodes tab")
+d.set_mode(MODE_NODES)
+settle()
+nid = next(n["id"] for n in d.asm["graph"]["nodes"] if n["type"] == "sketch")
+d.selected = [nid]
+d.refresh()
+settle()
+check(nid in d.nodes.nodes, "the node is on the canvas")
+edit = d._props_scroll.widget().findChild(QtWidgets.QPlainTextEdit)
+check(edit is not None and "s.polygon('Body'" in edit.toPlainText(), "it shows the Python text")
+check(d.apply_sketch_text(edit.toPlainText().replace("'footing'", "'plinth'")), "text applied")
+check(d.sketch.shown["figures"][0]["desc"] == "plinth", "the drawing follows the text")
+check(not d.apply_sketch_text("import os"), "other code is refused")
+d.on_delete([nid], [])
+settle()
+check(any(n["type"] == "sketch" for n in d.asm["graph"]["nodes"]), "the Drawing node stays")
+
+print("[5] targets made in the test")
+d.set_mode(MODE_DRAW)
+settle()
+sk.set_tool("point")
+click(5.0, 3.0)
+settle()
+d.set_mode(MODE_TEST)
+settle()
+ground = d.create_target("surface")
+level = d.create_target("elevation")
+off = d.create_target("offset")
+settle()
+check(set(d.asm["targets"]) == {ground, level, off}, "three targets created")
+d.draw_ground(ground)
+click(-10.0, -1.0)
+click(10.0, -3.0)
+click(0.0, 0.0, Qt.RightButton)
+settle()
+check(d.ground_draw is None and abs(d._fns[ground](0.0) + 2.0) < 1e-6, "drawn ground")
+drag((0.0, -1.0), (0.0, -1.5))
+settle()
+check(abs(d.target_values.get(level, 0.0) + 1.5) < 0.05, "level line dragged %s" % d.target_values)
+d.set_test_value("width", 4.0)
+settle()
+check(abs(max(p[0] for p in d.result["shapes"][0]["points"]) - 4.0) < 1e-6,
+      "the test changes a drawn dimension")
+d.toggle_mode()
+settle()
+check(d.mode == MODE_DRAW, "Tab returns to the drawing")
+
+p2 = d.sketch.shown
+name_pt = next(i for i, p in p2["points"].items() if p.get("name") == "P2")
+sk.set_tool("select")
+sk.select([("p", name_pt)])
+check(sk.constrain("on_target", level), "a point put on a target")
+settle()
+d.set_mode(MODE_TEST)
+settle()
+d.set_target_value(level, -0.8)
+settle()
+check(abs(d.result["points"]["P2"][1] + 0.8) < 1e-4, "the point follows the level %s"
+      % (d.result["points"]["P2"],))
+d.remove_target(ground)
+settle()
+check(ground not in d.asm["targets"], "target deleted")
+
+print("[6] save and open again")
+d.save()
+saved = SK.signature(d.asm["sketch"])
+d.close()
+d2 = NodeDesigner(tpl)
+d2.resize(1500, 850)
+d2.show()
+settle()
+check(d2.mode == MODE_DRAW and SK.signature(d2.asm["sketch"]) == saved, "the drawing is kept")
+check(not d2.dirty, "nothing changed by opening")
+
+if "--shot" in os.environ.get("SKETCH_ARGS", ""):
+    d2.sketch.select([("f", "Body")])
+    d2.refresh()
+    d2.fit()
+    settle()
+    d2.grab().save(os.environ["SKETCH_SHOT"])
+d2.close()
+
+if FAILS:
+    print("FAILURES: %d" % len(FAILS))
+    sys.stdout.flush()
+    sys.exit(1)
+print("ALL CHECKS PASSED")
