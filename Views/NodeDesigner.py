@@ -162,7 +162,13 @@ def library_folder():
 
 
 class GeometryCanvas(TemplateCanvas):
-    pass
+    def mouseDoubleClickEvent(self, event):
+        d = self._designer
+        if event.button() == Qt.LeftButton and d.mode == MODE_DRAW \
+                and d.sketch.double_click(event.pos()):
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
 
 class LayoutStrip(QtWidgets.QWidget):

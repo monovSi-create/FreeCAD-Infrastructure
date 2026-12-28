@@ -1615,5 +1615,9 @@
  "1 mm of the sketch = 1 m": "1 мм эскиза = 1 м",
  "Scale": "Масштаб",
  "Imported: %d figures, %d constraints, %d parameters; %d constraints were not carried over.": "Импортировано: фигур %d, связей %d, параметров %d; не перенесено связей: %d.",
- "%d curves of other kinds were skipped.": "Пропущено кривых других видов: %d."
+ "%d curves of other kinds were skipped.": "Пропущено кривых других видов: %d.",
+ "Dimensions": "Размеры",
+ "Show the size of every side and circle; double click = type a value, padlock = fix it": "Показывать размеры всех сторон и окружностей; двойной щелчок - ввести значение, замок - зафиксировать",
+ "The size is free.": "Размер освобождён.",
+ "The size is fixed.": "Размер зафиксирован."
 }

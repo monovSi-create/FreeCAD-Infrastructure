@@ -322,6 +322,79 @@ d.dirty = False
 d.close()
 d, sk = keep, keep.sketch
 
+print("[8] dimensions on the drawing: padlock and double click")
+tpl4 = ST.make_template(doc, label="Dims")
+d4 = NodeDesigner(tpl4)
+d4.resize(1500, 850)
+d4.show()
+settle()
+keep, d, sk = d, d4, d4.sketch
+sk.set_tool("rect")
+click(0.0, 0.0)
+d._on_move(Ev(d, 2.0, 1.0), 2.0, -1.0)
+check(sk._readout is not None and "2.000 x 1.000" in sk._readout.text(), "size while drawing")
+click(3.0, 2.0)
+settle()
+check(len(sk._locks) == 4 and len(sk.shown["constraints"]) == 4, "four free sizes %d" % len(sk._locks))
+
+
+def centre_of(box):
+    key, at, rect = box
+    return d.canvas.mapFromScene(at) + rect.center().toPoint()
+
+
+class Press(Ev):
+    def __init__(self, pos):
+        self._b, self._m, self._pos = Qt.LeftButton, Qt.NoModifier, pos
+
+
+def pick(boxes, n, z):
+    """The box nearest to a point of the drawing."""
+    at = d.canvas.mapFromScene(d._xy(n, z))
+    return min(boxes, key=lambda b: (centre_of(b) - at).manhattanLength())
+
+
+sk.set_tool("select")
+lock = pick(sk._locks, 1.5, 0.0)
+d._on_press(Press(centre_of(lock)), 0.0, 0.0)
+settle()
+fixed = [c for c in sk.shown["constraints"] if c["type"] == "distance"]
+check(len(fixed) == 1 and abs(fixed[0]["value"] - 3.0) < 1e-9, "the padlock fixes the size")
+d._on_press(Press(centre_of(pick(sk._locks, 1.5, 0.0))), 0.0, 0.0)
+settle()
+check(not [c for c in sk.shown["constraints"] if c["type"] == "distance"], "and frees it again")
+check(sk.double_click(centre_of(pick(sk._values, 3.0, 1.0))), "double click opens the field")
+check(sk.editor is not None and sk.editor.text() == "2", "with the size in it")
+sk.editor.setText("1,25")
+sk.editor.returnPressed.emit()
+settle()
+pts = sk.shown["figures"][0]["points"]
+height = abs(SK.point_xy(sk.shown, pts[2])[1] - SK.point_xy(sk.shown, pts[1])[1])
+check(abs(height - 1.25) < 1e-6, "the typed value is set and fixed %s" % height)
+d.add_param("b", 4.0)
+settle()
+check(sk.double_click(centre_of(pick(sk._values, 1.5, -0.1))), "another side")
+sk.editor.setText("b")
+sk.editor.returnPressed.emit()
+settle()
+width = max(SK.point_xy(sk.shown, p)[0] for p in pts) - min(SK.point_xy(sk.shown, p)[0] for p in pts)
+check(abs(width - 4.0) < 1e-6, "a parameter typed on the drawing %s" % width)
+sk.set_tool("circle")
+click(6.0, 1.0)
+click(6.5, 1.0)
+settle()
+free = [k for k, _a, _r in sk._locks if k[0] == "free" and k[1] == "radius"]
+check(len(free) == 1, "a circle shows its radius")
+check(sk.toggle_lock(free[0]), "radius fixed")
+settle()
+if "--shot" in os.environ.get("SKETCH_ARGS", ""):
+    d.fit()
+    settle()
+    d.grab().save(os.environ["SKETCH_SHOT"])
+d.dirty = False
+d.close()
+d, sk = keep, keep.sketch
+
 print("[6] save and open again")
 d.save()
 saved = SK.signature(d.asm["sketch"])

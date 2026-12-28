@@ -76,6 +76,27 @@ PREFIX = {"distance": "", "dist_n": "w ", "dist_z": "h ", "angle": "a ", "slope"
 CON_NAMES = dict((t, label) for t, label, _tip in CONSTRAINTS)
 
 
+class _ValueEdit(QtWidgets.QLineEdit):
+    """The field a double click on a dimension opens over the drawing."""
+
+    def __init__(self, parent, text):
+        super().__init__(text, parent)
+        self.setFixedWidth(max(90, self.fontMetrics().horizontalAdvance(text) + 24))
+        self.selectAll()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self.close()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+        event.accept()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.close()
+
+
 class SketchEditor(QtCore.QObject):
     def __init__(self, designer):
         super().__init__(designer)
@@ -96,6 +117,11 @@ class SketchEditor(QtCore.QObject):
         self._mark = None
         self.snaps = True           # middles, crossings, points of lines
         self.found = None           # the snap of the last click / move
+        self.dimensions = True      # sizes of all sides and circles on screen
+        self.editor = None          # the value field on the drawing
+        self._locks = []            # (dimension, scene point, pixel box)
+        self._values = []           # the same for the value texts
+        self._readout = None        # size of what is being drawn
 
     # ================================================================ model
     def env(self):
@@ -176,6 +202,8 @@ class SketchEditor(QtCore.QObject):
         self.chain, self.first, self.arc_of, self.drag, self.live = [], None, None, None, None
         self._set_rubber(None)
         self._set_mark(None)
+        self._set_readout(None)
+        self.close_editor()
         if loose:
             trimmed = SK._prune(SK.normalized(sk), set(loose))
             if len(trimmed["points"]) != len(sk["points"]):
@@ -221,6 +249,12 @@ class SketchEditor(QtCore.QObject):
         act.setChecked(self.snaps)
         act.setToolTip(_tr("Catch middles, crossings and points of lines while drawing"))
         act.toggled.connect(lambda on: setattr(self, "snaps", on))
+        act = tb.addAction(_tr("Dimensions"))
+        act.setCheckable(True)
+        act.setChecked(self.dimensions)
+        act.setToolTip(_tr("Show the size of every side and circle; double click = type a value, "
+                           "padlock = fix it"))
+        act.toggled.connect(self.show_dimensions)
         act = tb.addAction(_tr("From sketch..."), lambda: self.import_dialog())
         act.setToolTip(_tr("Copy the geometry of a Sketcher sketch into the drawing"))
         v.addWidget(tb)
@@ -662,6 +696,117 @@ class SketchEditor(QtCore.QObject):
         return self.attempt(lambda: SK.set_value(self.shown, cid, value, name, env=self.env(),
                                                  targets=self.targets()))
 
+    # ================================================================ dimensions
+    def show_dimensions(self, on):
+        self.dimensions = bool(on)
+        self.d.redraw()
+
+    def free_dimensions(self, sk):
+        """[(type, refs, value)] of the sizes nothing fixes yet."""
+        done = set()
+        for c in sk["constraints"]:
+            if c["type"] in ("distance", "dist_n", "dist_z"):
+                done.add(frozenset(c["refs"]))
+            elif c["type"] == "radius":
+                done.add(frozenset(c["refs"]))
+        out = []
+        for f in sk["figures"]:
+            if f["type"] == "circle":
+                if frozenset([f["name"]]) not in done:
+                    out.append(("radius", [f["name"]], f["radius"]))
+                continue
+            for i in range(self._segments(f)):
+                ids = f["points"]
+                a, b = ids[i], ids[(i + 1) % len(ids)]
+                mid = (f.get("arcs") or {}).get(str(i))
+                if mid:
+                    if frozenset([a, mid, b]) in done:
+                        continue
+                    c = SK.circle_through(*(SK.point_xy(sk, p) for p in (a, mid, b)))
+                    if c:
+                        out.append(("radius", [a, mid, b], c[2]))
+                elif frozenset([a, b]) not in done:
+                    p, q = SK.point_xy(sk, a), SK.point_xy(sk, b)
+                    out.append(("distance", [a, b], math.hypot(q[0] - p[0], q[1] - p[1])))
+        return out
+
+    def _hit_box(self, boxes, pos):
+        for key, at, box in reversed(boxes):
+            p = self.d.canvas.mapFromScene(at)
+            if box.contains(pos.x() - p.x(), pos.y() - p.y()):
+                return key
+        return None
+
+    def _constraint(self, cid):
+        return next(c for c in self.shown["constraints"] if c["id"] == cid)
+
+    def toggle_lock(self, key):
+        """Padlock of a dimension: fix the size it has, or free it."""
+        if key[0] == "c":
+            return self.attempt(lambda: SK.delete(self.shown, constraints=[key[1]]),
+                                _tr("The size is free."))
+        _kind, ctype, refs = key
+        return self.attempt(lambda: SK.add_constraint(
+            self.shown, ctype, list(refs), env=self.env(), targets=self.targets())[0],
+            _tr("The size is fixed."))
+
+    def type_value(self, key, text):
+        """A value typed on a dimension: it is set and fixed."""
+        text = str(text).strip()
+        if not text:
+            return False
+        try:
+            value = float(text.replace(",", "."))
+        except ValueError:
+            value = text
+        if key[0] == "c":
+            con = self._constraint(key[1])
+            if con["type"] in ("dist_n", "dist_z") and isinstance(value, float) \
+                    and SK.current_value(self.shown, con["type"], con["refs"]) < 0:
+                value = -abs(value)     # the typed size keeps the side it is on
+            return self.set_value(key[1], value)
+        _kind, ctype, refs = key
+        return self.attempt(lambda: SK.add_constraint(
+            self.shown, ctype, list(refs), value, env=self.env(), targets=self.targets())[0],
+            _tr("The size is fixed."))
+
+    def double_click(self, pos):
+        """Open the value field of the dimension at a viewport position."""
+        key = self._hit_box(self._values, pos)
+        if key is None:
+            return False
+        if key[0] == "c":
+            value = self._constraint(key[1]).get("value")
+            if isinstance(value, float):
+                value = round(abs(value) if self._constraint(key[1])["type"] in
+                              ("dist_n", "dist_z") else value, 4)
+            text = _fmt(value)
+        else:
+            current = dict((tuple(r), v) for _t, r, v in self.free_dimensions(self.shown))
+            text = "%g" % round(current.get(tuple(key[2]), 0.0), 3)
+        self.close_editor()
+        edit = _ValueEdit(self.d.canvas.viewport(), text)
+        edit.move(pos.x() - edit.width() // 2, pos.y() - 12)
+
+        def done(e=edit, k=key):
+            value = e.text()
+            e.close()
+            self.editor = None
+            QtCore.QTimer.singleShot(0, lambda: self.type_value(k, value))
+        edit.returnPressed.connect(done)
+        edit.show()
+        edit.setFocus()
+        self.editor = edit
+        return True
+
+    def close_editor(self):
+        try:
+            if self.editor is not None:
+                self.editor.close()
+        except RuntimeError:
+            pass
+        self.editor = None
+
     # ================================================================ operations
     def boolean(self, op):
         figs = self.selected_figures()
@@ -754,6 +899,17 @@ class SketchEditor(QtCore.QObject):
             return True
         if event.button() != Qt.LeftButton:
             return False
+        self.close_editor()
+        if not (self.chain or self.first or self.arc_of):
+            lock = self._hit_box(self._locks, event.pos())
+            if lock is not None:
+                self.toggle_lock(lock)
+                return True
+            value = self._hit_box(self._values, event.pos())
+            if value is not None:
+                if value[0] == "c":
+                    self.toggle(value)
+                return True
         if self.tool == "point":
             pid, n, z = self.snap(n, z)
             if pid is None:
@@ -837,6 +993,7 @@ class SketchEditor(QtCore.QObject):
         shift = bool(event.modifiers() & Qt.ShiftModifier)
         path = None
         mark = None
+        self._set_readout(None)
         if self.tool == "trim":
             hit = self.hit_segment(n, z)
             if hit is not None:
@@ -854,12 +1011,15 @@ class SketchEditor(QtCore.QObject):
         if self.tool == "line" and self.chain:
             _pid, n, z = self.snap(n, z, shift)
             path = [SK.point_xy(self.shown, self.chain[-1]), (n, z)]
+            self._set_readout("%.3f" % math.hypot(n - path[0][0], z - path[0][1]), (n, z))
         elif self.first is not None:
             _pid, fn, fz = self.first
             if self.tool == "rect":
                 path = [(fn, fz), (n, fz), (n, z), (fn, z), (fn, fz)]
+                self._set_readout("%.3f x %.3f" % (abs(n - fn), abs(z - fz)), (n, z))
             else:
                 r = math.hypot(n - fn, z - fz)
+                self._set_readout("R %.3f" % r, (n, z))
                 path = [(fn + r * math.cos(k * math.pi / 36), fz + r * math.sin(k * math.pi / 36))
                         for k in range(73)]
         elif self.arc_of is not None:
@@ -901,6 +1061,16 @@ class SketchEditor(QtCore.QObject):
         return False
 
     # ================================================================ painting
+    def _set_readout(self, text, at=None):
+        try:
+            if self._readout is not None:
+                self.d._scene.removeItem(self._readout)
+        except RuntimeError:
+            pass
+        self._readout = None
+        if text:
+            self._readout = self._text(self.d._scene, self.d._xy(*at), text, SEL, 12, 8, 9)
+
     def _set_mark(self, mark):
         """A sign at the snap under the cursor: triangle = middle, cross =
         crossing, square = a point of a line."""
@@ -948,10 +1118,65 @@ class SketchEditor(QtCore.QObject):
         t.setTransform(QtGui.QTransform().translate(dx, dy))
         t.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
         t.setZValue(7)
+        return t
+
+    def _lock(self, sc, at, x, y, closed, color):
+        """A small padlock at (x, y) pixels from the scene point `at`."""
+        p = QtGui.QPainterPath()
+        p.addRect(x, y + 5, 9, 7)
+        if closed:
+            p.moveTo(x + 2, y + 5)
+            p.arcTo(x + 2, y + 1, 5, 7, 180, -180)
+        else:
+            p.moveTo(x + 7, y + 5)
+            p.lineTo(x + 7, y + 3)
+            p.arcTo(x + 7, y, 5, 7, 180, -180)
+        item = sc.addPath(p, _pen(color, 1.2))
+        if closed:
+            body = sc.addRect(x, y + 5, 9, 7, QPen(Qt.NoPen), QBrush(color))
+            body.setPos(at)
+            body.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+            body.setZValue(7)
+        item.setPos(at)
+        item.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+        item.setZValue(7)
+
+    def _dimension(self, sc, key, at, offset, text, color, locked):
+        """Value text centred `offset` pixels from `at`, with its padlock."""
+        width = QtGui.QFontMetrics(QFont("Arial", 8)).horizontalAdvance(text) + 6
+        x, y = offset[0] - (width + 13) / 2.0, offset[1] - 7
+        point = self.d._xy(*at)
+        back = sc.addRect(x - 2, y, width + 16, 14, QPen(Qt.NoPen), QBrush(QColor(255, 255, 255, 215)))
+        back.setPos(point)
+        back.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+        back.setZValue(6.5)
+        self._text(sc, point, text, color, x, y)
+        self._lock(sc, point, x + width, y, locked, color if locked else OTHER)
+        self._values.append((key, point, QtCore.QRectF(x - 2, y, width, 14)))
+        self._locks.append((key, point, QtCore.QRectF(x + width - 2, y, 15, 14)))
+
+    @staticmethod
+    def _outward(a, b, centre, distance=16):
+        """Pixel offset square to the side a-b, away from `centre`."""
+        dn, dz = b[0] - a[0], b[1] - a[1]
+        length = math.hypot(dn, dz) or 1.0
+        nx, ny = dz / length, dn / length           # screen y points down
+        mid = (0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]))
+        if nx * (mid[0] - centre[0]) - ny * (mid[1] - centre[1]) < -1e-9:
+            nx, ny = -nx, -ny
+        # a steep side needs room for the whole width of the text
+        return nx * (distance + 22 * abs(nx)), ny * distance
+
+    def _centre_of(self, sk, refs):
+        """Middle of the figure the two points belong to."""
+        for f in sk["figures"]:
+            if f["type"] == "polygon" and all(r in f["points"] for r in refs):
+                return SK.centre([SK.point_xy(sk, p) for p in f["points"]])
+        return (0.0, 0.0)
 
     def draw(self, sc):
         """Paint the drawing into the (already cleared) scene."""
-        self._rubber = self._mark = None
+        self._rubber = self._mark = self._readout = None
         sk = self.live if self.live is not None else self.shown
         xy = self.d._xy
         r = self.d.result
@@ -994,47 +1219,77 @@ class SketchEditor(QtCore.QObject):
                 sc.addPath(_path(xy, [self.segment_path(sk, f, i)], False),
                            _pen(SEL if on else LINE, 3 if on else 1.6, style))
 
-        self._labels = []
+        self._labels, self._values, self._locks = [], [], []
         bad = set(self.sol.bad) if self.sol else set()
         stack = {}
         for c in sk["constraints"]:
             refs = c["refs"]
             if c["type"] == "arc_mid":
                 continue
-            if c["type"] == "radius" and len(refs) == 1:
-                f = SK.figure(sk, refs[0])
-                cn, cz = SK.point_xy(sk, f["center"])
-                at = (cn + f["radius"] * 0.7, cz + f["radius"] * 0.7)
-            else:
-                pts = [SK.point_xy(sk, p)
-                       for p in (refs[:2] if c["type"] == "tangent" else refs[-2:])]
-                at = (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
-                if c["type"] == "radius":
-                    at = SK.point_xy(sk, refs[1])
             color = BAD if c["id"] in bad else SEL if ("c", c["id"]) in marked else DIM
-            if c["type"] in PREFIX:
+            if c["type"] in PREFIX and c["type"] != "on_target":
                 value = c.get("value")
-                text = PREFIX[c["type"]] + ("%g" % value if isinstance(value, float)
+                if c["type"] in ("dist_n", "dist_z") and isinstance(value, float):
+                    value = abs(value)
+                text = PREFIX[c["type"]] + ("%g" % round(value, 4) if isinstance(value, float)
                                             else str(value))
                 if c.get("name"):
                     text = "%s: %s" % (c["name"], text)
-                if len(refs) == 2:
-                    a, b = SK.point_xy(sk, refs[0]), SK.point_xy(sk, refs[1])
-                    ends = [a, (b[0], a[1])] if c["type"] == "dist_n" else \
-                        [a, (a[0], b[1])] if c["type"] == "dist_z" else [a, b]
-                    sc.addPath(_path(xy, [ends], False), _pen(color, 0.8, Qt.DotLine))
+                offset = (0, -16)
+                if c["type"] == "radius" and len(refs) == 1:
+                    f = SK.figure(sk, refs[0])
+                    cn, cz = SK.point_xy(sk, f["center"])
+                    at = (cn + f["radius"] * 0.707, cz + f["radius"] * 0.707)
+                    offset = (20, -10)
+                elif c["type"] == "radius":
+                    at = SK.point_xy(sk, refs[1])
+                else:
+                    p, q = SK.point_xy(sk, refs[0]), SK.point_xy(sk, refs[1])
+                    ends = [p, (q[0], p[1])] if c["type"] == "dist_n" else \
+                        [p, (p[0], q[1])] if c["type"] == "dist_z" else [p, q]
+                    if c["type"] in ("dist_n", "dist_z"):
+                        sc.addPath(_path(xy, [ends], False), _pen(color, 0.8, Qt.DotLine))
                     at = (0.5 * (ends[0][0] + ends[1][0]), 0.5 * (ends[0][1] + ends[1][1]))
-            else:
-                text = GLYPH.get(c["type"], c["type"])
+                    offset = self._outward(ends[0], ends[1], self._centre_of(sk, refs))
+                self._dimension(sc, ("c", c["id"]), at, offset, text, color, True)
+                continue
+            if c["type"] == "radius":
+                continue
+            pair = refs[:2] if c["type"] == "tangent" else refs[-2:]
+            pts = [SK.point_xy(sk, p) for p in pair]
+            k_along = 0.25 if len(pts) == 2 else 0.0
+            at = (pts[0][0] + (pts[-1][0] - pts[0][0]) * k_along,
+                  pts[0][1] + (pts[-1][1] - pts[0][1]) * k_along)
+            text = GLYPH.get(c["type"], c["type"])
+            if c["type"] == "on_target":
+                text = PREFIX[c["type"]] + str(c.get("value"))
             key = (round(at[0], 3), round(at[1], 3))
             k = stack.get(key, 0)
             stack[key] = k + 1
             point = xy(*at)
             # beside and above the anchor, so that it does not cover the line
-            dy = -22 - 13 * k
-            self._text(sc, point, text, color, 6, dy)
+            dy = -18 - 13 * k
+            self._text(sc, point, text, color, 5, dy)
             width = QtGui.QFontMetrics(QFont("Arial", 8)).horizontalAdvance(text)
-            self._labels.append((c["id"], point, QtCore.QRectF(5, dy, max(width, 10) + 4, 13)))
+            self._labels.append((c["id"], point, QtCore.QRectF(4, dy, max(width, 10) + 4, 13)))
+
+        if self.dimensions:
+            for ctype, refs, value in self.free_dimensions(sk):
+                text = ("R " if ctype == "radius" else "") + "%g" % round(value, 3)
+                offset = (0, -14)
+                if ctype == "distance":
+                    p, q = SK.point_xy(sk, refs[0]), SK.point_xy(sk, refs[1])
+                    at = (0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]))
+                    offset = self._outward(p, q, self._centre_of(sk, refs))
+                elif len(refs) == 1:
+                    f = SK.figure(sk, refs[0])
+                    cn, cz = SK.point_xy(sk, f["center"])
+                    at = (cn + value * 0.707, cz + value * 0.707)
+                    offset = (20, -10)
+                else:
+                    at = SK.point_xy(sk, refs[1])
+                self._dimension(sc, ("free", ctype, tuple(refs)), at, offset, text,
+                                QColor(100, 100, 100), False)
 
         pts = list(sk["points"].items())
         if ("p", SK.ORIGIN) in marked:
