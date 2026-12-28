@@ -13,11 +13,14 @@ from PySide2 import QtWidgets, QtCore, QtGui
 from PySide2.QtCore import Qt
 from PySide2.QtGui import QPen, QBrush, QColor, QFont
 
+import FreeCAD as App
+
 from InfraI18n import tr as _tr
 from InfraI18n import combo as _combo
 from InfraSolids import Assembly as AS
 from InfraSolids import GraphEdit as GE
 from InfraSolids import Sketch as SK
+from InfraSolids import SketchTools as SKT
 from Views.TemplateDesigner import _fill_color, _fmt
 
 _PX = 9.0
@@ -28,7 +31,7 @@ DIM = QColor(120, 40, 140)
 OTHER = QColor(150, 150, 150)
 
 TOOLS = (("select", "Select"), ("point", "Point"), ("line", "Line"), ("rect", "Rectangle"),
-         ("circle", "Circle"), ("arc", "Arc"))
+         ("circle", "Circle"), ("arc", "Arc"), ("trim", "Trim"))
 
 HINTS = {
     "select": "Click = select (again = unselect), empty space = clear; drag a point or a line.",
@@ -38,6 +41,7 @@ HINTS = {
     "rect": "Click two opposite corners.",
     "circle": "Click the centre, then a point of the circle.",
     "arc": "Click a straight side, then where the arc passes.",
+    "trim": "Click the piece to remove: it is cut off at the nearest crossings.",
 }
 
 # constraint button: (type, label, tooltip)
@@ -55,6 +59,7 @@ CONSTRAINTS = (
     ("parallel", "Parallel", "Two lines stay parallel"),
     ("perpendicular", "Perpendicular", "Two lines stay at a right angle"),
     ("equal", "Equal", "Two lines of equal length"),
+    ("tangent", "Tangent", "A line and a circle or an arc join smoothly"),
     ("on_line", "On line", "A point stays on a line"),
     ("midpoint", "Midpoint", "A point stays in the middle of a line"),
     ("symmetric", "Symmetric", "Two points mirrored about the axis of the section"),
@@ -65,7 +70,7 @@ BOOLEANS = (("union", "Union"), ("subtract", "Subtract"), ("exclude", "Exclude")
             ("intersect", "Intersect"))
 
 GLYPH = {"horizontal": "H", "vertical": "V", "parallel": "//", "perpendicular": "_|_",
-         "equal": "=", "on_line": "on", "midpoint": "mid", "symmetric": "sym"}
+         "equal": "=", "tangent": "T", "on_line": "on", "midpoint": "mid", "symmetric": "sym"}
 PREFIX = {"distance": "", "dist_n": "w ", "dist_z": "h ", "angle": "a ", "slope": "i ",
           "radius": "R ", "on_target": "> "}
 CON_NAMES = dict((t, label) for t, label, _tip in CONSTRAINTS)
@@ -88,6 +93,9 @@ class SketchEditor(QtCore.QObject):
         self.problem = ""
         self._labels = []           # (constraint id, scene point)
         self._rubber = None
+        self._mark = None
+        self.snaps = True           # middles, crossings, points of lines
+        self.found = None           # the snap of the last click / move
 
     # ================================================================ model
     def env(self):
@@ -139,9 +147,11 @@ class SketchEditor(QtCore.QObject):
         self.sel = [i for i in self.sel if alive(i)]
         self.chain = [p for p in self.chain if p == SK.ORIGIN or p in sk["points"]]
 
-    def commit(self, sk, message=""):
+    def commit(self, sk, message="", params=None):
         a = dict(self.d.asm)
         a["sketch"] = sk
+        if params is not None:
+            a["params"] = params
         a = GE.normalized(a)
         GE.sync_sketch_node(a)
         self.d.push(a, message)
@@ -165,6 +175,7 @@ class SketchEditor(QtCore.QObject):
         loose = [p for p in self.chain if p != SK.ORIGIN]
         self.chain, self.first, self.arc_of, self.drag, self.live = [], None, None, None, None
         self._set_rubber(None)
+        self._set_mark(None)
         if loose:
             trimmed = SK._prune(SK.normalized(sk), set(loose))
             if len(trimmed["points"]) != len(sk["points"]):
@@ -201,7 +212,17 @@ class SketchEditor(QtCore.QObject):
             act = tb.addAction(_tr(label), lambda op=op: self.boolean(op))
             act.setToolTip(_tr("Select two or more figures: the first one is changed by the others"))
         tb.addSeparator()
+        act = tb.addAction(_tr("Fillet"), lambda: self.fillet())
+        act.setToolTip(_tr("Round the selected corner"))
         tb.addAction(_tr("Delete"), self.delete_selection)
+        tb.addSeparator()
+        act = tb.addAction(_tr("Snaps"))
+        act.setCheckable(True)
+        act.setChecked(self.snaps)
+        act.setToolTip(_tr("Catch middles, crossings and points of lines while drawing"))
+        act.toggled.connect(lambda on: setattr(self, "snaps", on))
+        act = tb.addAction(_tr("From sketch..."), lambda: self.import_dialog())
+        act.setToolTip(_tr("Copy the geometry of a Sketcher sketch into the drawing"))
         v.addWidget(tb)
         tb = QtWidgets.QToolBar()
         for ctype, label, tip in CONSTRAINTS:
@@ -285,9 +306,14 @@ class SketchEditor(QtCore.QObject):
 
     def snap(self, n, z, shift=False):
         """(point id or None, n, z) for a click while drawing."""
+        self.found = None
         pid = self.hit_point(n, z)
         if pid is not None:
             return (pid,) + SK.point_xy(self.shown, pid)
+        if self.snaps and not shift:
+            self.found = SKT.snap(self.shown, n, z, self._tol())
+            if self.found is not None:
+                return None, round(self.found[1][0], 6), round(self.found[1][1], 6)
         if shift and self.chain:
             pn, pz = SK.point_xy(self.shown, self.chain[-1])
             if abs(n - pn) > abs(z - pz):
@@ -296,6 +322,10 @@ class SketchEditor(QtCore.QObject):
                 n = pn
         return None, round(n, 2), round(z, 2)
 
+    def _held(self, sk, pid, found):
+        """Keep a point made by a snap where it was caught."""
+        return SKT.hold_snap(sk, pid, found) if found else sk
+
     # ================================================================ drawing tools
     def add_point(self, n, z):
         """The Point tool: a named point."""
@@ -303,8 +333,11 @@ class SketchEditor(QtCore.QObject):
         while "P%d" % k in SK.point_names(self.shown) + SK.figure_names(self.shown):
             k += 1
 
+        found = self.found
+
         def fn():
             sk, pid = SK.add_point(self.shown, n, z, name="P%d" % k)
+            sk = self._held(sk, pid, found)
             self.sel = [("p", pid)]
             return sk
         return self.attempt(fn, _tr("Point added."))
@@ -324,6 +357,7 @@ class SketchEditor(QtCore.QObject):
             if flat:
                 sk["constraints"].append({"id": _next_con(sk), "type": flat,
                                           "refs": [self.chain[-1], pid]})
+            sk = self._held(sk, pid, self.found)
             self.chain.append(pid)
             self.commit(sk)
         else:
@@ -346,7 +380,7 @@ class SketchEditor(QtCore.QObject):
             return sk
         return self.attempt(fn, _tr("Figure added."))
 
-    def rectangle(self, a, b):
+    def rectangle(self, a, b, held=(None, None)):
         (ida, an, az), (idb, bn, bz) = a, b
         if abs(an - bn) < 1e-6 or abs(az - bz) < 1e-6:
             self.d.set_status(_tr("A rectangle needs a width and a height."))
@@ -359,6 +393,9 @@ class SketchEditor(QtCore.QObject):
                     sk, pid = SK.add_point(sk, n, z)
                 ids.append(pid)
             sk, name = SK.add_polygon(sk, ids)
+            for pid, was, found in ((ids[0], ida, held[0]), (ids[2], idb, held[1])):
+                if was is None:
+                    sk = self._held(sk, pid, found)
             for k in range(4):
                 sk["constraints"].append({"id": _next_con(sk),
                                           "type": "vertical" if k % 2 else "horizontal",
@@ -367,13 +404,14 @@ class SketchEditor(QtCore.QObject):
             return sk
         return self.attempt(fn, _tr("Figure added."))
 
-    def circle(self, center, radius):
+    def circle(self, center, radius, held=None):
         pid, n, z = center
 
         def fn():
             sk, c = self.shown, pid
             if c is None:
                 sk, c = SK.add_point(sk, n, z)
+                sk = self._held(sk, c, held)
             sk, name = SK.add_circle(sk, c, round(radius, 3))
             self.sel = [("f", name)]
             return sk
@@ -452,6 +490,103 @@ class SketchEditor(QtCore.QObject):
             return out
         return []
 
+    def tangent_refs(self):
+        """[(points, circle name or None)] from a straight side and a circle
+        or an arc."""
+        lines, arcs, circles = [], [], []
+        for item in self.sel:
+            if item[0] == "s":
+                mid = (self._fig(item[1]).get("arcs") or {}).get(str(item[2]))
+                a, b = self.segment_ids(item[1], item[2])
+                if mid:
+                    arcs.append([a, mid, b])
+                else:
+                    lines.append([a, b])
+            elif item[0] == "f" and self._fig(item[1])["type"] == "circle":
+                circles.append(item[1])
+        if len(lines) == 1 and len(circles) + len(arcs) == 1:
+            return [(lines[0], circles[0])] if circles else [(lines[0] + arcs[0], None)]
+        return []
+
+    def fillet(self, radius=None):
+        points = [p for p in self._picked()[0] if p != SK.ORIGIN]
+        if len(points) != 1:
+            self.d.set_status(_tr("Select one corner point."))
+            return False
+        if radius is None:
+            radius, ok = QtWidgets.QInputDialog.getText(
+                self.d, _tr("Fillet"), _tr("Radius (number or parameter):"), text="0.2")
+            if not ok:
+                return False
+        text = str(radius).strip()
+        try:
+            value = float(text.replace(",", "."))
+        except ValueError:
+            value = text
+
+        def fn():
+            sk = SKT.fillet(self.shown, points[0], value, self.env(), self.targets())
+            self.sel = []
+            return sk
+        return self.attempt(fn, _tr("Corner rounded."))
+
+    def trim_click(self, n, z):
+        hit = self.hit_segment(n, z)
+        self._set_rubber(None)
+        if hit is None:
+            self.d.set_status(_tr(HINTS["trim"]))
+            return False
+        seg = hit[2] if hit[0] == "s" else None
+        return self.attempt(lambda: SKT.trim(self.shown, hit[1], seg, (n, z)), _tr("Trimmed."))
+
+    def import_dialog(self):
+        from InfraSolids import SketchImport as SI
+        found = [(o, d) for d in App.listDocuments().values() for o in SI.sketches(d)]
+        if not found:
+            self.d.set_status(_tr("No sketch in the open documents: make one in the Sketcher "
+                                  "workbench."))
+            return False
+        dlg = QtWidgets.QDialog(self.d)
+        dlg.setWindowTitle(_tr("From sketch..."))
+        form = QtWidgets.QFormLayout(dlg)
+        which = QtWidgets.QListWidget()
+        for o, doc in found:
+            which.addItem("%s  (%s)" % (o.Label, doc.Label))
+        which.setCurrentRow(0)
+        form.addRow(which)
+        units = _combo()
+        units.addItem(_tr("real size: 1000 mm = 1 m"), SI.MM)
+        units.addItem(_tr("1 mm of the sketch = 1 m"), SI.METRES)
+        form.addRow(_tr("Scale"), units)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok
+                                             | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addRow(buttons)
+        if dlg.exec_() != QtWidgets.QDialog.Accepted:
+            return False
+        return self.import_sketch(found[which.currentRow()][0],
+                                  units.itemData(units.currentIndex()))
+
+    def import_sketch(self, obj, unit):
+        from InfraSolids import SketchImport as SI
+        self.cancel()
+        try:
+            sk, params, rep = SI.read(obj, self.shown, self.d.asm.get("params") or {}, unit,
+                                      self.env())
+        except SK.SketchError as e:
+            self.d.set_status(str(e))
+            return False
+        self.sel = []
+        text = _tr("Imported: %d figures, %d constraints, %d parameters; %d constraints were "
+                   "not carried over.") % (len(rep["figures"]), rep["constraints"],
+                                           len(rep["params"]), rep["dropped"])
+        if rep["skipped"]:
+            text += " " + _tr("%d curves of other kinds were skipped.") % rep["skipped"]
+        self.commit(sk, text, params)
+        self.d.fit()
+        return True
+
     def constrain(self, ctype, value=None):
         points = self._picked()[0]
         if ctype == "coincide":
@@ -479,7 +614,12 @@ class SketchEditor(QtCore.QObject):
                     sk["points"][p].pop("fixed", None)
             self.commit(sk, _tr("Fixed.") if lock else _tr("Released."))
             return True
-        refs = self.constraint_refs(ctype)
+        circles = []
+        if ctype == "tangent":
+            pairs = self.tangent_refs()
+            refs, circles = [p[0] for p in pairs], [p[1] for p in pairs]
+        else:
+            refs = self.constraint_refs(ctype)
         if not refs:
             tip = next(t for c, _l, t in CONSTRAINTS if c == ctype)
             self.d.set_status(_tr("Select first: %s") % _tr(tip))
@@ -492,9 +632,10 @@ class SketchEditor(QtCore.QObject):
 
         def fn():
             sk = self.shown
-            for r in refs:
+            for k, r in enumerate(refs):
                 sk, cid = SK.add_constraint(sk, ctype, r, value, env=self.env(),
-                                            targets=self.targets())
+                                            targets=self.targets(),
+                                            circle=circles[k] if circles else None)
                 made.append(cid)
             return sk
         if not self.attempt(fn, _tr("Constraint added.")):
@@ -622,16 +763,19 @@ class SketchEditor(QtCore.QObject):
         elif self.tool in ("rect", "circle"):
             at = self.snap(n, z)
             if self.first is None:
-                self.first = at
+                self.first, self._first_found = at, self.found
             else:
                 first, self.first = self.first, None
                 self._set_rubber(None)
                 if self.tool == "rect":
-                    self.rectangle(first, at)
+                    self.rectangle(first, at, (self._first_found, self.found))
                 else:
-                    self.circle(first, math.hypot(n - first[1], z - first[2]))
+                    self.circle(first, math.hypot(at[1] - first[1], at[2] - first[2]),
+                                self._first_found)
         elif self.tool == "arc":
             self.arc_click(n, z)
+        elif self.tool == "trim":
+            self.trim_click(n, z)
         else:
             self._press_select(event.pos(), n, z)
         return True
@@ -692,6 +836,21 @@ class SketchEditor(QtCore.QObject):
             return
         shift = bool(event.modifiers() & Qt.ShiftModifier)
         path = None
+        mark = None
+        if self.tool == "trim":
+            hit = self.hit_segment(n, z)
+            if hit is not None:
+                try:
+                    path = SKT.piece(self.shown, hit[1], hit[2] if hit[0] == "s" else None, (n, z))
+                except SK.SketchError:
+                    pass
+            self._set_rubber(path, BAD, 4.0)
+            return
+        if self.tool in ("point", "line", "rect", "circle"):
+            _pid, sn, sz = self.snap(n, z, shift)
+            if self.found is not None:
+                mark = (self.found[0], (sn, sz))
+        self._set_mark(mark)
         if self.tool == "line" and self.chain:
             _pid, n, z = self.snap(n, z, shift)
             path = [SK.point_xy(self.shown, self.chain[-1]), (n, z)]
@@ -742,7 +901,31 @@ class SketchEditor(QtCore.QObject):
         return False
 
     # ================================================================ painting
-    def _set_rubber(self, path):
+    def _set_mark(self, mark):
+        """A sign at the snap under the cursor: triangle = middle, cross =
+        crossing, square = a point of a line."""
+        try:
+            if self._mark is not None:
+                self.d._scene.removeItem(self._mark)
+        except RuntimeError:
+            pass
+        self._mark = None
+        if mark is None:
+            return
+        kind, at = mark
+        p = QtGui.QPainterPath()
+        shapes = {"middle": [(-6, 5), (0, -6), (6, 5), (-6, 5)],
+                  "crossing": [(-5, -5), (5, 5), (0, 0), (5, -5), (-5, 5)],
+                  "on": [(-5, -5), (5, -5), (5, 5), (-5, 5), (-5, -5)]}[kind]
+        p.moveTo(*shapes[0])
+        for x, y in shapes[1:]:
+            p.lineTo(x, y)
+        self._mark = self.d._scene.addPath(p, _pen(SEL, 1.8))
+        self._mark.setPos(self.d._xy(*at))
+        self._mark.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations)
+        self._mark.setZValue(9)
+
+    def _set_rubber(self, path, color=SEL, width=1.4):
         try:
             if self._rubber is not None:
                 self.d._scene.removeItem(self._rubber)
@@ -755,7 +938,7 @@ class SketchEditor(QtCore.QObject):
         p.moveTo(self.d._xy(*path[0]))
         for pt in path[1:]:
             p.lineTo(self.d._xy(*pt))
-        self._rubber = self.d._scene.addPath(p, _pen(SEL, 1.4, Qt.DashLine))
+        self._rubber = self.d._scene.addPath(p, _pen(color, width, Qt.DashLine))
         self._rubber.setZValue(8)
 
     def _text(self, sc, at, text, color, dx=5, dy=-14, size=8):
@@ -768,7 +951,7 @@ class SketchEditor(QtCore.QObject):
 
     def draw(self, sc):
         """Paint the drawing into the (already cleared) scene."""
-        self._rubber = None
+        self._rubber = self._mark = None
         sk = self.live if self.live is not None else self.shown
         xy = self.d._xy
         r = self.d.result
@@ -816,12 +999,15 @@ class SketchEditor(QtCore.QObject):
         stack = {}
         for c in sk["constraints"]:
             refs = c["refs"]
+            if c["type"] == "arc_mid":
+                continue
             if c["type"] == "radius" and len(refs) == 1:
                 f = SK.figure(sk, refs[0])
                 cn, cz = SK.point_xy(sk, f["center"])
                 at = (cn + f["radius"] * 0.7, cz + f["radius"] * 0.7)
             else:
-                pts = [SK.point_xy(sk, p) for p in refs[-2:]]
+                pts = [SK.point_xy(sk, p)
+                       for p in (refs[:2] if c["type"] == "tangent" else refs[-2:])]
                 at = (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
                 if c["type"] == "radius":
                     at = SK.point_xy(sk, refs[1])
@@ -1058,6 +1244,8 @@ class SketchEditor(QtCore.QObject):
             for f in sk["figures"]], lambda name: self.toggle(("f", name)))
         rows = []
         for c in sk["constraints"]:
+            if c["type"] == "arc_mid":
+                continue
             text = _tr(CON_NAMES.get(c["type"], c["type"]))
             if "value" in c:
                 text += " = %s" % _fmt(c["value"])

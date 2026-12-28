@@ -34,6 +34,9 @@ CONSTRAINTS = {
     "radius": (None, True), "parallel": (4, False), "perpendicular": (4, False),
     "equal": (4, False), "on_line": (3, False), "midpoint": (3, False),
     "symmetric": (2, False), "on_target": (1, True),
+    # a line [a, b] with "circle": name, or a line and an arc [a, b, p, m, q]
+    "tangent": (None, False),
+    "arc_mid": (3, False),          # keeps the middle point of an arc [p, m, q]
 }
 
 FIGURE_DEFAULTS = {"kind": "Solid", "fill": "", "desc": "", "build": True,
@@ -142,7 +145,7 @@ def values(sk, env, overrides=None):
 
 # -- the solver --------------------------------------------------------------
 
-def _residuals(con, value, P, radii, targets):
+def _residuals(con, value, P, radii, targets, centres=None):
     """P = function id -> (n, z). Lengths in metres; directions as
     sines, so all have a comparable size."""
     t, r = con["type"], con["refs"]
@@ -151,6 +154,11 @@ def _residuals(con, value, P, radii, targets):
             return [radii[r[0]] - value]
         arc = circle_through(P(r[0]), P(r[1]), P(r[2]))
         return [(arc[2] if arc else 1e6) - value]
+    if t == "tangent":
+        return _tangent(con, P, radii, centres or {})
+    if t == "arc_mid":
+        p, m, q = P(r[0]), P(r[1]), P(r[2])
+        return [math.hypot(m[0] - p[0], m[1] - p[1]) - math.hypot(m[0] - q[0], m[1] - q[1])]
     if t == "on_target":
         fn, kind = targets.get(con.get("value"), (None, None))
         if fn is None:
@@ -200,6 +208,30 @@ def _residuals(con, value, P, radii, targets):
     if t == "perpendicular":
         return [mean * (dn * en + dz * ez) / scale]
     raise SketchError("unknown constraint '%s'" % t)
+
+
+def _tangent(con, P, radii, centres):
+    r = con["refs"]
+    a, b = P(r[0]), P(r[1])
+    dn, dz = b[0] - a[0], b[1] - a[1]
+    length = math.hypot(dn, dz) or 1e-12
+    name = con.get("circle")
+    if name is not None:
+        c, radius = P(centres[name]), radii[name]
+    else:
+        arc = circle_through(P(r[2]), P(r[3]), P(r[4]))
+        if arc is None:
+            return [1e3]
+        c, radius = (arc[0], arc[1]), arc[2]
+        shared = [x for x in (r[0], r[1]) if x in (r[2], r[4])]
+        if shared:      # smooth joint: the radius there is square to the line
+            s = P(shared[0])
+            return [((c[0] - s[0]) * dn + (c[1] - s[1]) * dz) / length]
+    return [abs(dn * (c[1] - a[1]) - dz * (c[0] - a[0])) / length - radius]
+
+
+def _centres(sk):
+    return {f["name"]: f["center"] for f in sk["figures"] if f["type"] == "circle"}
 
 
 def _solve_linear(A, b):
@@ -275,9 +307,12 @@ def solve(sk, env=None, overrides=None, targets=None, drag=None, want_dof=False)
     for pid, p in sk["points"].items():
         if not p.get("fixed"):
             variables += [("p", pid, 0), ("p", pid, 1)]
+    centres = _centres(sk)
     for con in sk["constraints"]:
-        if con["type"] == "radius" and len(con["refs"]) == 1 and con["refs"][0] in radii:
-            variables.append(("r", con["refs"][0], 0))
+        name = con["refs"][0] if con["type"] == "radius" and len(con["refs"]) == 1 \
+            else con.get("circle")
+        if name in radii and ("r", name, 0) not in variables:
+            variables.append(("r", name, 0))
     index = {v: i for i, v in enumerate(variables)}
     # a point put on a target moves along the target's direction only: a level
     # or a surface takes its z, an offset takes its n
@@ -311,14 +346,18 @@ def solve(sk, env=None, overrides=None, targets=None, drag=None, want_dof=False)
     cons = sk["constraints"]
 
     def of(con):
-        return _residuals(con, vals.get(con["id"]), P, radii, targets)
+        return _residuals(con, vals.get(con["id"]), P, radii, targets, centres)
 
     def all_res():
         return [x for con in cons for x in of(con)]
 
     def own(con):
         out = []
-        for pid in constraint_points(con):
+        ids = constraint_points(con)
+        if con.get("circle") in centres:
+            ids = ids + [centres[con["circle"]]]
+            out.append(index.get(("r", con["circle"], 0)))
+        for pid in ids:
             out += [index[v] for v in (("p", pid, 0), ("p", pid, 1)) if v in index]
         if con["type"] == "radius" and len(con["refs"]) == 1:
             out.append(index.get(("r", con["refs"][0], 0)))
@@ -686,6 +725,8 @@ def _drop_constraints(s):
     circles = {f["name"] for f in s["figures"] if f["type"] == "circle"}
 
     def alive(c):
+        if c.get("circle") is not None and c["circle"] not in circles:
+            return False
         if c["type"] == "radius" and len(c["refs"]) == 1:
             return c["refs"][0] in circles
         return all(r == ORIGIN or r in s["points"] for r in c["refs"])
@@ -697,10 +738,6 @@ def delete(sk, points=(), figures=(), constraints=()):
     s = normalized(sk)
     s["constraints"] = [c for c in s["constraints"] if c["id"] not in set(constraints)]
     gone = set(figures)
-    loose = set()
-    for f in s["figures"]:
-        if f["name"] in gone:
-            loose.update(figure_points(f))
     points = set(points) - {ORIGIN}
     keep = []
     for f in s["figures"]:
@@ -740,7 +777,7 @@ def delete(sk, points=(), figures=(), constraints=()):
     for f in s["figures"]:          # arc middles that were deleted or lost
         if f["type"] == "polygon":
             f["arcs"] = {k: v for k, v in (f.get("arcs") or {}).items() if v in s["points"]}
-    _prune(s, loose)
+    _prune(s)
     return _drop_constraints(s)
 
 
@@ -809,20 +846,28 @@ def current_value(sk, ctype, refs):
     return 0.0
 
 
-def add_constraint(sk, ctype, refs, value=None, name="", env=None, targets=None):
+def _ref_count_ok(con):
+    count = len(con["refs"])
+    if con["type"] == "tangent":
+        return count == (2 if con.get("circle") is not None else 5)
+    want = CONSTRAINTS[con["type"]][0]
+    return count == want if want is not None else count in (1, 3)
+
+
+def add_constraint(sk, ctype, refs, value=None, name="", env=None, targets=None, circle=None):
     """(sketch moved to meet it, id). A constraint that contradicts the ones
     already there is refused."""
     s = normalized(sk)
     if ctype not in CONSTRAINTS:
         raise SketchError("unknown constraint '%s'" % ctype)
-    count, has_value = CONSTRAINTS[ctype]
+    has_value = CONSTRAINTS[ctype][1]
     refs = list(refs)
-    if count is not None and len(refs) != count:
-        raise SketchError("%s needs %d points" % (ctype, count))
-    if ctype == "radius" and len(refs) not in (1, 3):
-        raise SketchError("a radius is of a circle or of an arc")
     cid = _free_id({c["id"] for c in s["constraints"]}, "c")
     con = {"id": cid, "type": ctype, "refs": refs}
+    if circle is not None:
+        con["circle"] = circle
+    if not _ref_count_ok(con):
+        raise SketchError("%s: wrong number of points" % ctype)
     if has_value:
         con["value"] = current_value(s, ctype, refs) if value is None else value
     if name:
@@ -900,6 +945,8 @@ def set_figure(sk, name, key, value):
         for c in s["constraints"]:
             if c["type"] == "radius" and c["refs"] == [name]:
                 c["refs"] = [new]
+            if c.get("circle") == name:
+                c["circle"] = new
         return s
     if key == "kind" and value not in KINDS:
         raise SketchError("unknown kind '%s'" % value)
@@ -942,7 +989,7 @@ def transform(sk, figures=(), points=(), dn=0.0, dz=0.0, angle=0.0, mirror=False
             broken = False
             if value is not False and ids & set(constraint_points(con)):
                 radii = {f["name"]: f.get("radius", 0.0) for f in s["figures"]}
-                res = _residuals(con, value, lambda q: point_xy(s, q), radii, {})
+                res = _residuals(con, value, lambda q: point_xy(s, q), radii, {}, _centres(s))
                 broken = any(abs(x) > 1e-4 for x in res)
             if broken:
                 dropped += 1
@@ -1032,7 +1079,7 @@ def to_python(sk):
             call("polygon", [f["name"], f["points"]], [("closed", bool(f.get("closed", True)))] + extra)
     for c in s["constraints"]:
         call("constraint", [c["type"], c["refs"]],
-             [(k, c[k]) for k in ("value", "name") if k in c])
+             [(k, c[k]) for k in ("value", "name", "circle") if k in c])
     for b in s["booleans"]:
         call("boolean", [b["op"], b["target"], b["tools"]], [])
     return "\n".join(lines) + "\n"
@@ -1095,9 +1142,9 @@ def _read_call(sk, fn, args, kw):
             raise SketchError("unknown constraint '%s'" % ctype)
         con = {"id": "c%d" % (len(sk["constraints"]) + 1), "type": ctype,
                "refs": [str(r) for r in refs]}
-        count = CONSTRAINTS[ctype][0]
-        if (count is not None and len(con["refs"]) != count) or \
-                (count is None and len(con["refs"]) not in (1, 3)):
+        if "circle" in kw:
+            con["circle"] = str(kw["circle"])
+        if not _ref_count_ok(con):
             raise SketchError("wrong number of references for %s" % ctype)
         for k in ("value", "name"):
             if k in kw:
@@ -1125,6 +1172,8 @@ def _check(sk):
                 raise SketchError("%s: no point '%s'" % (f["name"], pid))
     circles = {f["name"] for f in sk["figures"] if f["type"] == "circle"}
     for c in sk["constraints"]:
+        if c.get("circle") is not None and c["circle"] not in circles:
+            raise SketchError("%s: no circle '%s'" % (c["type"], c["circle"]))
         if c["type"] == "radius" and len(c["refs"]) == 1:
             if c["refs"][0] not in circles:
                 raise SketchError("radius: no circle '%s'" % c["refs"][0])

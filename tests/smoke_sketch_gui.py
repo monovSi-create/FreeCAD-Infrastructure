@@ -238,6 +238,90 @@ d.remove_target(ground)
 settle()
 check(ground not in d.asm["targets"], "target deleted")
 
+print("[7] fillet, tangent, trim, snaps, import")
+import Part
+import Sketcher
+
+d.set_mode(MODE_DRAW)
+settle()
+tpl2 = ST.make_template(doc, label="Tools")
+d3 = NodeDesigner(tpl2)
+d3.resize(1500, 850)
+d3.show()
+settle()
+keep, d, sk = d, d3, d3.sketch
+sk.set_tool("rect")
+click(0.0, 0.0)
+click(3.0, 2.0)
+settle()
+ids = sk.shown["figures"][0]["points"]
+sk.set_tool("select")
+sk.select([("p", ids[2])])
+check(sk.fillet("0.5"), "fillet of a corner: %s" % d._status.text())
+settle()
+check(len(d.result["shapes"][0]["points"]) > 10, "the corner is round")
+sk.set_tool("line")
+d._on_move(Ev(d, 1.51, 0.02), 1.51, -0.02)
+check(sk.found and sk.found[0] == "middle" and sk._mark is not None, "the middle is caught")
+click(1.51, 0.02)
+click(1.5, -1.0)
+click(1.5, -1.0, Qt.RightButton)
+settle()
+line = sk.shown["figures"][-1]
+check(abs(xy(line["points"][0])[0] - 1.5) < 1e-6 and
+      any(c["type"] == "midpoint" for c in sk.shown["constraints"]), "drawn from the middle")
+sk.set_tool("circle")
+click(5.0, 1.0)
+click(5.5, 1.0)
+settle()
+ring = sk.shown["figures"][-1]["name"]
+sk.set_tool("line")
+click(4.0, 0.3)
+click(6.0, 0.35)
+click(6.0, 0.35, Qt.RightButton)
+settle()
+tline = sk.shown["figures"][-1]["name"]
+sk.set_tool("select")
+sk.select([("s", tline, 0), ("f", ring)])
+check(sk.constrain("tangent"), "tangent: %s" % d._status.text())
+settle()
+sk.set_tool("trim")
+n_fig = len(sk.shown["figures"])
+cn, cz = xy(SK.figure(sk.shown, ring)["center"])
+d._on_move(Ev(d, cn, cz + 0.5), cn, -(cz + 0.5))
+check(sk._rubber is not None, "the piece to cut is shown")
+click(1.5, -0.5)
+settle()
+check(len(sk.shown["figures"]) == n_fig - 1, "a single line is trimmed away")
+
+other = App.newDocument("WithSketch")
+obj = other.addObject("Sketcher::SketchObject", "Cap")
+pts = [App.Vector(0, 2500, 0), App.Vector(2000, 2500, 0), App.Vector(2000, 3000, 0),
+       App.Vector(0, 3000, 0)]
+for i in range(4):
+    obj.addGeometry(Part.LineSegment(pts[i], pts[(i + 1) % 4]), False)
+w = obj.addConstraint(Sketcher.Constraint("DistanceX", 0, 1, 0, 2, 2000))
+obj.renameConstraint(w, "cap")
+other.recompute()
+before = len(sk.shown["figures"])
+check(sk.import_sketch(obj, 0.001), "import: %s" % d._status.text())
+settle()
+check(len(sk.shown["figures"]) == before + 1 and abs(d.asm["params"]["cap"] - 2.0) < 1e-9,
+      "figure and parameter from the sketch %s" % d.asm["params"])
+check(any(s_["name"] == "Cap" for s_ in d.result["shapes"]), "it is built")
+d.undo()
+settle()
+check("cap" not in d.asm["params"] and len(sk.shown["figures"]) == before, "one undo takes it back")
+if "--shot" in os.environ.get("SKETCH_ARGS", ""):
+    d.redo()
+    d.refresh()
+    d.fit()
+    settle()
+    d.grab().save(os.environ["SKETCH_SHOT"])
+d.dirty = False
+d.close()
+d, sk = keep, keep.sketch
+
 print("[6] save and open again")
 d.save()
 saved = SK.signature(d.asm["sketch"])

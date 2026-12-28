@@ -195,6 +195,132 @@ info = json.loads(obj.ShapeInfo or "[]")
 vol = sum(i["volume"] for i in info)
 check(len(info) == 5 and near(vol, 212.5, 0.5), "rigid pieces with a hole %s %d" % (vol, len(info)))
 
+print("[6] tangent, fillet")
+from InfraSolids import SketchTools as ST2
+from InfraSolids import SketchImport as SI
+
+t, c0 = SK.add_point(SK.empty(), 0.0, 1.3)
+t, rn = SK.add_circle(t, c0, 1.0)
+t, p1 = SK.add_point(t, -2.0, 0.0)
+t, p2 = SK.add_point(t, 2.0, 0.0)
+t, _ln = SK.add_polygon(t, [p1, p2], closed=False)
+t, _ = SK.add_constraint(t, "tangent", [p1, p2], circle=rn)
+line_z = 0.5 * (t["points"][p1]["z"] + t["points"][p2]["z"])
+dist = abs(t["points"][c0]["z"] - line_z)
+check(near(dist, t["figures"][0]["radius"], 1e-3), "a line tangent to a circle %s" % dist)
+check(SK.signature(SK.from_python(SK.to_python(t))["constraints"]) ==
+      SK.signature(t["constraints"]), "tangent in the text")
+
+f, _n, ids = box(SK.empty(), 0.0, 0.0, 3.0, 2.0)
+for kind, refs in (("horizontal", [ids[0], ids[1]]), ("vertical", [ids[1], ids[2]]),
+                   ("horizontal", [ids[2], ids[3]]), ("vertical", [ids[3], ids[0]])):
+    f, _ = SK.add_constraint(f, kind, refs)
+f, _ = SK.add_constraint(f, "distance", [ids[0], ids[1]], 3.0)
+f, _ = SK.add_constraint(f, "distance", [ids[1], ids[2]], 2.0)
+f = ST2.fillet(f, ids[1], "r", env={"r": 0.5})
+sol, made, _named = SK.shapes(f, {"r": 0.5})
+area = abs(AS.polygon_area(made[0]["points"]))
+want = 6.0 - (1 - math.pi / 4) * 0.25
+check(not sol.bad and near(area, want, 2e-3), "rounded corner: area %s %s" % (area, want))
+sol, made, _named = SK.shapes(f, {"r": 0.8})
+area = abs(AS.polygon_area(made[0]["points"]))
+check(not sol.bad and near(area, 6.0 - (1 - math.pi / 4) * 0.64, 6e-3),
+      "the radius follows its parameter: %s %s" % (area, sol.bad))
+for start in (0, 2, 3):
+    g, _n, ids = box(SK.empty(), 0.0, 0.0, 3.0, 2.0)
+    g = ST2.fillet(g, ids[start], 0.5)
+    _s, made, _named = SK.shapes(g)
+    check(near(abs(AS.polygon_area(made[0]["points"])), want, 2e-3), "fillet of corner %d" % start)
+check("fit" in error(lambda: ST2.fillet(sk, a, 9.0, env=env)), "a radius that does not fit")
+
+print("[7] trim and snaps")
+g, _n, _i = box(SK.empty(), 0.0, 0.0, 2.0, 2.0, "A")
+g, _n, _i = box(g, 1.0, 1.0, 3.0, 3.0, "B")
+for at in ((2.0, 1.5), (1.5, 2.0), (1.5, 1.0), (1.0, 1.5)):     # inner pieces
+    c = next(c for c in ST2.curves(g) if c.holds(at))
+    g = ST2.trim(g, c.figure, c.seg, at)
+_s, made, _named = SK.shapes(g)
+check(len(made) == 1 and made[0]["kind"] == "Solid" and
+      near(abs(AS.polygon_area(made[0]["points"])), 7.0),
+      "two boxes trimmed to one outline %s" % [(m["kind"], len(m["points"])) for m in made])
+g, _n, _i = box(SK.empty(), 0.0, 0.0, 2.0, 2.0, "A")
+g, c0 = SK.add_point(g, 1.0, 2.0)
+g, rn = SK.add_circle(g, c0, 0.5)
+g = ST2.trim(g, rn, None, (1.0, 1.5))      # the lower half of the circle
+g = ST2.trim(g, "A", 2, (1.0, 2.0))        # the side inside it
+_s, made, _named = SK.shapes(g)
+check(len(made) == 1 and made[0]["kind"] == "Solid" and
+      near(abs(AS.polygon_area(made[0]["points"])), 4.0 + math.pi / 8, 3e-3),
+      "a bump made by trimming %s" % [(m["kind"], abs(AS.polygon_area(m["points"]))) for m in made])
+g, _n, _i = box(SK.empty(), 0.0, 0.0, 2.0, 2.0, "A")
+g = ST2.trim(g, "A", 0, (1.0, 0.0))
+_s, made, _named = SK.shapes(g)
+check(len(made) == 1 and made[0]["kind"] == "Surface" and len(made[0]["points"]) == 4,
+      "a side with no crossings goes whole")
+
+g, _n, _i = box(SK.empty(), 0.0, 0.0, 2.0, 1.0)
+got = ST2.snap(g, 1.02, 0.01, 0.1)
+check(got and got[0] == "middle" and near(got[1][0], 1.0), "snap to the middle %s" % (got,))
+got = ST2.snap(g, 0.4, 0.03, 0.1)
+check(got and got[0] == "on" and near(got[1][1], 0.0), "snap to a line")
+g, c0 = SK.add_point(g, 1.0, 1.0)
+g, rn = SK.add_circle(g, c0, 0.5)
+got = ST2.snap(g, 1.52, 1.02, 0.1)
+check(got and got[0] == "crossing" and near(got[1][0], 1.5), "snap to a crossing %s" % (got,))
+check(ST2.snap(g, 5.0, 5.0, 0.1) is None, "nothing to snap to")
+
+print("[8] import of a Sketcher sketch")
+import Part
+import Sketcher
+
+sdoc = App.newDocument("skimp")
+obj = sdoc.addObject("Sketcher::SketchObject", "Wall")
+V = App.Vector
+corners = [V(0, 0, 0), V(3000, 0, 0), V(3000, 1500, 0), V(0, 1500, 0)]
+for i in range(4):
+    obj.addGeometry(Part.LineSegment(corners[i], corners[(i + 1) % 4]), False)
+for i in range(4):
+    obj.addConstraint(Sketcher.Constraint("Coincident", i, 2, (i + 1) % 4, 1))
+obj.addConstraint(Sketcher.Constraint("Horizontal", 0))
+obj.addConstraint(Sketcher.Constraint("Vertical", 1))
+obj.addConstraint(Sketcher.Constraint("Horizontal", 2))
+obj.addConstraint(Sketcher.Constraint("Vertical", 3))
+obj.addConstraint(Sketcher.Constraint("Coincident", 0, 1, -1, 1))
+w = obj.addConstraint(Sketcher.Constraint("DistanceX", 0, 1, 0, 2, 3000))
+obj.renameConstraint(w, "width")
+h = obj.addConstraint(Sketcher.Constraint("DistanceY", 1, 1, 1, 2, 1500))
+obj.renameConstraint(h, "height")
+hole = obj.addGeometry(Part.Circle(V(1500, 750, 0), V(0, 0, 1), 300), False)
+obj.addConstraint(Sketcher.Constraint("Radius", hole, 300))
+obj.addGeometry(Part.LineSegment(V(0, -500, 0), V(100, -900, 0)), True)    # construction
+sdoc.recompute()
+env = {}
+got, params, report = SI.read(obj, SK.empty(), {}, SI.MM, env)
+check(report["params"] == ["width", "height"] and near(params["width"], 3.0), "parameters %s" % report)
+check(len(got["figures"]) == 2, "a rectangle and a circle %s" % SK.figure_names(got))
+_s, made, _named = SK.shapes(got, params)
+sizes = sorted(round(abs(AS.polygon_area(m["points"])), 2) for m in made)
+check(len(made) == 1 and len(made[0]["holes"]) == 1 and sizes == [4.5],
+      "the inner circle is an opening %s" % sizes)
+sol, made, _named = SK.shapes(got, {"width": 4.0, "height": 1.5})
+wall = next(m for m in made if m["name"] == "Wall")
+check(not sol.bad and near(max(p[0] for p in wall["points"]),
+      4.0), "the imported width drives the drawing")
+
+# a sketch with fillets: tangent arcs
+obj2 = sdoc.addObject("Sketcher::SketchObject", "Arch")
+obj2.addGeometry(Part.LineSegment(V(0, 0, 0), V(1000, 0, 0)), False)
+obj2.addGeometry(Part.ArcOfCircle(Part.Circle(V(1000, 500, 0), V(0, 0, 1), 500),
+                                  -math.pi / 2, math.pi / 2), False)
+obj2.addGeometry(Part.LineSegment(V(1000, 1000, 0), V(0, 1000, 0)), False)
+obj2.addGeometry(Part.LineSegment(V(0, 1000, 0), V(0, 0, 0)), False)
+obj2.addConstraint(Sketcher.Constraint("Tangent", 0, 2, 1, 1))
+sdoc.recompute()
+got, params, report = SI.read(obj2, SK.empty(), {}, SI.MM, {})
+_s, made, _named = SK.shapes(got)
+area = abs(AS.polygon_area(made[0]["points"]))
+check(len(made) == 1 and near(area, 1.0 + math.pi / 8, 3e-3), "outline with an arc %s %s" % (area, report))
+
 if FAILS:
     print("FAILURES: %d" % len(FAILS))
     sys.stdout.flush()
