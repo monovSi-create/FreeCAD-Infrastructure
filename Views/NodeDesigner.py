@@ -470,6 +470,11 @@ class NodeDesigner(QtWidgets.QWidget):
         split.setCollapsible(1, False)
         self._split = split
         self._sized = False
+        # Tab anywhere in the window: the test and back to the tab used before
+        sc = QtWidgets.QShortcut(QtGui.QKeySequence(Qt.Key_Tab), self)
+        sc.setContext(Qt.WidgetWithChildrenShortcut)
+        sc.activated.connect(self._tab_pressed)
+        self._tab_shortcut = sc
         lay.addWidget(split, 1)
         self._status = QtWidgets.QLabel()
         self._status.setStyleSheet("padding: 2px 6px;")
@@ -2199,7 +2204,18 @@ class NodeDesigner(QtWidgets.QWidget):
                 name, ", ".join(box["kept"])))
 
     # ============================================================ keys
+    def _tab_pressed(self):
+        focus = QtWidgets.QApplication.focusWidget()
+        if isinstance(focus, QtWidgets.QPlainTextEdit) and not focus.isReadOnly():
+            focus.insertPlainText("\t")
+            return
+        self.toggle_mode()
+
     def event(self, ev):
+        if ev.type() == QtCore.QEvent.ShortcutOverride and self.mode == MODE_DRAW \
+                and ev.key() in (Qt.Key_M, Qt.Key_R) and not ev.modifiers():
+            ev.accept()             # FreeCAD must not take the tool letters
+            return True
         if ev.type() == QtCore.QEvent.ShortcutOverride and ev.modifiers() & Qt.ControlModifier \
                 and ev.key() in (Qt.Key_Z, Qt.Key_Y, Qt.Key_S):
             ev.accept()

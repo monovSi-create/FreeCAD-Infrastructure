@@ -8,6 +8,7 @@
 # every change goes through the designer's undo history.
 
 import math
+import re
 
 from PySide2 import QtWidgets, QtCore, QtGui
 from PySide2.QtCore import Qt
@@ -33,7 +34,11 @@ DIM = QColor(120, 40, 140)
 OTHER = QColor(150, 150, 150)
 
 TOOLS = (("select", "Select"), ("point", "Point"), ("line", "Line"), ("rect", "Rectangle"),
-         ("circle", "Circle"), ("arc", "Arc"), ("trim", "Trim"))
+         ("circle", "Circle"), ("arc", "Arc"), ("trim", "Trim"), ("move", "Move"),
+         ("rotate", "Rotate"))
+EDIT_TOOLS = ("move", "rotate")
+# (target type, button) of the "link a point" commands
+LINKS = (("offset", "To offset"), ("elevation", "To level"))
 
 HINTS = {
     "select": "Click = select (again = unselect), empty space = clear; drag a point or a line.",
@@ -44,6 +49,18 @@ HINTS = {
     "circle": "Click the centre, then a point of the circle.",
     "arc": "Click a straight side, then where the arc passes.",
     "trim": "Click the piece to remove: it is cut off at the nearest crossings.",
+    "move": "Move (M): pick what to move, then a base point, then where it goes.",
+    "rotate": "Rotate (R): pick what to turn, then the centre, a direction and the new direction.",
+    "link": "Click a point, a centre, the middle of a line or a line: it follows the target. "
+            "Right button = done.",
+}
+STEPS = {
+    "select": "Click the objects; Enter / right button = done.",
+    "base": "Click the base point.",
+    "centre": "Click the centre of the turn.",
+    "dest": "Click the new place, or type the distance (or: dn; dz). Shift = horizontal / vertical.",
+    "ref": "Click the direction to turn from, or type the angle (degrees).",
+    "angle": "Click the new direction, or type the angle (degrees). Shift = steps of 15.",
 }
 
 # constraint button: (type, label, tooltip)
@@ -124,6 +141,9 @@ class SketchEditor(QtCore.QObject):
         self._locks = []            # (dimension, scene point, pixel box)
         self._values = []           # the same for the value texts
         self._readout = None        # size of what is being drawn
+        self.op = None              # the running Move / Rotate
+        self.copy_mode = False      # Move / Rotate leave the originals
+        self.link_target = None     # the target the "link" tool puts points on
 
     # ================================================================ model
     def env(self):
@@ -175,9 +195,11 @@ class SketchEditor(QtCore.QObject):
         self.sel = [i for i in self.sel if alive(i)]
         self.chain = [p for p in self.chain if p == SK.ORIGIN or p in sk["points"]]
 
-    def commit(self, sk, message="", params=None):
+    def commit(self, sk, message="", params=None, targets=None):
         a = dict(self.d.asm)
         a["sketch"] = sk
+        if targets is not None:
+            a["targets"] = targets
         if params is not None:
             a["params"] = params
         a = GE.normalized(a)
@@ -202,6 +224,7 @@ class SketchEditor(QtCore.QObject):
         sk = self.shown
         loose = [p for p in self.chain if p != SK.ORIGIN]
         self.chain, self.first, self.arc_of, self.drag, self.live = [], None, None, None, None
+        self.op = None
         self._set_rubber(None)
         self._set_mark(None)
         self._set_readout(None)
@@ -214,10 +237,18 @@ class SketchEditor(QtCore.QObject):
     def set_tool(self, tool):
         self.cancel()
         self.tool = tool
-        self.sel = []
+        if tool not in EDIT_TOOLS:
+            self.sel = []
         for name, act in getattr(self, "_tool_actions", {}).items():
             act.setChecked(name == tool)
         self.d.set_status(_tr(HINTS[tool]))
+        if tool in EDIT_TOOLS:
+            self.op = {"stage": "select", "base": None, "ref": None, "at": None}
+            if self.moving_ids():
+                self._stage("base" if tool == "move" else "centre")
+            else:
+                self.sel = []
+                self._stage("select")
         self.d.refresh_later()
 
     # ================================================================ toolbar
@@ -237,6 +268,11 @@ class SketchEditor(QtCore.QObject):
             group.addAction(act)
             self._tool_actions[name] = act
         self._tool_actions["select"].setChecked(True)
+        act = tb.addAction(_tr("Copy"))
+        act.setCheckable(True)
+        act.setToolTip(_tr("Move / Rotate make copies of the figures and keep the originals "
+                           "(or hold Ctrl on the last click)"))
+        act.toggled.connect(lambda on: setattr(self, "copy_mode", on))
         tb.addSeparator()
         for op, label in BOOLEANS:
             act = tb.addAction(_tr(label), lambda op=op: self.boolean(op))
@@ -264,6 +300,16 @@ class SketchEditor(QtCore.QObject):
         for ctype, label, tip in CONSTRAINTS:
             act = tb.addAction(_tr(label), lambda t=ctype: self.constrain(t))
             act.setToolTip(_tr(tip))
+        tb.addSeparator()
+        for kind, label in LINKS:
+            button = QtWidgets.QToolButton()
+            button.setText(_tr(label))
+            button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+            button.setToolTip(_tr("Put points on a target: they follow it at every station"))
+            menu = QtWidgets.QMenu(button)
+            menu.aboutToShow.connect(lambda m=menu, k=kind: self._fill_link_menu(m, k))
+            button.setMenu(menu)
+            tb.addWidget(button)
         v.addWidget(tb)
         return box
 
@@ -909,11 +955,292 @@ class SketchEditor(QtCore.QObject):
             return sk
         return bool(figs) and self.attempt(fn, _tr("Copied."))
 
+    # ================================================================ move / rotate
+    def _stage(self, stage):
+        self.op["stage"] = stage
+        self.d.set_status(_tr(STEPS[stage]))
+
+    def moving_ids(self):
+        """Ids of the points the selection moves."""
+        points, segs, figs, _cons = self._picked()
+        ids = set(points)
+        for a, b in segs:
+            ids.update((a, b))
+        for name in figs:
+            ids.update(SK.figure_points(self._fig(name)))
+        for item in self.sel:           # an arc side takes its middle along
+            if item[0] == "s":
+                mid = (self._fig(item[1]).get("arcs") or {}).get(str(item[2]))
+                if mid:
+                    ids.add(mid)
+        ids.discard(SK.ORIGIN)
+        return ids
+
+    def cad_snap(self, n, z, shift=False, base=None):
+        """(n, z, kind of snap or None): points and centres, crossings,
+        middles, points of lines; Shift = level / upright from `base`."""
+        pid = self.hit_point(n, z)
+        if pid is not None:
+            return SK.point_xy(self.shown, pid) + ("end",)
+        found = SKT.snap(self.shown, n, z, self._tol()) if self.snaps else None
+        if found is not None:
+            return found[1][0], found[1][1], found[0]
+        if shift and base is not None:
+            if abs(n - base[0]) > abs(z - base[1]):
+                z = base[1]
+            else:
+                n = base[0]
+        return round(n, 3), round(z, 3), None
+
+    def _motion(self, n, z, shift=False):
+        """(dn, dz, angle) of the running command with the cursor at (n, z)."""
+        base = self.op["base"]
+        if self.tool == "move":
+            return n - base[0], z - base[1], 0.0
+        ref = self.op["ref"]
+        angle = math.degrees(math.atan2(z - base[1], n - base[0])
+                             - math.atan2(ref[1] - base[1], ref[0] - base[0]))
+        angle = (angle + 180.0) % 360.0 - 180.0
+        if shift:
+            angle = 15.0 * round(angle / 15.0)
+        return 0.0, 0.0, angle
+
+    def ghost(self, dn, dz, angle):
+        """Outlines of what moves, where it would go."""
+        ids = self.moving_ids()
+        sk = SK.normalized(self.shown)
+        base = self.op["base"]
+        c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+        for pid in ids:
+            p = sk["points"][pid]
+            x, y = p["n"] - base[0], p["z"] - base[1]
+            p["n"] = base[0] + x * c - y * s + dn
+            p["z"] = base[1] + x * s + y * c + dz
+        paths = []
+        for f in sk["figures"]:
+            if not ids & set(SK.figure_points(f)):
+                continue
+            if f["type"] == "circle":
+                pts = SK.outline(sk, f)[0]
+                paths.append(pts + pts[:1])
+                continue
+            for i in range(self._segments(f)):
+                paths.append(self.segment_path(sk, f, i))
+        for pid in ids:             # a lone point shows as a small cross
+            x, y = sk["points"][pid]["n"], sk["points"][pid]["z"]
+            r = 0.5 * self._tol()
+            paths.append([(x - r, y), (x + r, y)])
+            paths.append([(x, y - r), (x, y + r)])
+        return paths
+
+    def apply_motion(self, dn=0.0, dz=0.0, angle=0.0, copy=False):
+        """Move / turn the selection (about the base point of the command)."""
+        if self.op is None or self.op["base"] is None:
+            return False
+        about = self.op["base"]
+        ids, figs = self.moving_ids(), self.selected_figures()
+        if copy and not figs:
+            self.d.set_status(_tr("Copying takes whole figures: select a figure."))
+            return False
+        dropped = [0]
+
+        def fn():
+            sk, names, points = self.shown, [], ids
+            if copy:
+                sk, names = SK.duplicate(sk, figs, 0.0, 0.0)
+                points = set()
+            sk, dropped[0] = SK.transform(sk, names, points, dn, dz, angle, about=about)
+            sk = SK.apply_solution(sk, SK.solve(sk, self.env(), targets=self.targets()))
+            if not copy:
+                self.sel = list(self.sel)
+            return sk
+        keep, op = list(self.sel), dict(self.op)
+        if not self.attempt(fn, _tr("Copied.") if copy else
+                            _tr("Turned.") if self.tool == "rotate" else _tr("Moved.")):
+            return False
+        lost = dropped[0]
+        if copy:                        # the command goes on: another copy
+            self.sel, self.op = keep, op
+        else:
+            self.set_tool("select")
+            self.sel = keep
+        if lost:
+            self.d.set_status(_tr("%d constraints that the change breaks were removed.") % lost)
+        self.d.refresh_later()
+        return True
+
+    def _edit_press(self, n, z, shift, copy):
+        op = self.op
+        stage = op["stage"]
+        if stage == "select":
+            pid = self.hit_point(n, z)
+            hit = ("p", pid) if pid is not None else self.hit_segment(n, z)
+            hit = hit or self.hit_figure(n, z)
+            if hit is not None:
+                self.toggle(hit)
+            return
+        sn, sz, _kind = self.cad_snap(n, z, shift, op["base"] if stage == "dest" else None)
+        if stage in ("base", "centre"):
+            op["base"] = (sn, sz)
+            self._stage("dest" if self.tool == "move" else "ref")
+        elif stage == "ref":
+            if math.hypot(sn - op["base"][0], sz - op["base"][1]) > 1e-6:
+                op["ref"] = (sn, sz)
+                self._stage("angle")
+        else:
+            self.apply_motion(*self._motion(sn, sz, shift), copy=copy or self.copy_mode)
+
+    def _edit_move(self, n, z, shift):
+        op = self.op
+        self._set_mark(None)
+        self._set_readout(None)
+        self._set_rubber(None)
+        if op is None or op["stage"] == "select":
+            return
+        sn, sz, kind = self.cad_snap(n, z, shift, op["base"] if op["stage"] == "dest" else None)
+        op["at"] = (sn, sz)
+        if kind is not None:
+            self._set_mark((kind, (sn, sz)))
+        if op["stage"] == "ref":
+            self._set_rubber([op["base"], (sn, sz)])
+        if op["stage"] not in ("dest", "angle"):
+            return
+        dn, dz, angle = self._motion(sn, sz, shift)
+        self._set_ghost([[op["base"], (sn, sz)]] + self.ghost(dn, dz, angle))
+        self._set_readout(IU.fmt_dim(math.hypot(dn, dz)) if self.tool == "move"
+                          else "%.1f" % angle + chr(176), (sn, sz))
+
+    def type_motion(self, text):
+        """What was typed during Move / Rotate: a distance toward the cursor,
+        "dn; dz" (mm), or an angle in degrees."""
+        op = self.op
+        if op is None or op["base"] is None:
+            return False
+        try:
+            parts = [float(t.replace(",", ".")) for t in re.split(r"[;\s]+", text.strip()) if t]
+        except ValueError:
+            parts = []
+        if not parts or len(parts) > (2 if self.tool == "move" else 1):
+            self.d.set_status(_tr("A number is expected."))
+            return False
+        if self.tool == "rotate":
+            return self.apply_motion(angle=parts[0], copy=self.copy_mode)
+        if len(parts) == 2:
+            return self.apply_motion(IU.from_dim(parts[0]), IU.from_dim(parts[1]),
+                                     copy=self.copy_mode)
+        at, base = op["at"], op["base"]
+        dn, dz = (at[0] - base[0], at[1] - base[1]) if at else (1.0, 0.0)
+        length = math.hypot(dn, dz)
+        if length < 1e-9:
+            dn, dz, length = 1.0, 0.0, 1.0
+        k = IU.from_dim(parts[0]) / length
+        return self.apply_motion(dn * k, dz * k, copy=self.copy_mode)
+
+    def _motion_field(self, first):
+        """The value field opened by typing during Move / Rotate."""
+        at = self.op["at"] or self.op["base"]
+        pos = self.d.canvas.mapFromScene(self.d._xy(*at))
+        self.close_editor()
+        edit = _ValueEdit(self.d.canvas.viewport(), first)
+        edit.deselect()
+        edit.move(pos.x() + 14, pos.y() + 14)
+
+        def done(e=edit):
+            text = e.text()
+            e.close()
+            self.editor = None
+            QtCore.QTimer.singleShot(0, lambda: self.type_motion(text))
+        edit.returnPressed.connect(done)
+        edit.show()
+        edit.setFocus()
+        self.editor = edit
+
+    # ================================================================ link to targets
+    def _fill_link_menu(self, menu, kind):
+        menu.clear()
+        for name, decl in (self.d.asm.get("targets") or {}).items():
+            if decl.get("type") == kind:
+                menu.addAction(name, lambda n=name: self.start_link(kind, n))
+        menu.addAction(_tr("New target..."), lambda: self.start_link(kind, None))
+
+    def start_link(self, kind, name=None):
+        """Put points on a target. name=None: a new target, made at the first
+        point so that nothing jumps. Selected points are linked at once."""
+        points = [p for p in self._picked()[0] if p != SK.ORIGIN]
+        self.set_tool("select")
+        self.tool = "link"
+        for act in getattr(self, "_tool_actions", {}).values():
+            act.setChecked(False)
+        self.link_target = (kind, name)
+        self.d.set_status(_tr(HINTS["link"]))
+        ok = True
+        for pid in points:
+            ok = self.link_point(pid) and ok
+        if points and ok:
+            self.set_tool("select")
+        return ok
+
+    def link_point(self, pid=None, found=None):
+        """Link a point (or the place a snap found on a line) to the target."""
+        kind, name = self.link_target
+        sk = SK.normalized(self.shown)
+        if pid is None:
+            lines = [c for c in found[2] if c.circle is None] if found else []
+            if not lines:
+                self.d.set_status(_tr(HINTS["link"]))
+                return False
+        at = SK.point_xy(sk, pid) if pid is not None else found[1]
+        targets = dict(self.d.asm.get("targets") or {})
+        if name is None:
+            base = "offset" if kind == "offset" else "level"
+            name, k = base, 1
+            while name in targets:
+                k += 1
+                name = "%s%d" % (base, k)
+            targets[name] = {"type": kind, "desc": "",
+                             "default": round(at[0] if kind == "offset" else at[1], 6)}
+        known = self.targets()
+        if name not in known:
+            value = targets[name]["default"]
+            known[name] = (lambda _n, v=value: v, kind)
+        try:
+            if pid is None:
+                sk, pid = SK.add_point(sk, at[0], at[1])
+                sk = SKT.hold_snap(sk, pid, found)
+            # one offset and one level per point: a new one replaces the old
+            sk["constraints"] = [
+                c for c in sk["constraints"]
+                if not (c["type"] == "on_target" and c["refs"] == [pid]
+                        and (known.get(c.get("value"), (None, ""))[1] == "offset")
+                        == (kind == "offset"))]
+            sk, _cid = SK.add_constraint(sk, "on_target", [pid], name, env=self.env(),
+                                         targets=known)
+        except SK.SketchError as e:
+            self.d.set_status(str(e))
+            return False
+        self.link_target = (kind, name)
+        self.commit(sk, _tr("The point follows the target %s.") % name, targets=targets)
+        return True
+
+    def _link_press(self, n, z):
+        pid = self.hit_point(n, z)
+        if pid == SK.ORIGIN:
+            self.d.set_status(_tr("The origin of the section cannot be moved."))
+            return
+        found = None if pid is not None else SKT.snap(self.shown, n, z, self._tol())
+        if pid is None and found is None:
+            self.d.set_status(_tr(HINTS["link"]))
+            return
+        self.link_point(pid, found)
+
     # ================================================================ mouse
     def press(self, event, n, z):
         shift = bool(event.modifiers() & Qt.ShiftModifier)
         if event.button() == Qt.RightButton:
-            if self.tool == "line" and self.chain:
+            if self.tool in EDIT_TOOLS and self.op and self.op["stage"] == "select" \
+                    and self.moving_ids():
+                self._stage("base" if self.tool == "move" else "centre")
+            elif self.tool == "line" and self.chain:
                 self.finish_line(False)
             elif self.first or self.arc_of:
                 self.cancel()
@@ -924,6 +1251,14 @@ class SketchEditor(QtCore.QObject):
         if event.button() != Qt.LeftButton:
             return False
         self.close_editor()
+        if self.tool in EDIT_TOOLS:
+            if self.op is None:
+                self.set_tool(self.tool)
+            self._edit_press(n, z, shift, bool(event.modifiers() & Qt.ControlModifier))
+            return True
+        if self.tool == "link":
+            self._link_press(n, z)
+            return True
         if not (self.chain or self.first or self.arc_of):
             lock = self._hit_box(self._locks, event.pos())
             if lock is not None:
@@ -1015,6 +1350,20 @@ class SketchEditor(QtCore.QObject):
             self.d.redraw()
             return
         shift = bool(event.modifiers() & Qt.ShiftModifier)
+        if self.tool in EDIT_TOOLS:
+            self._edit_move(n, z, shift)
+            return
+        if self.tool == "link":
+            mark = None
+            pid = self.hit_point(n, z)
+            if pid is not None:
+                mark = ("end", SK.point_xy(self.shown, pid))
+            else:
+                found = SKT.snap(self.shown, n, z, self._tol())
+                if found is not None:
+                    mark = (found[0], found[1])
+            self._set_mark(mark)
+            return
         path = None
         mark = None
         self._set_readout(None)
@@ -1067,10 +1416,30 @@ class SketchEditor(QtCore.QObject):
 
     def key(self, event):
         k = event.key()
+        if not event.modifiers() & (Qt.ControlModifier | Qt.AltModifier):
+            # native key codes: the letters work in any keyboard layout
+            vk = event.nativeVirtualKey()
+            if k == Qt.Key_M or vk == 0x4D:
+                self.set_tool("move")
+                return True
+            if k == Qt.Key_R or vk == 0x52:
+                self.set_tool("rotate")
+                return True
+        if self.tool in EDIT_TOOLS and self.op is not None:
+            stage = self.op["stage"]
+            if k in (Qt.Key_Return, Qt.Key_Enter) and stage == "select" and self.moving_ids():
+                self._stage("base" if self.tool == "move" else "centre")
+                return True
+            text = event.text()
+            if text and text in "0123456789-.," and stage in ("dest", "ref", "angle"):
+                self._motion_field(text)
+                return True
         if k == Qt.Key_Escape:
             if self.chain or self.first or self.arc_of:
                 self.cancel()
                 self.d.redraw()
+            elif self.tool in EDIT_TOOLS or self.tool == "link":
+                self.set_tool("select")
             elif self.sel:
                 self.select([])
             else:
@@ -1108,7 +1477,8 @@ class SketchEditor(QtCore.QObject):
             return
         kind, at = mark
         p = QtGui.QPainterPath()
-        shapes = {"middle": [(-6, 5), (0, -6), (6, 5), (-6, 5)],
+        shapes = {"end": [(0, -6), (6, 0), (0, 6), (-6, 0), (0, -6)],
+                  "middle": [(-6, 5), (0, -6), (6, 5), (-6, 5)],
                   "crossing": [(-5, -5), (5, 5), (0, 0), (5, -5), (-5, 5)],
                   "on": [(-5, -5), (5, -5), (5, 5), (-5, 5), (-5, -5)]}[kind]
         p.moveTo(*shapes[0])
@@ -1133,6 +1503,19 @@ class SketchEditor(QtCore.QObject):
         for pt in path[1:]:
             p.lineTo(self.d._xy(*pt))
         self._rubber = self.d._scene.addPath(p, _pen(color, width, Qt.DashLine))
+        self._rubber.setZValue(8)
+
+    def _set_ghost(self, paths):
+        """Several dashed polylines as the one preview item."""
+        self._set_rubber(None)
+        p = QtGui.QPainterPath()
+        for path in paths:
+            if len(path) < 2:
+                continue
+            p.moveTo(self.d._xy(*path[0]))
+            for pt in path[1:]:
+                p.lineTo(self.d._xy(*pt))
+        self._rubber = self.d._scene.addPath(p, _pen(SEL, 1.3, Qt.DashLine))
         self._rubber.setZValue(8)
 
     def _text(self, sc, at, text, color, dx=5, dy=-14, size=8):

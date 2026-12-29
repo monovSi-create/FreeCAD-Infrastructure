@@ -395,6 +395,82 @@ d.dirty = False
 d.close()
 d, sk = keep, keep.sketch
 
+print("[9] move, rotate, link to targets, Tab")
+tpl5 = ST.make_template(doc, label="Edit")
+d5 = NodeDesigner(tpl5)
+d5.resize(1500, 850)
+d5.show()
+settle()
+keep, d, sk = d, d5, d5.sketch
+sk.set_tool("rect")
+click(1.0, 1.0)
+click(3.0, 2.0)
+settle()
+
+
+def corners():
+    pts = [SK.point_xy(sk.shown, p) for p in sk.shown["figures"][0]["points"]]
+    return (round(min(p[0] for p in pts), 3), round(min(p[1] for p in pts), 3),
+            round(max(p[0] for p in pts), 3), round(max(p[1] for p in pts), 3))
+
+
+sk.select([("f", sk.shown["figures"][0]["name"])])
+sk.set_tool("move")
+check(sk.op["stage"] == "base", "the selection is taken into Move")
+click(1.0, 1.0)                                  # a corner: end snap
+d._on_move(Ev(d, 4.0, 1.0), 4.0, -1.0)
+click(4.0, 1.0)
+settle()
+check(corners() == (4.0, 1.0, 6.0, 2.0) and sk.tool == "select", "moved %s" % (corners(),))
+sk.set_tool("move")
+click(4.0, 1.0)
+d._on_move(Ev(d, 4.0, 3.0), 4.0, -3.0)
+check(sk.type_motion("500"), "typed distance toward the cursor")
+settle()
+check(corners() == (4.0, 1.5, 6.0, 2.5), "moved by 500 mm up %s" % (corners(),))
+sk.set_tool("rotate")
+click(4.0, 1.5)
+click(6.0, 1.5)
+click(4.0, 3.5)
+settle()
+check(corners() == (3.0, 1.5, 4.0, 3.5), "quarter turn about a corner %s" % (corners(),))
+check(len(sk.shown["constraints"]) == 4, "horizontal and vertical swapped, not lost")
+sk.copy_mode = True
+sk.set_tool("move")
+click(3.0, 1.5)
+check(sk.type_motion("2000; 0"), "dn; dz")
+settle()
+check(len(sk.shown["figures"]) == 2 and corners() == (3.0, 1.5, 4.0, 3.5), "a copy is made")
+sk.copy_mode = False
+sk.set_tool("select")
+# link the middle of a side to a new level, a corner to a new offset
+sk.start_link("elevation")
+click(3.5, 1.5)
+settle()
+links = [c for c in sk.shown["constraints"] if c["type"] == "on_target"]
+check(len(links) == 1 and "level" in d.asm["targets"], "the middle of a side on a level %s" % links)
+check(any(c["type"] == "midpoint" for c in sk.shown["constraints"]), "held in the middle")
+sk.set_tool("select")
+sk.start_link("offset")
+click(3.0, 3.5)
+settle()
+check("offset" in d.asm["targets"] and abs(d.asm["targets"]["offset"]["default"] - 3.0) < 1e-6,
+      "a corner on an offset")
+from InfraSolids import GraphEdit as GE
+d.push(GE.set_target(d.asm, "level", default=1.0), "level lowered")
+d.refresh()
+settle()
+check(abs(corners()[1] - 1.0) < 1e-6, "the side follows the level %s" % (corners(),))
+for start in (MODE_DRAW, MODE_NODES):
+    d.set_mode(start)
+    d._tab_shortcut.activated.emit()
+    check(d.mode == MODE_TEST, "Tab opens the test from " + start)
+    d._tab_shortcut.activated.emit()
+    check(d.mode == start, "and back to " + start)
+d.dirty = False
+d.close()
+d, sk = keep, keep.sketch
+
 print("[6] save and open again")
 d.save()
 saved = SK.signature(d.asm["sketch"])

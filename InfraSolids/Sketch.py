@@ -962,9 +962,11 @@ def set_figure(sk, name, key, value):
     return s
 
 
-def transform(sk, figures=(), points=(), dn=0.0, dz=0.0, angle=0.0, mirror=False):
-    """Move / rotate / mirror drawn geometry. Constraints that the turn breaks
-    (horizontal, vertical, angle ...) are dropped: (sketch, dropped count)."""
+def transform(sk, figures=(), points=(), dn=0.0, dz=0.0, angle=0.0, mirror=False,
+              about=None):
+    """Move / rotate / mirror drawn geometry (turns go about `about`, else the
+    centre of what moves). A quarter turn swaps horizontal and vertical;
+    constraints the change still breaks are dropped: (sketch, dropped count)."""
     s = normalized(sk)
     ids = set(points)
     for name in figures:
@@ -972,7 +974,13 @@ def transform(sk, figures=(), points=(), dn=0.0, dz=0.0, angle=0.0, mirror=False
     ids &= set(s["points"])
     if not ids:
         raise SketchError("nothing is selected")
-    cn, cz = centre([(s["points"][i]["n"], s["points"][i]["z"]) for i in ids])
+    cn, cz = about if about is not None else \
+        centre([(s["points"][i]["n"], s["points"][i]["z"]) for i in ids])
+    if abs(angle % 180.0 - 90.0) < 1e-9:
+        swap = {"horizontal": "vertical", "vertical": "horizontal"}
+        for con in s["constraints"]:
+            if con["type"] in swap and set(con["refs"]) <= ids:
+                con["type"] = swap[con["type"]]
     c, sn = math.cos(math.radians(angle)), math.sin(math.radians(angle))
     for i in ids:
         p = s["points"][i]
