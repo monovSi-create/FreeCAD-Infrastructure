@@ -1647,5 +1647,9 @@
 "Moved.": "Перенесено.",
 "New target...": "Новая цель...",
 "The point follows the target %s.": "Точка следует за целью %s.",
-"The origin of the section cannot be moved.": "Начало координат сечения переместить нельзя."
+"The origin of the section cannot be moved.": "Начало координат сечения переместить нельзя.",
+"Chamfer": "Фаска",
+"Cut off the selected corner": "Срезать выбранный угол",
+"Distance from the corner, %s (or two: d1; d2):": "Расстояние от угла, %s (или два: d1; d2):",
+"Corner cut off.": "Угол срезан."
 }

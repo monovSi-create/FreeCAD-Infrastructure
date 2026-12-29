@@ -280,6 +280,8 @@ class SketchEditor(QtCore.QObject):
         tb.addSeparator()
         act = tb.addAction(_tr("Fillet"), lambda: self.fillet())
         act.setToolTip(_tr("Round the selected corner"))
+        act = tb.addAction(_tr("Chamfer"), lambda: self.chamfer())
+        act.setToolTip(_tr("Cut off the selected corner"))
         tb.addAction(_tr("Delete"), self.delete_selection)
         tb.addSeparator()
         act = tb.addAction(_tr("Snaps"))
@@ -613,6 +615,40 @@ class SketchEditor(QtCore.QObject):
             self.sel = []
             return sk
         return self.attempt(fn, _tr("Corner rounded."))
+
+    def chamfer(self, size=None):
+        """Chamfer the selected corner. size: "d" or "d1; d2" (metres or
+        expressions) - d1 along the side before the corner."""
+        points = [p for p in self._picked()[0] if p != SK.ORIGIN]
+        if len(points) != 1:
+            self.d.set_status(_tr("Select one corner point."))
+            return False
+        if size is None:
+            text, ok = QtWidgets.QInputDialog.getText(
+                self.d, _tr("Chamfer"),
+                _tr("Distance from the corner, %s (or two: d1; d2):") % DU.unit(),
+                text=IU.fmt_dim(0.2))
+            if not ok:
+                return False
+            parts = [self._stored(t) for t in text.split(";") if t.strip()]
+        else:
+            parts = [t.strip() for t in str(size).split(";") if t.strip()]
+        values = []
+        for part in parts:
+            try:
+                values.append(float(str(part).replace(",", ".")))
+            except ValueError:
+                values.append(part)
+        if len(values) not in (1, 2):
+            self.d.set_status(_tr("A number is expected."))
+            return False
+
+        def fn():
+            sk = SKT.chamfer(self.shown, points[0], *values, env=self.env(),
+                             targets=self.targets())
+            self.sel = []
+            return sk
+        return self.attempt(fn, _tr("Corner cut off."))
 
     def trim_click(self, n, z):
         hit = self.hit_segment(n, z)

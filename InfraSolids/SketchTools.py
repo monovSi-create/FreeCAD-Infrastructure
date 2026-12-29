@@ -167,14 +167,9 @@ def hold_snap(sk, pid, found):
 
 # -- fillet ------------------------------------------------------------------
 
-def fillet(sk, pid, value, env=None, targets=None):
-    """Round the corner at point `pid` with radius `value` (number or
-    expression). The sharp corner stays as a helper point on both sides, so the
-    dimensions and constraints of the sides keep their meaning."""
-    s = SK.normalized(sk)
-    radius = SK.value_of({"id": "fillet", "value": value}, env)
-    if radius <= 0:
-        raise SK.SketchError("the radius must be over 0")
+def _corner(s, pid):
+    """(figure, index, previous id, next id, the corner, unit vectors along
+    both sides, their lengths) of a corner between two straight sides."""
     for fig in s["figures"]:
         if fig["type"] != "polygon" or pid not in fig["points"]:
             continue
@@ -196,6 +191,27 @@ def fillet(sk, pid, value, env=None, targets=None):
     if l1 < EPS or l2 < EPS:
         raise SK.SketchError("a side has no length")
     u1, u2 = (u1[0] / l1, u1[1] / l1), (u2[0] / l2, u2[1] / l2)
+    return fig, i, prev_id, next_id, v, u1, u2, l1, l2
+
+
+def _insert_side(fig, i, t1, t2):
+    """The corner at index i replaced by t1, t2; arcs further on move up."""
+    ids = fig["points"]
+    arcs = {str(int(k) if int(k) < i else int(k) + 1): m
+            for k, m in (fig.get("arcs") or {}).items()}
+    fig["points"] = ids[:i] + [t1, t2] + ids[i + 1:]
+    fig["arcs"] = arcs
+
+
+def fillet(sk, pid, value, env=None, targets=None):
+    """Round the corner at point `pid` with radius `value` (number or
+    expression). The sharp corner stays as a helper point on both sides, so the
+    dimensions and constraints of the sides keep their meaning."""
+    s = SK.normalized(sk)
+    radius = SK.value_of({"id": "fillet", "value": value}, env)
+    if radius <= 0:
+        raise SK.SketchError("the radius must be over 0")
+    fig, i, prev_id, next_id, v, u1, u2, l1, l2 = _corner(s, pid)
     half = math.acos(max(-1.0, min(1.0, u1[0] * u2[0] + u1[1] * u2[1]))) / 2.0
     if half < 1e-3 or half > math.pi / 2 - 1e-3:
         raise SK.SketchError("the sides are in one line")
@@ -210,17 +226,42 @@ def fillet(sk, pid, value, env=None, targets=None):
     s, pm = SK.add_point(s, *mid)
     s, t2 = SK.add_point(s, v[0] + u2[0] * d, v[1] + u2[1] * d)
     fig = SK.figure(s, fig["name"])
-    new_arcs = {str(int(k) if int(k) < i else int(k) + 1): m
-                for k, m in (fig.get("arcs") or {}).items()}
-    new_arcs[str(i)] = pm
-    fig["points"] = ids[:i] + [t1, t2] + ids[i + 1:]
-    fig["arcs"] = new_arcs
+    _insert_side(fig, i, t1, t2)
+    fig["arcs"][str(i)] = pm
     for ctype, refs, val in (("on_line", [t1, prev_id, pid], None),
                              ("on_line", [t2, pid, next_id], None),
                              ("tangent", [prev_id, t1, t1, pm, t2], None),
                              ("tangent", [t2, next_id, t1, pm, t2], None),
                              ("arc_mid", [t1, pm, t2], None),
                              ("radius", [t1, pm, t2], value)):
+        s, _cid = SK.add_constraint(s, ctype, refs, val, env=env, targets=targets)
+    return s
+
+
+# -- chamfer -----------------------------------------------------------------
+
+def chamfer(sk, pid, first, second=None, env=None, targets=None):
+    """Cut the corner at point `pid`: `first` / `second` (numbers or
+    expressions; second = first) are the distances from the corner along the
+    side before it and the side after it. The sharp corner stays as a helper
+    point, the distances are ordinary dimensions of the drawing."""
+    s = SK.normalized(sk)
+    second = first if second is None else second
+    d1, d2 = (SK.value_of({"id": "chamfer", "value": v}, env) for v in (first, second))
+    if d1 <= 0 or d2 <= 0:
+        raise SK.SketchError("the chamfer must be over 0")
+    fig, i, prev_id, next_id, v, u1, u2, l1, l2 = _corner(s, pid)
+    if abs(u1[0] * u2[1] - u1[1] * u2[0]) < 1e-3:
+        raise SK.SketchError("the sides are in one line")
+    if d1 >= l1 - EPS or d2 >= l2 - EPS:
+        raise SK.SketchError("the chamfer does not fit: the sides are too short")
+    s, t1 = SK.add_point(s, v[0] + u1[0] * d1, v[1] + u1[1] * d1)
+    s, t2 = SK.add_point(s, v[0] + u2[0] * d2, v[1] + u2[1] * d2)
+    _insert_side(SK.figure(s, fig["name"]), i, t1, t2)
+    for ctype, refs, val in (("on_line", [t1, prev_id, pid], None),
+                             ("on_line", [t2, pid, next_id], None),
+                             ("distance", [pid, t1], first),
+                             ("distance", [pid, t2], second)):
         s, _cid = SK.add_constraint(s, ctype, refs, val, env=env, targets=targets)
     return s
 

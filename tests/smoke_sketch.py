@@ -233,6 +233,22 @@ for start in (0, 2, 3):
     check(near(abs(AS.polygon_area(made[0]["points"])), want, 2e-3), "fillet of corner %d" % start)
 check("fit" in error(lambda: ST2.fillet(sk, a, 9.0, env=env)), "a radius that does not fit")
 
+for start in (0, 1, 2):
+    g, _n, ids = box(SK.empty(), 0.0, 0.0, 3.0, 2.0)
+    g = ST2.chamfer(g, ids[start], 0.5)
+    sol, made, _named = SK.shapes(g)
+    check(not sol.bad and near(abs(AS.polygon_area(made[0]["points"])), 6.0 - 0.125, 2e-3),
+          "chamfer of corner %d" % start)
+g, _n, ids = box(SK.empty(), 0.0, 0.0, 3.0, 2.0)
+g = ST2.chamfer(g, ids[1], "c", 0.4, env={"c": 0.5})
+sol = SK.solve(g, {"c": 0.8})       # the box is free: measure from the corner
+cut = g["figures"][0]["points"][1:3]
+legs = tuple(math.dist(sol.pos[ids[1]], sol.pos[p]) for p in cut)
+check(not sol.bad and near(legs[0], 0.8, 2e-3) and near(legs[1], 0.4, 2e-3),
+      "two distances, one follows its parameter %s" % (legs,))
+g, _n, ids = box(SK.empty(), 0.0, 0.0, 3.0, 2.0)
+check("fit" in error(lambda: ST2.chamfer(g, ids[1], 9.0)), "a chamfer that does not fit")
+
 print("[7] trim and snaps")
 g, _n, _i = box(SK.empty(), 0.0, 0.0, 2.0, 2.0, "A")
 g, _n, _i = box(g, 1.0, 1.0, 3.0, 3.0, "B")
