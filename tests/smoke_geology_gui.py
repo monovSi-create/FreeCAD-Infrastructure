@@ -143,7 +143,7 @@ check(GeoPlanMarks.draw(scene2, doc) == 0, "ShowOnPlan off draws nothing")
 m.ShowOnPlan = True
 from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
 from Views.PlanView import PlanScene
-ax = make_infra_alignment("Ax", "Alignment")
+ax = make_infra_alignment("Ax")
 ax.Points = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
 doc.recompute()
 ps = PlanScene()

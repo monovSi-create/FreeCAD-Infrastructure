@@ -35,6 +35,10 @@ DEFAULTS = {
 _OWN_DRAWING = ("InfraAlignmentFeature", "ProfileFeature")
 _DEFLECTION = 0.05
 _EPS = 1e-6
+# A shape of very many solids (a tunnel lining, a long bridge) is drawn by the
+# outlines of its solids: exact faces would take a minute and, as separate
+# scene items, crashed FreeCAD.
+HEAVY_SOLIDS = 200
 
 
 def load(doc):
@@ -111,6 +115,46 @@ def _face_records(shape, solid):
     return out
 
 
+def _hull(points):
+    """Convex hull of [(x, y)] (monotone chain)."""
+    pts = sorted(set(points))
+    if len(pts) < 3:
+        return pts
+
+    def half(seq):
+        out = []
+        for p in seq:
+            while len(out) > 1 and ((out[-1][0] - out[-2][0]) * (p[1] - out[-2][1])
+                                    - (out[-1][1] - out[-2][1]) * (p[0] - out[-2][0])) <= 0:
+                out.pop()
+            out.append(p)
+        return out[:-1]
+
+    return half(pts) + half(pts[::-1])
+
+
+def _footprints(solids, cut_on, cut, bottom, top):
+    """One outline per solid (its vertices; curves of a section are already
+    polygons), no booleans."""
+    out = []
+    for s in solids:
+        b = s.BoundBox
+        if b.ZMin > top + _EPS or b.ZMax < bottom - _EPS:
+            continue
+        pts = [(v.X, v.Y) for v in s.Vertexes]
+        ring = _hull(pts)
+        if len(ring) < 3:
+            continue
+        kind = "below"
+        if cut_on and b.ZMin > cut + _EPS:
+            kind = "above"
+        elif cut_on and b.ZMax > cut + _EPS:
+            kind = "cut"
+        out.append({"kind": kind, "z": b.ZMax if kind != "cut" else cut,
+                    "rings": [ring], "tris": None, "closed": True})
+    return out
+
+
 def shape_items(shape, settings):
     """What one world-space shape gives on the plan: a list of
     {"kind": below | cut | above, "z", "rings", "tris", "closed"}."""
@@ -125,6 +169,8 @@ def shape_items(shape, settings):
         return out
 
     solids = list(shape.Solids)
+    if len(solids) > HEAVY_SOLIDS:
+        return _footprints(solids, cut_on, cut, bottom, top)
     if solids:
         bodies = [(s, True) for s in solids]
     else:
@@ -230,14 +276,47 @@ def _pen(color, width, style=Qt.SolidLine):
     return pen
 
 
+class _ModelItem(QtWidgets.QGraphicsItem):
+    """The whole model as ONE scene item painting prepared paths in order."""
+
+    def __init__(self, entries):
+        super().__init__()
+        self._entries = entries                 # [(path, pen, brush)]
+        rect = QtCore.QRectF()
+        for path, _pen_, _brush in entries:
+            rect = rect.united(path.boundingRect())
+        self._rect = rect.adjusted(-1.0, -1.0, 1.0, 1.0)
+        self.setAcceptedMouseButtons(Qt.NoButton)
+        self.setZValue(-1000)
+
+    def boundingRect(self):
+        return self._rect
+
+    def shape(self):                            # never found by a hit test
+        return QtGui.QPainterPath()
+
+    def paint(self, painter, option, widget=None):
+        area = option.exposedRect
+        for path, pen, brush in self._entries:
+            if not area.isEmpty() and not path.controlPointRect().adjusted(
+                    -1.0, -1.0, 1.0, 1.0).intersects(area):
+                continue
+            painter.setPen(pen)
+            painter.setBrush(brush)
+            painter.drawPath(path)
+
+
 def draw(scene, doc, layer):
     """(Re)fill `layer` with the model of `doc`."""
     for child in list(layer.childItems()):
         scene.removeItem(child)
     if doc is None:
         return
-    for z, (obj, it) in enumerate(plan_items(doc, load(doc))):
-        color = _color(obj)
+    entries, colors = [], {}
+    for obj, it in plan_items(doc, load(doc)):
+        color = colors.get(obj.Name)
+        if color is None:
+            color = colors[obj.Name] = _color(obj)
         kind = it["kind"]
         no_brush = QtGui.QBrush(Qt.NoBrush)
         if kind == "cut":
@@ -249,25 +328,18 @@ def draw(scene, doc, layer):
         else:
             pen = _pen(QtGui.QColor(95, 95, 95), 0.8)
             brush = QtGui.QBrush(_tint(color, 0.80)) if it["closed"] else no_brush
-        items = []
         if it["tris"]:
             fill = QtGui.QPainterPath()
             fill.setFillRule(Qt.WindingFill)
             for tri in it["tris"]:
                 fill.addPolygon(QtGui.QPolygonF([QtCore.QPointF(x, -y) for x, y in tri]))
-            f = QtWidgets.QGraphicsPathItem(fill)
-            f.setPen(QtGui.QPen(Qt.NoPen))
-            f.setBrush(brush)
-            items.append(f)
+            entries.append((fill, QtGui.QPen(Qt.NoPen), brush))
             brush = no_brush
-        p = QtWidgets.QGraphicsPathItem(_path(it["rings"], it["closed"] and not it["tris"]))
-        p.setPen(pen)
-        p.setBrush(brush)
-        items.append(p)
-        for item in items:
-            item.setAcceptedMouseButtons(Qt.NoButton)
-            item.setZValue(-1000 + z * 1e-3)
-            item.setParentItem(layer)
+        entries.append((_path(it["rings"], it["closed"] and not it["tris"]), pen, brush))
+    if entries:
+        item = _ModelItem(entries)
+        item.setFlag(QtWidgets.QGraphicsItem.ItemUsesExtendedStyleOption, True)
+        item.setParentItem(layer)
 
 
 # ------------------------------------------------------------------- dialog

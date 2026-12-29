@@ -37,7 +37,7 @@ def close(a, b, tol=1e-3):
 
 doc = App.newDocument("DerivedSmoke")
 SRC_NAME = None
-src = make_infra_alignment("Src", "Alignment")
+src = make_infra_alignment("Src")
 src.Points = [Vector(0, 0, 0), Vector(200, 0, 0), Vector(400, 100, 0), Vector(600, 100, 0)]
 src.CurveParams = json.dumps({"1": {"type": "Arc", "radius": 150.0}})
 src.StartStation = 1000.0

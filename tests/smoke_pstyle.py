@@ -59,7 +59,7 @@ check(PS.elevation_text(dict(st, ElevationFormat="{nope"), 1.0, 0.0, 0.0) == "1.
 
 print("[4] properties on a profile")
 doc = App.newDocument("PStyle")
-ax = make_infra_alignment("Ax", "Alignment")
+ax = make_infra_alignment("Ax")
 ax.Points = [Vector(0, 0, 0), Vector(500, 0, 0)]
 doc.recompute()
 pr = make_profile(ax, "P")

@@ -25,7 +25,9 @@
 # (number of passes) and the numeric group inputs by name. Names of points and
 # shapes made in a repeated group get the pass number (or use {i} in the name).
 
+import collections
 from InfraSolids import Assembly as AS
+from InfraSolids import Sketch as SK
 from InfraSolids import PyNode as PY
 from InfraSolids import Targets as TG
 
@@ -48,6 +50,11 @@ LOOP_COUNT, LOOP_EACH, LOOP_WHILE = "count", "each", "while"
 LOOPS = (LOOP_COUNT, LOOP_EACH, LOOP_WHILE)
 WHILE_DEFAULT_MAX = 100
 ARC_STEP = 5.0          # degrees per chord of a ring segment
+# which point of a rectangle stands at its input "at": (share of width, of height)
+ANCHORS = collections.OrderedDict((
+    ("bottom left", (0.0, 0.0)), ("bottom middle", (0.5, 0.0)), ("bottom right", (1.0, 0.0)),
+    ("middle", (0.5, 0.5)),
+    ("top left", (0.0, 1.0)), ("top middle", (0.5, 1.0)), ("top right", (1.0, 1.0))))
 
 
 def _inp(name, typ=NUM, default=0.0):
@@ -136,9 +143,18 @@ NODE_TYPES = {
                               _inp("r_out", NUM, 3.0), _inp("a1"), _inp("a2", NUM, 60.0),
                               _inp("on", NUM, 1.0), _inp("along", LAYOUT, None)],
              [], [("name", "Ring"), ("kind", "Solid"), ("fill", ""), ("properties", "")]),
+    "rect": ("Rectangle", [_inp("at", POINT, None), _inp("width", NUM, 1.0),
+                           _inp("height", NUM, 1.0), _inp("on", NUM, 1.0),
+                           _inp("along", LAYOUT, None)],
+             [], [("name", "Body"), ("kind", "Solid"), ("fill", ""), ("properties", ""),
+                  ("anchor", "bottom left")]),
+    "circle": ("Circle", [_inp("center", POINT, None), _inp("r", NUM, 0.5), _inp("on", NUM, 1.0),
+                          _inp("along", LAYOUT, None)],
+               [], [("name", "Round"), ("kind", "Solid"), ("fill", ""), ("properties", "")]),
     "layout": ("Along the axis", [_inp("length"), _inp("step"), _inp("first"),
                                   _inp("count"), _inp("pivot", POINT, None)],
-               [("layout", LAYOUT)], [("roll", "0")]),
+               [("layout", LAYOUT)], [("roll", "0"), ("copies", "no")]),
+    "sketch": ("Drawing", [_inp("along", LAYOUT, None)], [], []),
     "group": ("Group", [], [], [("group", "")]),
     "group_in": ("Inputs", [], [], []),
     "group_out": ("Outputs", [], [], []),
@@ -209,6 +225,12 @@ def ports(asm, node, scope=None):
                     PY.parse_ports(field(node, "outputs")))
         except PY.PyNodeError:
             return [], []
+    if t == "sketch":
+        sk = SK.normalized(asm.get("sketch"))
+        ins = [_inp(c["name"], NUM, None) for c in sk["constraints"] if c.get("name")]
+        outs = [(n_, POINT) for n_ in SK.point_names(sk)]
+        outs += [(n_, POINTS) for n_ in SK.figure_names(sk)]
+        return ins + [_inp("along", LAYOUT, None)], outs
     if t in ("group_in", "group_out"):
         g = (asm.get("groups") or {}).get(scope) or {}
         if t == "group_in":
@@ -362,11 +384,16 @@ class _Frame:
         if t == "coords":
             n, z = self.input(node, "p", POINT, None)
             return {"n": n, "dz": z}
+        if t == "sketch":
+            return self.sketch(node)
         if t == "shape":
             self.shape(node)
             return {}
         if t == "ring":
             self.ring(node)
+            return {}
+        if t in ("rect", "circle"):
+            getattr(self, t)(node)
             return {}
         if t == "layout":
             return {"layout": self.layout(node)}
@@ -853,6 +880,89 @@ class _Frame:
             pts += arc(r_in)[::-1] if r_in > 1e-9 else [(c[0], c[1])]
         self.emit(node, kind, pts, [])
 
+    def sketch(self, node):
+        """The drawing of the template: its figures are contours, its named
+        points and outlines are outputs; a wired input replaces a dimension."""
+        sk = SK.normalized(self.run.asm.get("sketch"))
+        over = {}
+        for c in sk["constraints"]:
+            if c.get("name") and (node["id"], c["name"]) in self.wires:
+                over[c["name"]] = self.input(node, c["name"], NUM, None)
+        decls = self.run.asm.get("targets") or {}
+        targets = {}
+        for name, decl in decls.items():
+            targets[name] = (self.target_fn_of(name, decl), decl.get("type", "surface"))
+        along = self.input(node, "along", LAYOUT, None, required=False)
+        try:
+            sol, made, named = SK.shapes(sk, self.env, over, targets)
+        except SK.SketchError as e:
+            raise GraphError(str(e))
+        if sol.bad:
+            raise GraphError("the constraints of the drawing contradict each other")
+        out = {}
+        for name, pt in named.items():
+            out[name] = pt
+            if name not in self.run.points:
+                self.run.points[name] = pt
+                self.run.sources[name] = self.run.source(self, node)
+        for sh in made:
+            out.setdefault(sh["figure"], sh["points"])
+            if not sh["build"]:
+                continue
+            self.run.shape_names.add(sh["name"])
+            self.run.shapes.append({
+                "name": sh["name"], "points": sh["points"], "point_names": sh["point_names"],
+                "holes": sh["holes"], "kind": sh["kind"], "fill": sh["fill"] or "",
+                "properties": {"description": sh["desc"]} if sh["desc"] else {},
+                "node": node["id"], "made_by": self.made_by(node), "layout": along,
+                "path": None, "loop": False})
+        return out
+
+    def target_fn_of(self, name, decl):
+        """fn(n) of a declared target: the object of this station, else the
+        default of the template."""
+        fn = self.run.targets.get(name)
+        if fn is not None:
+            return fn
+        value = AS.eval_expr(decl.get("default", 0.0), self.env)
+        return lambda _n: value
+
+    def figure_kind(self, node):
+        kind = field(node, "kind") or "Solid"
+        if kind not in AS.SHAPE_KINDS:
+            raise GraphError("unknown contour kind '%s'" % kind)
+        return kind
+
+    def rect(self, node):
+        if not self.input(node, "on", NUM, 1.0):
+            return
+        kind = self.figure_kind(node)
+        n0, z0 = self.origin(node, "at")
+        w = self.input(node, "width", NUM, 1.0)
+        h = self.input(node, "height", NUM, 1.0)
+        if w <= 0 or h <= 0:
+            raise GraphError("width and height must be over 0")
+        anchor = field(node, "anchor")
+        if anchor not in ANCHORS:
+            raise GraphError("unknown anchor '%s'" % anchor)
+        kx, ky = ANCHORS[anchor]
+        x, y = n0 - kx * w, z0 - ky * h
+        self.emit(node, kind, [(x, y), (x + w, y), (x + w, y + h), (x, y + h)], [])
+
+    def circle(self, node):
+        """A full circle. A hollow pipe is the kind Shell."""
+        if not self.input(node, "on", NUM, 1.0):
+            return
+        kind = self.figure_kind(node)
+        cn, cz = self.origin(node, "center")
+        r = self.input(node, "r", NUM, 0.5)
+        if r <= 0:
+            raise GraphError("the radius must be over 0")
+        count = int(round(360.0 / (2 * ARC_STEP)))
+        angles = [AS.math.radians(360.0 * k / count) for k in range(count)]
+        self.emit(node, kind, [(cn + r * AS.math.cos(a), cz + r * AS.math.sin(a))
+                               for a in angles], [])
+
     def layout(self, node):
         """The longitudinal layout record (InfraSolids/Layout.py)."""
         values = {p: self.input(node, p, NUM, 0.0) for p in ("length", "step", "first", "count")}
@@ -864,6 +974,7 @@ class _Frame:
         pivot = self.input(node, "pivot", POINT, None, required=False) or (0.0, 0.0)
         values.update({"count": int(round(values["count"])), "roll": roll,
                        "pivot": (pivot[0], pivot[1]), "env": env,
+                       "copies": field(node, "copies") == "yes",
                        "made_by": self.made_by(node)})
         return values
 
@@ -1001,11 +1112,11 @@ class _Frame:
         """Build every node that makes something, in the order of the list."""
         for node in self.graph.get("nodes", []):
             if node["type"] in ("point", "polar", "between", "to_level", "meet",
-                                "target", "to_surface", "shape", "ring", "layout",
+                                "target", "to_surface", "shape", "ring", "rect", "circle", "layout",
                                 "group", "rules", "element", "points_row", "points_arc",
                                 "points_formula", "points_xy", "move", "join", "series", "map",
                                 "loop_range", "loop_while", "loop_points", "filter",
-                                "filter_points", "reduce", "python"):
+                                "filter_points", "reduce", "python", "sketch"):
                 self.outputs(node)
 
 

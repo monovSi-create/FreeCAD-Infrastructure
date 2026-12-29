@@ -157,9 +157,8 @@ class View3D(QtWidgets.QWidget):
 
     def _watch_window(self):
         """Closing the MDI tab does not reach child widgets - watch it."""
-        parent = self.parentWidget()
-        while parent is not None and not isinstance(parent, QtWidgets.QMdiSubWindow):
-            parent = parent.parentWidget()
+        from Views import Mdi
+        parent = Mdi.subwindow_of(self)
         if parent is not None and parent is not self._window:
             self._window = parent
             parent.installEventFilter(self)
@@ -229,17 +228,18 @@ class View3D(QtWidgets.QWidget):
                 return False
             if App.ActiveDocument is None or App.ActiveDocument.Name != doc_name:
                 App.setActiveDocument(doc_name)
-            previous = mdi.activeSubWindow()
-            before = mdi.subWindowList()
+            from Views import Mdi
+            previous = Mdi.active()
+            before = Mdi.tabs()
             states = [(w, w.windowState()) for w in before]
             Gui.runCommand("Std_ViewCreate", 0)
-            added = [w for w in mdi.subWindowList() if w not in before]
+            added = [w for w in Mdi.tabs() if w not in before]
             if not added:
                 return False
             sub = added[-1]
             mdi.setActiveSubWindow(sub)
             view = Gui.getDocument(doc_name).ActiveView
-            widget = sub.widget()
+            widget = Mdi.keep(sub.widget())
 
             # take the view out of its MDI tab, drop the empty tab
             sub.setWidget(None)
@@ -474,11 +474,5 @@ class View3D(QtWidgets.QWidget):
 
 def _get_mdi_area():
     """Return FreeCAD MDI area or None."""
-    try:
-        from PySide2.QtWidgets import QMdiArea
-        main = Gui.getMainWindow()
-        for child in main.findChildren(QMdiArea):
-            return child
-    except Exception:
-        pass
-    return None
+    from Views import Mdi
+    return Mdi.area()

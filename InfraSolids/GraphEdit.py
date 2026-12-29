@@ -15,6 +15,7 @@ import os
 import re
 
 from InfraSolids import Graph as G
+from InfraSolids import Sketch as SK
 from InfraSolids import PyNode as PY
 from InfraSolids import TemplateEdit as TE
 from InfraSolids import Targets as TG
@@ -22,7 +23,7 @@ from InfraSolids import Targets as TG
 EditError = TE.EditError
 
 POINT_TYPES = ("point", "polar", "between", "to_level", "meet", "target", "to_surface")
-FIXED = ("group_in", "group_out")
+FIXED = ("group_in", "group_out", "sketch")
 
 
 def new_template():
@@ -80,6 +81,73 @@ def _node(asm, scope, nid):
 #  Nodes and wires
 # -------------------------------------------------------------------------
 
+# Nodes of one purpose are ONE entry of the Add menu; the mode of a node is its
+# type, so switching the mode changes nothing in how templates are computed.
+FAMILIES = (
+    ("Point", (("point", "By offset"), ("polar", "By angle and distance"),
+               ("between", "Between two points"))),
+    ("Intersection", (("meet", "Of two lines"), ("to_level", "Of a slope and a level"))),
+    ("Choose", (("switch", "A number by a condition"), ("switch_point", "A point by a condition"),
+                ("select", "A number by its index"))),
+    ("Condition", (("compare", "Compare"), ("logic", "And / or"), ("in_range", "In range"),
+                   ("not", "Not"))),
+    ("Formula", (("math", "One value"), ("map", "Every item of a list"))),
+    ("Number series", (("series", "Start, step, count"), ("loop_range", "From ... to"),
+                       ("loop_while", "While a condition holds"))),
+    ("Filter", (("filter", "Numbers"), ("filter_points", "Points"))),
+    ("Array of points", (("points_row", "In a row"), ("points_arc", "On a circle"))),
+    ("Points by formula", (("points_formula", "By the number i"),
+                           ("points_xy", "From two lists of numbers"),
+                           ("loop_points", "From other points"))),
+)
+
+
+def family_of(ntype):
+    """(title, ((type, mode label), ...)) of a node type, or None."""
+    return next((fam for fam in FAMILIES if any(t == ntype for t, _l in fam[1])), None)
+
+
+def _fill_fields(a, g, ntype, f, given):
+    """Default names and targets of a node that gets the type `ntype`."""
+    base = {"point": "P", "polar": "P", "between": "M", "to_level": "T", "meet": "X",
+            "target": "G", "to_surface": "T"}.get(ntype)
+    if base and not given.get("name"):
+        f["name"] = unique_name(g, base)
+    first = {"shape": "Body", "ring": "Ring", "rect": "Body", "circle": "Round"}.get(ntype)
+    if first and not given.get("name"):
+        f["name"] = unique_name(g, first)
+    base_name = {"points_row": "Q", "points_arc": "C", "points_formula": "F",
+                 "points_xy": "N", "move": "V", "element": "E", "loop_points": "L",
+                 "python": "Y"}.get(ntype)
+    if base_name and not given.get("name"):
+        f["name"] = unique_name(g, base_name)
+    if ntype in ("target", "to_surface") and not f.get("target"):
+        kinds = TG.TYPES if ntype == "target" else ("surface", "elevation")
+        f["target"] = next((n for n, d in (a.get("targets") or {}).items()
+                            if d.get("type") in kinds), "")
+
+
+def set_mode(asm, scope, nid, ntype):
+    """Another mode of the same family; wires that no longer fit are dropped."""
+    a = copy.deepcopy(asm)
+    node = _node(a, scope, nid)
+    fam = family_of(node["type"])
+    if fam is None or not any(t == ntype for t, _l in fam[1]):
+        raise EditError("'%s' is not a mode of this node" % ntype)
+    if ntype == node["type"]:
+        return a
+    defaults = dict(G.NODE_TYPES[node["type"]][3])
+    fields = dict(G.NODE_TYPES[ntype][3])
+    typed = {k: v for k, v in node.get("fields", {}).items()
+             if k in fields and (k == "name" or v != defaults.get(k))}
+    fields.update(typed)
+    g = G.scope_of(a, scope)
+    _fill_fields(a, g, ntype, fields, typed)
+    node["type"], node["fields"] = ntype, fields
+    _drop_stale(a, scope, nid)
+    return a
+
+
 def add_node(asm, scope, ntype, pos=(0.0, 0.0), values=None, fields=None):
     """(new template, node id)."""
     if ntype not in G.NODE_TYPES:
@@ -88,21 +156,7 @@ def add_node(asm, scope, ntype, pos=(0.0, 0.0), values=None, fields=None):
     g = G.scope_of(a, scope)
     f = {name: default for name, default in G.NODE_TYPES[ntype][3]}
     f.update(fields or {})
-    base = {"point": "P", "polar": "P", "between": "M", "to_level": "T", "meet": "X",
-            "target": "G", "to_surface": "T"}.get(ntype)
-    if base and not (fields or {}).get("name"):
-        f["name"] = unique_name(g, base)
-    if ntype in ("shape", "ring") and not (fields or {}).get("name"):
-        f["name"] = unique_name(g, "Body" if ntype == "shape" else "Ring")
-    base_name = {"points_row": "Q", "points_arc": "C", "points_formula": "F",
-                 "points_xy": "N", "move": "V", "element": "E", "loop_points": "L",
-                 "python": "Y"}.get(ntype)
-    if base_name and not (fields or {}).get("name"):
-        f["name"] = unique_name(g, base_name)
-    if ntype in ("target", "to_surface") and not f.get("target"):
-        kinds = TG.TYPES if ntype == "target" else ("surface", "elevation")
-        f["target"] = next((n for n, d in (a.get("targets") or {}).items()
-                            if d.get("type") in kinds), "")
+    _fill_fields(a, g, ntype, f, fields or {})
     if ntype == "param" and not f.get("param") and a.get("params"):
         f["param"] = next(iter(a["params"]))
     nid = new_id(a)
@@ -554,6 +608,9 @@ def rename_target(asm, old, new):
         for n in g["nodes"]:
             if n.get("fields", {}).get("target") == old:
                 n["fields"]["target"] = new
+    for c in (a.get("sketch") or {}).get("constraints", []):
+        if c.get("type") == "on_target" and c.get("value") == old:
+            c["value"] = new
     return a
 
 
@@ -567,7 +624,34 @@ def delete_target(asm, name):
 #  Parameters
 # -------------------------------------------------------------------------
 
+def sync_sketch_node(asm):
+    """The template has one 'Drawing' node exactly while something is drawn.
+    Changes `asm` in place (wires of vanished ports are dropped)."""
+    g = asm["graph"]
+    nodes = [n for n in g["nodes"] if n["type"] == "sketch"]
+    if SK.is_empty(asm.get("sketch")):
+        ids = {n["id"] for n in nodes}
+        g["nodes"] = [n for n in g["nodes"] if n["id"] not in ids]
+        g["wires"] = [w for w in g["wires"] if w[0] not in ids and w[2] not in ids]
+        return asm
+    if not nodes:
+        left = min([n["pos"][0] for n in g["nodes"]] or [260.0])
+        g["nodes"].append({"id": new_id(asm), "type": "sketch",
+                           "pos": [float(left) - 260.0, 0.0], "values": {}, "fields": {}})
+    else:
+        _drop_stale(asm, None, nodes[0]["id"])
+    return asm
+
+
 def _map_strings(asm, fn):
+    sk = asm.get("sketch") or {}
+    for c in sk.get("constraints", []):
+        if c.get("type") != "on_target" and isinstance(c.get("value"), str):
+            c["value"] = fn(c["value"])
+    for f in sk.get("figures", []):
+        for k in ("dn", "dz", "angle"):
+            if isinstance(f.get(k), str):
+                f[k] = fn(f[k])
     for _s, g in _all_graphs(asm):
         for n in g["nodes"]:
             values = n.get("values", {})
@@ -602,6 +686,11 @@ def rename_param(asm, old, new):
 def param_users(asm, name):
     """How many nodes read a parameter."""
     n_users = 0
+    sk = asm.get("sketch") or {}
+    texts = [c.get("value") for c in sk.get("constraints", []) if c.get("type") != "on_target"]
+    texts += [f.get(k) for f in sk.get("figures", []) for k in ("dn", "dz", "angle")]
+    if any(isinstance(t, str) and name in TE.names_in(t) for t in texts):
+        n_users += 1
     for _s, g in _all_graphs(asm):
         for n in g["nodes"]:
             texts = [v for v in n.get("values", {}).values() if isinstance(v, str)]
@@ -783,6 +872,106 @@ def _param(value, lo, hi, desc):
     return {"value": value, "min": lo, "max": hi, "desc": desc}
 
 
+def example_wall():
+    """Reinforced soil wall as it is built: a custom node "Wall course" (facing
+    blocks with staggered joints, backfill, geogrid, drain) repeated upwards,
+    plus the levelling pad, the coping, the drain pipe and the retained fill
+    up to the natural ground."""
+    a = new_template()
+    a["params"] = {
+        "layers": _param(5, 1, 12, "number of courses"),
+        "H": _param(0.6, 0.3, 1.0, "course height"),
+        "B": _param(4.0, 2.0, 8.0, "reinforcement length"),
+        "setback": _param(0.1, 0.0, 0.5, "face step per course"),
+        "face_t": _param(0.2, 0.1, 0.4, "facing block thickness"),
+        "block": _param(1.5, 0.4, 3.0, "facing block length"),
+        "joint": _param(0.01, 0.0, 0.05, "joint between blocks"),
+        "drain_layers": _param(3, 0, 12, "lower courses with a drain"),
+        "drain_w": _param(0.5, 0.2, 1.0, "drain width"),
+        "pipe_r": _param(0.1, 0.05, 0.2, "drain pipe radius"),
+        "pad_w": _param(0.6, 0.3, 1.0, "levelling pad width"),
+        "pad_h": _param(0.3, 0.15, 0.6, "levelling pad height"),
+        "cope_h": _param(0.2, 0.1, 0.5, "coping height"),
+        "cut": _param(1.0, 0.3, 2.0, "excavation slope, height per metre"),
+    }
+    a["targets"] = {"ground": {"type": "surface", "default": "layers * H",
+                               "desc": "natural ground behind the wall"}}
+    drain = "drain_w if i < drain_layers else 0"
+    inner = [
+        _node_record("n1", "group_in", 0, 200),
+        _node_record("n2", "layout", 230, -220,
+                     {"length": "block - joint", "step": "block",
+                      "first": "-block / 2 if i % 2 else 0"}, roll="0", copies="yes"),
+        _node_record("n3", "rect", 470, -220, {"width": "face_t", "height": "h"}, name="Facing",
+                     kind="Solid", fill="Concrete", properties="", anchor="bottom right"),
+        _node_record("n4", "point", 230, 0, {"dn": drain}, name="D"),
+        _node_record("n5", "point", 470, 0, {"dz": "h"}, name="DT"),
+        _node_record("n6", "point", 230, 150, {"dn": "width"}, name="E"),
+        _node_record("n7", "point", 470, 150, {"dz": "h"}, name="ET"),
+        _node_record("n8", "point", 230, 300, {"dz": "h"}, name="T"),
+        _node_record("n9", "point", 470, 300, {"dn": "setback"}, name="Next"),
+        _node_record("n10", "shape", 720, 0, name="Backfill", kind="Solid", fill="Soil",
+                     properties=""),
+        _node_record("n11", "shape", 720, 200, {"on": "i < drain_layers"}, name="Drain",
+                     kind="Solid", fill="Gravel", properties=""),
+        _node_record("n12", "shape", 720, 400, name="Grid", kind="Surface", fill="Geogrid",
+                     properties=""),
+        _node_record("n13", "group_out", 960, 300),
+    ]
+    wires = [["n1", "base", "n3", "at"], ["n2", "layout", "n3", "along"],
+             ["n1", "base", "n4", "from"], ["n4", "p", "n5", "from"],
+             ["n1", "base", "n6", "from"], ["n6", "p", "n7", "from"],
+             ["n1", "base", "n8", "from"], ["n8", "p", "n9", "from"],
+             ["n4", "p", "n10", "p1"], ["n6", "p", "n10", "p2"],
+             ["n7", "p", "n10", "p3"], ["n5", "p", "n10", "p4"],
+             ["n1", "base", "n11", "p1"], ["n4", "p", "n11", "p2"],
+             ["n5", "p", "n11", "p3"], ["n8", "p", "n11", "p4"],
+             ["n8", "p", "n12", "p1"], ["n7", "p", "n12", "p2"],
+             ["n9", "p", "n13", "top"]]
+    numbers = ("width", "h", "drain_layers", "drain_w", "setback", "face_t", "block", "joint")
+    inputs = [{"name": "base", "type": G.POINT}] + [{"name": n, "type": G.NUM} for n in numbers]
+    a["groups"]["G1"] = {"title": "Wall course", "inputs": inputs,
+                         "outputs": [{"name": "top", "type": G.POINT}],
+                         "nodes": inner, "wires": wires}
+    values = {n: n for n in numbers}
+    values.update({"width": "B", "h": "H", "count": "layers"})
+    # the back of the reinforced zone is a staircase: two points per course
+    stairs_n = "B + setback * (layers - 1 - floor(i / 2))"
+    stairs_z = "H * (layers - floor((i + 1) / 2))"
+    nodes = [
+        _node_record("n20", "point", 0, 0, name="Toe"),
+        _node_record("n21", "group", 240, 0, values, group="G1", carry={"base": "top"}),
+        _node_record("n30", "point", 0, 260, {"dn": "-face_t / 2"}, name="PadTop"),
+        _node_record("n31", "rect", 240, 260, {"width": "pad_w", "height": "pad_h"}, name="Pad",
+                     kind="Solid", fill="Concrete", properties="", anchor="top middle"),
+        _node_record("n32", "point", 480, 0, {"dn": "-setback - face_t / 2"}, name="CopeAt"),
+        _node_record("n33", "rect", 720, 0, {"width": "face_t + 0.2", "height": "cope_h"},
+                     name="Coping", kind="Solid", fill="Concrete", properties="",
+                     anchor="bottom middle"),
+        _node_record("n34", "point", 0, 420, {"dn": "drain_w / 2", "dz": "pipe_r"}, name="PipeC"),
+        _node_record("n35", "circle", 240, 420, {"r": "pipe_r", "on": "drain_layers > 0"},
+                     name="Pipe", kind="Shell", fill="PVC", properties=""),
+        _node_record("n40", "point", 0, 580, {"dn": "B"}, name="Back"),
+        _node_record("n41", "to_surface", 240, 580, {"side": 1, "cut": "cut", "fill": 0.667},
+                     name="Daylight", target="ground"),
+        _node_record("n42", "points_formula", 240, 760, {"count": "2 * layers"}, name="Stair",
+                     fdn=stairs_n, fdz=stairs_z),
+        _node_record("n43", "shape", 500, 660, name="Retained", kind="Solid", fill="Soil",
+                     properties=""),
+    ]
+    a["graph"]["nodes"] = nodes
+    a["graph"]["wires"] = [
+        ["n20", "p", "n21", "base"],
+        ["n20", "p", "n30", "from"], ["n30", "p", "n31", "at"],
+        ["n21", "top", "n32", "from"], ["n32", "p", "n33", "at"],
+        ["n20", "p", "n34", "from"], ["n34", "p", "n35", "center"],
+        ["n20", "p", "n40", "from"], ["n40", "p", "n41", "from"],
+        ["n20", "p", "n42", "from"],
+        ["n41", "p", "n43", "p1"], ["n42", "list", "n43", "p2"]]
+    a["view"] = {"length": 12.0}
+    return a
+
+
 def example_tunnel():
     """Precast segmental lining: rings of segments (a custom node repeated
     around the circle), every other ring turned; an invert slab runs
@@ -817,7 +1006,7 @@ def example_tunnel():
         _node_record("n20", "point", 0, 0, {"dz": "axis_h"}, name="C"),
         _node_record("n21", "layout", 230, 0,
                      {"length": "ring_w - joint", "step": "ring_w"},
-                     roll="turn if k % 2 else 0"),
+                     roll="turn if k % 2 else 0", copies="yes"),
         _node_record("n22", "group", 460, 0,
                      {"r_in": "R", "r_out": "R + t", "span": "360 / segments", "gap": 0.6,
                       "count": "segments"}, group="G1", carry={}),

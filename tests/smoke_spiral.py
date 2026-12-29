@@ -219,7 +219,7 @@ print("[10] real alignment object + CoordinateManager")
 from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
 from CoordinateManager.CoordinateManager import CoordinateManager
 
-ax = make_infra_alignment("Ax", "Alignment")
+ax = make_infra_alignment("Ax")
 ax.Points = [Vector(0, 0, 0), Vector(200, 0, 0), Vector(200 + 250 * math.cos(math.radians(50)),
                                                          250 * math.sin(math.radians(50)), 0)]
 ax.CurveParams = json.dumps({"1": {"type": "Arc", "radius": 300.0,

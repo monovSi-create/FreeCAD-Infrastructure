@@ -24,8 +24,10 @@ from InfraBlocks import Blocks as B
 from InfraParts import Parts as P
 from InfraParts import Assemblies as A
 from InfraSolids import SectionTemplate as ST
+from InfraSolids import DimUI as DU
 from Views.BlockDialogs import material_combo, _buttons, _fmt, _main, PickBlockDialog
-from Views.PartDialogs import (TemplateParamTable, _len, _paths, _run, _warn,
+import InfraUnits as U
+from Views.PartDialogs import (TemplateParamTable, _len, _dim, _paths, _run, _warn,
                                _next_label, _select, add_elements, edit_part)
 
 
@@ -107,7 +109,7 @@ class AddBodyDialog(QtWidgets.QDialog):
         self.params = TemplateParamTable()
         self.params.setMinimumHeight(120)
         form.addRow(self.params)
-        self.off_n, self.off_z = _len(0.0), _len(0.0)
+        self.off_n, self.off_z = _dim(0.0), _dim(0.0)
         form.addRow(_tr("Insertion across (+ right)"), self.off_n)
         form.addRow(_tr("Insertion up"), self.off_z)
         self.limit = QtWidgets.QCheckBox(_tr("Only between stations"))
@@ -135,7 +137,7 @@ class AddBodyDialog(QtWidgets.QDialog):
             val = v.get("value") if isinstance(v, dict) else v
             if isinstance(val, (int, float)) and not isinstance(val, bool):
                 params.append((name, float(val)))
-        self.params.set_params(params, {})
+        self.params.set_params(params, {}, DU.param_kinds(asm))
 
     def accept(self):
         if not self.templates:
@@ -399,8 +401,8 @@ class AssemblyDialog(QtWidgets.QDialog):
         form.addRow(_tr("Name"), self.name)
         form.addRow(_tr("Built along"), QtWidgets.QLabel(asm.Path.Label if asm.Path else "-"))
         row = QtWidgets.QHBoxLayout()
-        self.in_n, self.in_z, self.in_s = _len(float(asm.InsertN)), _len(float(asm.InsertZ)), \
-            _len(float(asm.InsertS))
+        self.in_n, self.in_z, self.in_s = _dim(float(asm.InsertN)), _dim(float(asm.InsertZ)), \
+            _dim(float(asm.InsertS))
         for lab, w in (("across", self.in_n), ("up", self.in_z), ("along", self.in_s)):
             row.addWidget(QtWidgets.QLabel(lab))
             row.addWidget(w)
@@ -410,7 +412,9 @@ class AssemblyDialog(QtWidgets.QDialog):
             _tr("Members (offsets are editable: across + right, up, along; a body moves its "
             "section, elements their insertion):")))
         self.table = QtWidgets.QTableWidget(0, len(COLS))
-        self.table.setHorizontalHeaderLabels(COLS)
+        self.table.setHorizontalHeaderLabels(
+            [t + (" [%s]" % U.dim_unit() if i in (C_N, C_Z, C_S) else "")
+             for i, t in enumerate(COLS)])
         self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
@@ -450,7 +454,7 @@ class AssemblyDialog(QtWidgets.QDialog):
             mat = getattr(m, "Material", "") if P.is_part(m) else ""
             vol = float(getattr(m, "Volume", 0.0))
             mass = float(getattr(m, "Mass", 0.0))
-            vals = [m.Label, _kind(m), mat, _fmt(n), _fmt(z), _fmt(s),
+            vals = [m.Label, _kind(m), mat, U.fmt_dim(n), U.fmt_dim(z), U.fmt_dim(s),
                     "%.3f" % vol, "%.1f" % mass]
             for c, t in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(t)
@@ -475,7 +479,7 @@ class AssemblyDialog(QtWidgets.QDialog):
         out = []
         for r, m in enumerate(self._members):
             try:
-                vals = [float(self.table.item(r, c).text().replace(",", "."))
+                vals = [U.from_dim(float(self.table.item(r, c).text().replace(",", ".")))
                         for c in (C_N, C_Z, C_S)]
             except ValueError:
                 raise ValueError(m.Label)
@@ -485,7 +489,7 @@ class AssemblyDialog(QtWidgets.QDialog):
     def _commit_offsets(self):
         for m, (n, z, s) in self._offsets_from_table():
             on, oz, os_, rot = A.member_offsets(m)
-            if any(abs(a - b) > 1e-9 for a, b in ((n, on), (z, oz), (s, os_))):
+            if any(U.fmt_dim(a) != U.fmt_dim(b) for a, b in ((n, on), (z, oz), (s, os_))):
                 A.set_member_offsets(m, n, z, s, rot)
 
     def _act(self, fn):

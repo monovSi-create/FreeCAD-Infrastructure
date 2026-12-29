@@ -2,8 +2,7 @@
 # Infrastructure Workbench - Views/NewObjectDialogs.py
 #
 # The dialogs shown when an alignment or a profile is created: a NAME (the
-# object's Label) plus the choices that existed before (alignment type,
-# profile kind, initial elevation). A default name is proposed
+# object's Label) plus, for a profile, its kind and initial elevation. A default name is proposed
 # ("Alignment 2", "Profile 3", ...); an empty name falls back to it.
 
 from InfraI18n import tr as _tr
@@ -32,7 +31,7 @@ def _is_profile(o):
 
 
 class NewAlignmentDialog(QtWidgets.QDialog):
-    """Name and type of a new alignment."""
+    """Name of a new alignment."""
 
     def __init__(self, doc=None, parent=None):
         super().__init__(parent)
@@ -43,21 +42,14 @@ class NewAlignmentDialog(QtWidgets.QDialog):
         self.name = QtWidgets.QLineEdit(self._default)
         self.name.selectAll()
         form.addRow(_tr("Name"), self.name)
-        self.type = _combo()
-        self.type.addItems(["Alignment", "Structure"])
-        self.type.setToolTip(
-            _tr("Alignment - main road axis with independent stationing\n"
-            "Structure - secondary axis referenced to a parent Alignment"))
-        form.addRow(_tr("Axis type"), self.type)
         box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         box.accepted.connect(self.accept)
         box.rejected.connect(self.reject)
         form.addRow(box)
 
-    def values(self):
-        """(type, name)"""
-        return self.type.currentText(), (self.name.text().strip() or self._default)
+    def value(self):
+        return self.name.text().strip() or self._default
 
 
 class NewProfileDialog(QtWidgets.QDialog):
@@ -100,9 +92,9 @@ class NewProfileDialog(QtWidgets.QDialog):
 
 
 def ask_alignment(parent=None):
-    """(type, name) or None."""
+    """The name, or None."""
     dlg = NewAlignmentDialog(parent=parent)
-    return dlg.values() if dlg.exec_() == QtWidgets.QDialog.Accepted else None
+    return dlg.value() if dlg.exec_() == QtWidgets.QDialog.Accepted else None
 
 
 def ask_profile(alignment=None, with_elevation=False, parent=None):

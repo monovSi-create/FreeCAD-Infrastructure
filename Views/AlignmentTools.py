@@ -19,7 +19,7 @@ import FreeCAD as App
 
 from PySide2 import QtWidgets, QtCore
 from PySide2.QtCore import Qt
-from Views.Widgets import NumberSpin, LengthSpin
+from Views.Widgets import NumberSpin, LengthSpin, DimSpin
 
 MODE_WHOLE = "whole"
 MODE_AFTER = "after"
@@ -226,7 +226,7 @@ class OffsetDialog(QtWidgets.QDialog):
         self._side.addItems(["Right of the direction of travel",
                              "Left of the direction of travel"])
         form.addRow(_tr("Side"), self._side)
-        self._dist = LengthSpin()
+        self._dist = DimSpin()
         self._dist.setRange(0.0, 100000.0)
         self._dist.setDecimals(3)
         self._dist.setValue(5.0)

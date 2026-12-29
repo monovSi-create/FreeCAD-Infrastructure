@@ -26,7 +26,7 @@ def check(cond, msg):
 
 
 doc = App.newDocument("SpaceSmoke")
-ax = make_infra_alignment("Ax", "Alignment")
+ax = make_infra_alignment("Ax")
 ax.Points = [Vector(0, 0, 0), Vector(200, 0, 0)]
 doc.recompute()
 

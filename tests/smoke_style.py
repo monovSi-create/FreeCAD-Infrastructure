@@ -34,7 +34,7 @@ def check(cond, msg):
 
 
 doc = App.newDocument("StyleSmoke")
-ax = make_infra_alignment("Ax", "Alignment")
+ax = make_infra_alignment("Ax")
 ax.Points = [Vector(0, 0, 0), Vector(250, 0, 0)]
 doc.recompute()
 
@@ -46,10 +46,6 @@ check(st["LineWidth"] == 2.5, "default LineWidth")
 check(st["MajorStep"] == 100.0 and st["MinorStep"] == 20.0, "default steps")
 check(st["LineStyle"] == "Solid", "default LineStyle")
 check(st["LabelFormat"] == DEFAULTS["LabelFormat"], "default LabelFormat")
-
-struct = make_infra_alignment("St", "Structure")
-check(abs(read_style(struct)["LineColor"][2] - 1.0) < 1e-6,
-      "Structure default colour is blue")
 
 print("[2] save / reopen keeps the style")
 ax.LineWidth = 4.0
@@ -77,13 +73,39 @@ print("[3] migration of an object without style properties")
 legacy = doc2.addObject("Part::FeaturePython", "Legacy")
 from InfraAlignment.InfraAlignmentFeature import InfraAlignmentFeature
 legacy.addProperty("App::PropertyVectorList", "Points", "InfraAlignment", "")
-legacy.addProperty("App::PropertyEnumeration", "AlignmentType", "InfraAlignment", "")
-legacy.AlignmentType = ["Alignment", "Structure"]
 check("LineWidth" not in legacy.PropertiesList, "legacy has no style yet")
 check(read_style(legacy)["LineWidth"] == 2.5, "read_style falls back on legacy")
 check(ensure_style_properties(legacy) is True, "ensure adds properties")
 check(ensure_style_properties(legacy) is False, "ensure is idempotent")
 
+from CoordinateManager.CoordinateManager import CoordinateManager
+print("[3b] an old 'Structure' axis loses its type when the document is opened")
+App.newDocument("Old")
+old = make_infra_alignment("Old")
+old.Points = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
+old.addProperty("App::PropertyEnumeration", "AlignmentType", "InfraAlignment", "")
+old.AlignmentType = ["Alignment", "Structure"]
+old.AlignmentType = "Structure"
+for t, n in (("App::PropertyLink", "ParentAlignment"), ("App::PropertyFloat", "StationStart"),
+             ("App::PropertyFloat", "StationEnd"), ("App::PropertyFloat", "Offset")):
+    old.addProperty(t, n, "Structure", "")
+old.StationStart = 500.0
+old.LineColor = (0.0, 0.5, 1.0)
+old_name = old.Name
+path_old = os.path.join(tempfile.gettempdir(), "infra_old_type_smoke.FCStd")
+old.Document.saveAs(path_old)
+App.closeDocument(old.Document.Name)
+doc3 = App.openDocument(path_old)
+old = doc3.getObject(old_name)
+left = [n for n in ("AlignmentType", "ParentAlignment", "StationStart", "StationEnd", "Offset")
+        if n in old.PropertiesList]
+check(left == [], "old properties left: %r" % left)
+check(old.StartStation == 500.0, "StartStation from StationStart: %r" % old.StartStation)
+check(abs(old.LineColor[2] - 1.0) < 1e-3, "colour kept")
+check(abs(CoordinateManager(old).start_station() - 500.0) < 1e-9, "stations start at 500")
+
+App.closeDocument(doc3.Name)
+App.setActiveDocument(doc2.Name)
 print("[4] station_positions")
 p = station_positions(0.0, 250.0, 100.0, 20.0, True, False)
 check([s for s, m in p] == [0.0, 100.0, 200.0], "major only: %r" % p)
@@ -113,7 +135,7 @@ check(DEFAULTS["ShowEndMarks"] is True and "{pk}" in DEFAULTS["StartText"] and D
 check(format_station("{name}: {pk}+{rest:05.2f}", 150.0, "Main") == "Main: 1+50.00", "{name} field")
 check(format_station("{nope}", 150.0, "Main") == "PK 1+50.00", "broken template falls back")
 doc3 = App.newDocument("EndMarks")
-ax = make_infra_alignment("Ax3", "Alignment")
+ax = make_infra_alignment("Ax3")
 ax.Points = [Vector(0, 0, 0), Vector(250, 0, 0)]
 doc3.recompute()
 st = read_style(ax)

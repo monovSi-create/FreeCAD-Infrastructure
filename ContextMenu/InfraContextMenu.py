@@ -88,42 +88,28 @@ def build_context_menu(menu, selection):
 
 def _build_alignment_menu(menu, obj):
     """Context menu for InfraAlignment objects."""
-    atype = getattr(obj, "AlignmentType", "Route")
-
     # Header (disabled label showing object info)
     _add_header(menu, "%s: %s  (%.1f m)" % (
-        atype, obj.Label, float(obj.TotalLength)
+        _tr("Alignment"), obj.Label, float(obj.TotalLength)
     ))
     menu.addSeparator()
 
     # --- View actions ---
-    if atype in ("Alignment", "Route"):  # "Route" = legacy alias
-        _add_action(
-            menu, _tr("Open Plan View"),
-            _tr("Open Plan View for this alignment"),
-            lambda: _open_layout_for(obj, "plan")
-        )
-        _add_action(
-            menu, _tr("Open Profile View"),
-            _tr("Open Profile View for this alignment"),
-            lambda: _open_layout_for(obj, "profile")
-        )
-        _add_action(
-            menu, _tr("Engineering Layout  (Plan + Profile + Section)"),
-            _tr("Open Plan, Profile and Section views"),
-            lambda: _open_engineering_for(obj)
-        )
-    else:
-        _add_action(
-            menu, _tr("Open Plan View"),
-            _tr("Show this structure axis in Plan View"),
-            lambda: _open_layout_for(obj, "plan")
-        )
-        _add_action(
-            menu, _tr("Open Section View"),
-            _tr("Open Section View for this structure"),
-            lambda: _open_layout_for(obj, "section")
-        )
+    _add_action(
+        menu, _tr("Open Plan View"),
+        _tr("Open Plan View for this alignment"),
+        lambda: _open_layout_for(obj, "plan")
+    )
+    _add_action(
+        menu, _tr("Open Profile View"),
+        _tr("Open Profile View for this alignment"),
+        lambda: _open_layout_for(obj, "profile")
+    )
+    _add_action(
+        menu, _tr("Engineering Layout  (Plan + Profile + Section)"),
+        _tr("Open Plan, Profile and Section views"),
+        lambda: _open_engineering_for(obj)
+    )
 
     menu.addSeparator()
 

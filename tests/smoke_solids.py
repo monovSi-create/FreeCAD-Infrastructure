@@ -37,7 +37,7 @@ def close(a, b, tol=1e-3):
 
 
 doc = App.newDocument("SolidSmoke")
-ax = make_infra_alignment("Ax", "Alignment")
+ax = make_infra_alignment("Ax")
 ax.Points = [Vector(0, 0, 0), Vector(500, 0, 0)]
 ax.StartStation = 1000.0
 doc.recompute()
@@ -114,7 +114,7 @@ check(close(zs[0], 10.0, 0.01) and close(zs[-1], 14.0, 0.01), "profile array fol
 c = [s for s in arr_p.Shape.Solids if abs(s.BoundBox.Center.x - 100.0) < 0.5][0]
 check(close(c.BoundBox.ZMin, 12.0, 0.01), "z at x=100 is 12 (%.3f)" % c.BoundBox.ZMin)
 # a copy turns with a curved axis
-ax2 = make_infra_alignment("Ax2", "Alignment")
+ax2 = make_infra_alignment("Ax2")
 ax2.Points = [Vector(0, 0, 0), Vector(100, 0, 0), Vector(100, 100, 0)]
 ax2.CurveParams = json.dumps({"1": {"type": "Arc", "radius": 30.0}})
 doc.recompute()

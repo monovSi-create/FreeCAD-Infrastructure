@@ -15,6 +15,7 @@
 
 from InfraI18n import tr as _tr
 from InfraI18n import combo as _combo
+import InfraUnits as U
 import json
 
 import FreeCAD as App
@@ -25,7 +26,8 @@ from InfraBlocks import Blocks as B
 from InfraParts import Parts as P
 from InfraSolids import PathFrames as PF
 from InfraSolids import SectionTemplate as ST
-from Views.Widgets import NumberSpin, LengthSpin
+from InfraSolids import DimUI as DU
+from Views.Widgets import NumberSpin, LengthSpin, DimSpin
 from Views.BlockDialogs import (material_combo, ParamTable, apply_param_changes,
                                 _buttons, _fmt, _main)
 
@@ -40,6 +42,13 @@ def _len(value, lo=-1e9, hi=1e9):
     sp = LengthSpin()
     sp.setRange(lo, hi)
     sp.setDecimals(3)
+    sp.setValue(value)
+    return sp
+
+
+def _dim(value, lo=-1e9, hi=1e9):
+    sp = DimSpin()
+    sp.setRange(lo, hi)
     sp.setValue(value)
     return sp
 
@@ -114,18 +123,24 @@ class TemplateParamTable(QtWidgets.QTableWidget):
         self._rows = []
         self.itemChanged.connect(self._on_item)
 
-    def set_params(self, params, overrides):
-        """params = [(name, template value)]."""
+    def set_params(self, params, overrides, kinds=None):
+        """params = [(name, template value)]; kinds = DimUI.param_kinds (a
+        length is shown in mm)."""
         self.blockSignals(True)
         self.setRowCount(0)
         self._rows = list(params)
+        kinds = kinds or {}
+        self._k = {n: DU.number(1.0, kinds.get(n, DU.LEN)) for n, _v in params}
         for r, (name, val) in enumerate(params):
             self.insertRow(r)
             a = QtWidgets.QTableWidgetItem(name)
             a.setFlags(QtCore.Qt.ItemIsEnabled)
-            b = QtWidgets.QTableWidgetItem(_fmt(val))
+            k = self._k[name]
+            if kinds.get(name, DU.LEN) == DU.LEN:
+                a.setText("%s, %s" % (name, DU.unit()))
+            b = QtWidgets.QTableWidgetItem(_fmt(float("%.10g" % (val * k))))
             b.setFlags(QtCore.Qt.ItemIsEnabled)
-            c = QtWidgets.QTableWidgetItem(_fmt(float(overrides.get(name, val))))
+            c = QtWidgets.QTableWidgetItem(_fmt(float("%.10g" % (float(overrides.get(name, val)) * k))))
             d = QtWidgets.QTableWidgetItem()
             d.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsUserCheckable)
             d.setCheckState(QtCore.Qt.Checked if name in overrides else QtCore.Qt.Unchecked)
@@ -139,7 +154,8 @@ class TemplateParamTable(QtWidgets.QTableWidget):
         if item.column() == 2:
             self.item(r, 3).setCheckState(QtCore.Qt.Checked)
         elif item.column() == 3 and item.checkState() != QtCore.Qt.Checked:
-            self.item(r, 2).setText(_fmt(self._rows[r][1]))
+            name, val = self._rows[r]
+            self.item(r, 2).setText(_fmt(float("%.10g" % (val * self._k[name]))))
         self.blockSignals(False)
 
     def overrides(self):
@@ -148,7 +164,7 @@ class TemplateParamTable(QtWidgets.QTableWidget):
         for r, (name, _v) in enumerate(self._rows):
             if self.item(r, 3).checkState() == QtCore.Qt.Checked:
                 try:
-                    out[name] = float(self.item(r, 2).text().strip().replace(",", "."))
+                    out[name] = float(self.item(r, 2).text().strip().replace(",", ".")) / self._k[name]
                 except ValueError:
                     raise ValueError(name)
         return out
@@ -246,7 +262,7 @@ class NewPartDialog(QtWidgets.QDialog):
             val = v.get("value") if isinstance(v, dict) else v
             if isinstance(val, (int, float)) and not isinstance(val, bool):
                 params.append((name, float(val)))
-        self.params.set_params(params, {})
+        self.params.set_params(params, {}, DU.param_kinds(asm))
 
     def _fill_range(self, *_):
         if not self.profs:
@@ -338,7 +354,8 @@ class PartDialog(QtWidgets.QDialog):
                       ("  (template <b>%s</b>)" % tpl.Label) if tpl else "")))
 
         self.params = TemplateParamTable()
-        self.params.set_params(P.template_params(base), P.base_overrides(part))
+        self.params.set_params(P.template_params(base), P.base_overrides(part),
+                               DU.param_kinds(P.SF.assembly_of(base)))
         self.params.setMinimumHeight(110)
         if self.params.rowCount():
             lay.addWidget(QtWidgets.QLabel(
@@ -363,7 +380,7 @@ class PartDialog(QtWidgets.QDialog):
             bf.addRow(row)
             self.step = _len(float(base.Step), 0.25, 1000.0)
             bf.addRow(_tr("Section spacing"), self.step)
-            self.off_n, self.off_z = _len(float(base.OffsetN)), _len(float(base.OffsetZ))
+            self.off_n, self.off_z = _dim(float(base.OffsetN)), _dim(float(base.OffsetZ))
             self.off_n.setToolTip(_tr("Insertion of the body in the section: across (+ right)"))
             self.off_z.setToolTip(_tr("Insertion of the body in the section: up"))
             bf.addRow(_tr("Offset across (+ right)"), self.off_n)
@@ -399,7 +416,7 @@ class PartDialog(QtWidgets.QDialog):
         for f in part.Features:
             r = self.elems.rowCount()
             self.elems.insertRow(r)
-            where = ("every %s m, %s - %s" % (_fmt(float(f.Spacing)), _fmt(float(f.FromStation)),
+            where = ("every %s, %s - %s m" % (U.fmt_dim(float(f.Spacing), suffix=True), _fmt(float(f.FromStation)),
                                               _fmt(float(f.ToStation)))
                      if f.Placing == "Spacing" else "at %s" % f.Stations)
             if f.Anchor:
@@ -531,7 +548,7 @@ class ElementDialog(QtWidgets.QDialog):
         self.placing.addItems(["Spacing", "Stations"])
         pf.addRow(_tr("Placing"), self.placing)
         a, b = P.part_range(part)
-        self.spacing = _len(5.0, 0.01, 1e6)
+        self.spacing = _dim(5.0, 0.001, 1e6)
         pf.addRow(_tr("Spacing"), self.spacing)
         self.s_from, self.s_to = _len(a), _len(b)
         row = QtWidgets.QHBoxLayout()
@@ -542,7 +559,7 @@ class ElementDialog(QtWidgets.QDialog):
         self.stations = QtWidgets.QLineEdit()
         self.stations.setPlaceholderText(_tr("e.g. 25; 40,5; 60"))
         pf.addRow(_tr("Stations"), self.stations)
-        self.off_s = _len(0.0)
+        self.off_s = _dim(0.0)
         pf.addRow(_tr("Shift along"), self.off_s)
         right.addWidget(pl_box)
 
@@ -556,7 +573,7 @@ class ElementDialog(QtWidgets.QDialog):
         self.anchor.setToolTip(_tr("Template point the elements hang on: they follow it "
                                "when the template parameters change"))
         inf.addRow(_tr("Hang on point"), self.anchor)
-        self.off_n, self.off_z = _len(0.0), _len(0.0)
+        self.off_n, self.off_z = _dim(0.0), _dim(0.0)
         inf.addRow(_tr("Offset across (+ right)"), self.off_n)
         inf.addRow(_tr("Offset up"), self.off_z)
         self.facing = _combo()

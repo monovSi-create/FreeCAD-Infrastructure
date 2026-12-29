@@ -26,7 +26,7 @@ from InfraI18n import combo as _combo
 from PySide2 import QtWidgets, QtCore
 from PySide2.QtCore import Qt
 
-from Views.Widgets import LengthSpin
+from Views.Widgets import LengthSpin, DimSpin
 from CrossSection import SectionModel as M
 from CrossSection import SectionTools as T
 from InfraSolids import Body as B
@@ -129,7 +129,7 @@ class CreateBodyDialog(QtWidgets.QDialog):
 
         row = QtWidgets.QHBoxLayout()
         row.addWidget(QtWidgets.QLabel(_tr("Offset of the axis (+ right, - left):")))
-        self.offset = LengthSpin()
+        self.offset = DimSpin()
         self.offset.setDecimals(3)
         self.offset.setRange(-1e5, 1e5)
         self.offset.setValue(0.0)

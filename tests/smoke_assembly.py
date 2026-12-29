@@ -97,7 +97,7 @@ from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
 from InfraProfile.ProfileFeature import make_profile
 from InfraSolids.SolidFeatures import make_profile_solid
 doc = App.newDocument("AsmSmoke")
-ax = make_infra_alignment("Ax", "Alignment")
+ax = make_infra_alignment("Ax")
 ax.Points = [Vector(0, 0, 0), Vector(400, 0, 0)]
 doc.recompute()
 prof = make_profile(ax, "P")

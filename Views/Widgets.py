@@ -84,3 +84,39 @@ class LengthSpin(NumberSpin):
             super().setSuffix(" " + self._unit)
         else:
             super().setSuffix(text)
+
+
+class DimSpin(NumberSpin):
+    """A DIMENSION input (offsets, widths, thicknesses, spacing): metres for
+    the program, millimetres (feet in an imperial document) on screen."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        import InfraUnits as U
+        self._k = U.dim_factor()
+        self._unit = U.dim_unit()
+        self._dec = U.dim_decimals()
+        super().setDecimals(self._dec)
+        super().setSuffix(" " + self._unit)
+
+    def setDecimals(self, _n):
+        # callers think in metres; the shown unit decides
+        super().setDecimals(self._dec)
+
+    def setRange(self, lo, hi):
+        super().setRange(lo * self._k, hi * self._k)
+
+    def setValue(self, v):
+        super().setValue(v * self._k)
+
+    def value(self):
+        return super().value() / self._k
+
+    def setSingleStep(self, v):
+        super().setSingleStep(v * self._k)
+
+    def setSuffix(self, text):
+        if text.strip() in ("m", "mm", "ft", chr(1084)):
+            super().setSuffix(" " + self._unit)
+        else:
+            super().setSuffix(text)

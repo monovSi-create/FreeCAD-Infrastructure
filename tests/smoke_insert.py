@@ -10,7 +10,7 @@ app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
 from InfraBlocks import Blocks as B, Insertion as INS
 doc = App.newDocument("T")
-ax = make_infra_alignment("A","Alignment"); ax.Points=[App.Vector(0,0,0),App.Vector(100,0,0),App.Vector(100,100,0)]; doc.recompute()
+ax = make_infra_alignment("A"); ax.Points=[App.Vector(0,0,0),App.Vector(100,0,0),App.Vector(100,100,0)]; doc.recompute()
 cyl = doc.addObject("Part::Cylinder","C"); cyl.Radius, cyl.Height = 50,500
 B.make_block(cyl,"Post",unit="mm"); doc.recompute()
 bad=[]
@@ -44,7 +44,7 @@ sess.on_click(); doc.recompute()
 chk(len(doc.Objects)>n0, "click inserts")
 sess.focus_field(0)
 chk(sess.detached, "typing detaches")
-sess.edits[0].setText("0+20"); sess.edits[1].setText("2"); sess.edits[2].setText("1.5")
+sess.edits[0].setText("0+20"); sess.edits[1].setText("2000"); sess.edits[2].setText("1.5")
 ev = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier)
 for i in range(3):
     sess.on_field_key(sess.edits[i], ev)
@@ -62,7 +62,7 @@ orig = INS.place(cyl, doc, ax, INS.AXIS, 30.0, 1.0, 0.5); doc.recompute()
 sm = pv.start_place_block(cyl, ax, doc, source=orig, copy=False)
 chk(abs(sm.vals[0] - 30.0) < 1e-6 and abs(sm.vals[1] - 1.0) < 1e-3, "move starts at the instance: %s" % sm.vals)
 sm.focus_field(0)
-for i, t in enumerate(("0+60", "-2", "4")):
+for i, t in enumerate(("0+60", "-2000", "4")):
     sm.edits[i].setText(t); sm.on_field_key(sm.edits[i], ev)
 doc.recompute()
 d = INS.data_of(orig)
@@ -70,7 +70,7 @@ chk(d and abs(d["s"] - 60) < 1e-6 and abs(d["n"] + 2) < 1e-6 and abs(orig.Placem
 n1 = len([o for o in doc.Objects if getattr(getattr(o, "Proxy", None), "PROXY_TYPE", "") == "InfraBlockInstance"])
 sc = pv.start_place_block(cyl, ax, doc, source=orig, copy=True)
 sc.focus_field(0)
-for i, t in enumerate(("0+80", "1", "2")):
+for i, t in enumerate(("0+80", "1000", "2")):
     sc.edits[i].setText(t); sc.on_field_key(sc.edits[i], ev)
 doc.recompute()
 n2 = len([o for o in doc.Objects if getattr(getattr(o, "Proxy", None), "PROXY_TYPE", "") == "InfraBlockInstance"])

@@ -17,6 +17,7 @@ from PySide2.QtCore import Qt, QPointF, QRectF
 from PySide2.QtGui import QColor, QPen, QBrush, QPainterPath, QFont
 
 from InfraSolids import Graph as G
+from InfraSolids import DimUI as DU
 from InfraSolids import PyNode as PY
 from Views import NodeHelp as NH
 
@@ -35,7 +36,8 @@ COLOR_HEAD = {
     "polar": QColor(60, 105, 170), "between": QColor(60, 105, 170),
     "to_level": QColor(60, 105, 170), "meet": QColor(60, 105, 170),
     "coords": QColor(125, 120, 80), "shape": QColor(150, 80, 110), "group": QColor(110, 75, 160),
-    "ring": QColor(150, 80, 110), "layout": QColor(175, 85, 30),
+    "ring": QColor(150, 80, 110), "rect": QColor(150, 80, 110),
+    "circle": QColor(150, 80, 110), "layout": QColor(175, 85, 30),
     "target": QColor(135, 100, 55), "to_surface": QColor(135, 100, 55),
     "element": QColor(55, 90, 90),
     "compare": QColor(150, 110, 60), "logic": QColor(150, 110, 60), "not": QColor(150, 110, 60),
@@ -240,9 +242,11 @@ class NodeView(QtWidgets.QGraphicsView):
             wired = {}
             for w in graph.get("wires", []):
                 wired.setdefault(w[2], set()).add(w[3])
+            known = DU.names(asm)
             for node in graph.get("nodes", []):
                 ins, outs = G.ports(asm, node, scope)
-                item = NodeItem(self, node, self._title(asm, node), self._subtitle(node),
+                shown = DU.shown_node(asm, scope, node, ins, wired.get(node["id"], set()), known)
+                item = NodeItem(self, shown, self._title(asm, node), self._subtitle(shown),
                                 ins, outs, wired.get(node["id"], set()), errors.get(node["id"]))
                 self._scene.addItem(item)
                 item.setSelected(node["id"] in selected)
@@ -341,7 +345,7 @@ class NodeView(QtWidgets.QGraphicsView):
             values = node.get("values", {})
             return "length %s, step %s" % (_value_text(values.get("length", 0)),
                                            _value_text(values.get("step", 0)))
-        if t in ("shape", "ring"):
+        if t in ("shape", "ring", "rect", "circle"):
             kind, fill = G.field(node, "kind"), G.field(node, "fill")
             return "%s %s" % (kind, fill)
         if t == "group":

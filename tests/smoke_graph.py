@@ -202,7 +202,7 @@ from InfraSolids import SolidFeatures as SF
 from FreeCAD import Vector
 
 doc = App.newDocument("smoke_graph")
-axis = make_infra_alignment(name="InfraAlignment", alignment_type="Alignment")
+axis = make_infra_alignment(name="InfraAlignment")
 axis.Points = [Vector(0, 0, 0), Vector(20, 0, 0)]
 doc.recompute()
 prof = make_profile(axis, name="Profile")
@@ -245,6 +245,7 @@ from InfraSolids import SectionTemplate as STW
 doc = App.newDocument("GraphUI")
 tpl = STW.make_template(doc, label="Ui")
 d = NodeDesigner(tpl)
+d.set_mode(MODE_NODES)
 a = d.add_node("point")
 b = d.add_node("point")
 d.on_connect(a, "p", b, "from")
@@ -377,7 +378,7 @@ from InfraAlignment.InfraAlignmentFeature import make_infra_alignment
 from InfraProfile.ProfileFeature import make_profile
 from InfraSolids.SolidFeatures import make_profile_solid
 doc = App.newDocument("Layouts")
-ax = make_infra_alignment("A", "Alignment")
+ax = make_infra_alignment("A")
 ax.Points = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
 ax.StartStation = 100.0
 doc.recompute()
@@ -425,6 +426,7 @@ App.closeDocument(doc.Name)
 
 doc = App.newDocument("LayoutUI")
 d = NodeDesigner(STW.make_template(doc, label="Ring"))
+d.set_mode(MODE_NODES)
 d.resize(1400, 800)
 d.show()
 d.push(GE.example_tunnel())
@@ -482,7 +484,7 @@ for builder in (GE.example_road, GE.example_bridge):
     check(not bad, "%s at the parameter limits" % builder.__name__)
 
 doc = App.newDocument("Targets")
-ax = make_infra_alignment("A", "Alignment")
+ax = make_infra_alignment("A")
 ax.Points = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
 doc.recompute()
 prof = make_profile(ax, "P")
@@ -571,7 +573,7 @@ check(abs(box.ZMin + 4.0) < 0.05 and box.YMax > 9.0, "fill slopes follow the gro
 # a profile and an alignment as targets
 low = make_profile(ax, "Low")
 low.PVIPoints = [App.Vector(0, -5, 0), App.Vector(100, -7, 0)]
-side = make_infra_alignment("Side", "Alignment")
+side = make_infra_alignment("Side")
 side.Points = [App.Vector(0, -6, 0), App.Vector(100, -6, 0)]     # 6 m to the right
 doc.recompute()
 t = GE.new_template()
@@ -593,6 +595,7 @@ check(abs(bb.ZMin + 7.0) < 0.01 and abs(bb.YMin + 6.0) < 0.01,
 
 mesh = ground_mesh(-2.0, -12.0, "Slope")
 d = NodeDesigner(STW.make_template(doc, label="UiT"))
+d.set_mode(MODE_NODES)
 d.resize(1400, 800)
 d.show()
 d.push(GE.example_road())
@@ -695,7 +698,7 @@ check([p[1] for p in L.positions(r["elements"][0]["layout"], 0.0, 8.0)] == [1, 3
       "rows every 2 m")
 
 doc = App.newDocument("Elements")
-ax = make_infra_alignment("A", "Alignment")
+ax = make_infra_alignment("A")
 ax.Points = [App.Vector(0, 0, 0), App.Vector(100, 0, 0)]
 doc.recompute()
 prof = make_profile(ax, "P")
@@ -767,6 +770,7 @@ check(len([i for i in json.loads(so.ShapeInfo) if i["kind"] == "Element"]) == 16
       "save + reopen")
 
 d = NodeDesigner(STW.make_template(doc, label="UiE"))
+d.set_mode(MODE_NODES)
 d.resize(1400, 800)
 d.show()
 d.load_example("example_anchors")
@@ -992,10 +996,19 @@ print("[18] the designer: logic, loops, Python")
 from Views import NodeDesigner as NDM
 doc = App.newDocument("UiLoops")
 d = NDM.NodeDesigner(STW.make_template(doc, label="UiL"))
+d.set_mode(MODE_NODES)
 d.resize(1400, 800)
 d.show()
 settle()
-menu_types = [t_ for _title, types in NDM.ADD_MENU for t_ in types]
+listed = [t_ for _g, sections in NDM.ADD_MENU for _s, types in sections for t_ in types]
+listed += list(NDM.EXTRA_MENU)
+menu_types = []
+for t_ in listed:
+    fam = GE.family_of(t_)
+    menu_types += [m for m, _l in fam[1]] if fam else [t_]
+hidden = {"group", "group_in", "group_out", "rules", "sketch"}
+check(set(G.NODE_TYPES) - hidden == set(menu_types),
+      "every node is in the Add menu %s" % sorted(set(G.NODE_TYPES) - hidden - set(menu_types)))
 new_types = ["compare", "logic", "not", "in_range", "select", "loop_range", "loop_while",
              "loop_points", "filter", "filter_points", "reduce", "python"]
 check(all(t_ in menu_types for t_ in new_types), "the new nodes are in the Add menu")
@@ -1046,6 +1059,7 @@ check(not missing, "every node, input and output has a description %s" % missing
 
 doc = App.newDocument("UiTips")
 d = NDM.NodeDesigner(STW.make_template(doc, label="UiT"))
+d.set_mode(MODE_NODES)
 d.resize(1400, 800)
 d.show()
 settle()
@@ -1085,6 +1099,64 @@ check("boom &lt;b&gt;" in bad and "A &lt;x&gt;" in bad, "names and errors are es
 d.dirty = False
 d.close()
 App.closeDocument(doc.Name)
+
+print("[20] modes of a node, rectangle and circle, the built wall")
+size = lambda sh: abs(AS.polygon_area(sh["points"]))
+m = GE.new_template()
+m, o = GE.add_node(m, None, "point", fields={"name": "O"})
+m, q = GE.add_node(m, None, "point", values={"dn": 2.0})
+m = GE.connect(m, None, o, "p", q, "from")
+m = GE.set_mode(m, None, q, "polar")
+node = G.node_by_id(m["graph"], q)
+check(node["type"] == "polar" and node["fields"]["name"] != "O" and
+      G.wire_into(m["graph"], q, "from") is not None, "offset -> angle keeps the wire and name")
+m = GE.set_mode(m, None, q, "between")
+check(G.wire_into(m["graph"], q, "from") is None, "a wire that no longer fits is dropped")
+try:
+    GE.set_mode(m, None, q, "math")
+    check(False, "a mode of another family")
+except GE.EditError:
+    check(True, "a mode of another family is refused")
+m = GE.new_template()
+m, _r = GE.add_node(m, None, "rect", values={"width": 2.0, "height": 1.0},
+                    fields={"name": "R", "anchor": "bottom right"})
+m, _c = GE.add_node(m, None, "circle", values={"r": 1.0}, fields={"name": "C", "kind": "Shell"})
+r = AS.evaluate(m, {"s": 0.0, "grade": 0.0, "z": 0.0})
+by = {x["name"]: x for x in r["shapes"]}
+check(not r["errors"] and close(size(by["R"]), 2.0) and
+      close(min(p_[0] for p_ in by["R"]["points"]), -2.0), "rectangle %s" % r["errors"])
+check(by["C"]["kind"] == "Shell" and close(size(by["C"]), 3.14159, 0.02), "circle")
+
+wall = GE.example_wall()
+r = AS.evaluate(wall, {"s": 0.0, "grade": 0.0, "z": 0.0})
+check(not r["errors"] and not AS.check_result(r), "wall: %s %s" % (r["errors"], AS.check_result(r)))
+by = {x["name"]: x for x in r["shapes"]}
+for n_ in ("Facing1", "Facing5", "Backfill5", "Grid5", "Drain3", "Pad", "Coping", "Pipe", "Retained"):
+    check(n_ in by, "wall has " + n_)
+# ground at the wall top, 1:1 cut: from (4, 0) to (7, 3); staircase back face 4.0 .. 4.4
+check(close(size(by["Retained"]), 0.5 * 3.0 * 3.0 - 0.6 * (0.1 + 0.2 + 0.3 + 0.4), 1e-3),
+      "retained fill %s" % size(by["Retained"]))
+check(not AS.evaluate(wall, {}, {"layers": 1, "drain_layers": 0})["errors"], "one course")
+
+doc = App.newDocument("wall_built")
+axis = make_infra_alignment("WallAxis")
+axis.Points = [Vector(0, 0, 0), Vector(20, 0, 0)]
+doc.recompute()
+prof = make_profile(axis, name="WallProfile")
+prof.PVIPoints = [Vector(0, 0, 0), Vector(20, 0, 0)]
+doc.recompute()
+tpl2 = ST.make_template(doc, assembly=wall, label="Wall2")
+solid2 = SF.make_profile_solid(prof, [], step=5.0)
+solid2.Template = tpl2
+doc.recompute()
+check(tpl2.Problems == "none" and not solid2.BuildProblems, "build: %s %s"
+      % (tpl2.Problems, solid2.BuildProblems))
+info = json.loads(solid2.ShapeInfo)
+print("   solids:", sorted({i["name"] for i in info}))
+face = [i for i in info if i["name"] == "Facing1"]
+check(face and abs(sum(i["volume"] for i in face) - 0.2 * 0.6 * 20 * (1.49 / 1.5)) < 0.05,
+      "facing volume %s (%d pieces)" % (sum(i["volume"] for i in face), len(face)))
+check(solid2.Shape.isValid(), "valid shape")
 
 print()
 if failures:

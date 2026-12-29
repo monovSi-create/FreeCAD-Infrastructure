@@ -40,24 +40,37 @@ from InfraSolids import TemplateEdit as TE
 from Views.NodeCanvas import NodeView
 from InfraSolids import PyNode as PY
 from Views.TemplateDesigner import TemplateCanvas, _Scene, _fill_color, _fmt, _parse
-from Views.Widgets import NumberSpin, guard_delete_keys
+from InfraSolids import DimUI as DU
+import InfraUnits as IU
+from Views.Widgets import NumberSpin, guard_delete_keys, DimSpin
+from Views.SketchEditor import SketchEditor
+from InfraSolids import Sketch as SK
 
-MODE_NODES, MODE_TEST = "nodes", "test"
+MODE_DRAW, MODE_NODES, MODE_TEST = "draw", "nodes", "test"
+TABS = (MODE_DRAW, MODE_NODES, MODE_TEST)
 _PX = 9.0
 _open = {}
 
+# The Add menu: three groups, each split by what it works with. A node of a
+# family (GraphEdit.FAMILIES) stands for all its modes.
 ADD_MENU = (
-    ("Inputs", ("number", "param", "context", "index", "target")),
-    ("Geometry", ("point", "polar", "between", "to_level", "meet", "to_surface", "coords")),
-    ("Logic", ("math", "compare", "logic", "not", "in_range", "switch", "switch_point", "select")),
-    ("Loops", ("loop_range", "loop_while", "loop_points", "filter", "filter_points", "reduce")),
-    ("Code", ("python",)),
-    ("Result", ("shape", "ring")),
-    ("Along the axis", ("layout",)),
-    ("Lists", ("points_row", "points_arc", "points_formula", "points_xy", "series", "map",
-               "move", "join", "item", "count")),
-    ("Blocks", ("element",)),
+    ("Creation", (
+        ("Values", ("number", "param", "series", "context", "target")),
+        ("Points", ("point", "meet", "to_surface", "points_row", "points_formula")),
+        ("Figures", ("shape", "rect", "circle", "ring")),
+        ("Along the axis", ("layout", "element")),
+    )),
+    ("Editing", (
+        ("Points", ("move",)),
+        ("Values and lists", ("math", "compare", "switch", "join", "filter")),
+    )),
+    ("Get information", (
+        ("Points", ("coords",)),
+        ("Lists", ("item", "count", "reduce")),
+        ("Repeat", ("index",)),
+    )),
 )
+EXTRA_MENU = ("python",)        # for advanced users, below the groups
 DEMO_BLOCK = "Demo bolt"
 
 # tooltips of the formula fields, by node type
@@ -70,7 +83,7 @@ FORMULA_TIPS = {
 }
 LOOP_TITLES = (("Repeat N times", "count"), ("For each item of a list", "each"),
                ("Repeat while an output is true", "while"))
-EXAMPLES = (("Reinforced soil wall", "example_mse_wall"),
+EXAMPLES = (("Reinforced soil wall", "example_wall"),
             ("Tunnel with segmental lining", "example_tunnel"),
             ("Concrete girder bridge", "example_bridge"),
             ("Road on terrain", "example_road"),
@@ -151,7 +164,15 @@ def library_folder():
 
 
 class GeometryCanvas(TemplateCanvas):
-    pass
+    mm_template = True
+
+    def mouseDoubleClickEvent(self, event):
+        d = self._designer
+        if event.button() == Qt.LeftButton and d.mode == MODE_DRAW \
+                and d.sketch.double_click(event.pos()):
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
 
 class LayoutStrip(QtWidgets.QWidget):
@@ -323,6 +344,11 @@ class NodeDesigner(QtWidgets.QWidget):
         self._undo, self._redo = [], []
         self.dirty = False
         self.mode = MODE_NODES
+        self._back = MODE_NODES         # where Tab returns to from the test
+        self.sketch = SketchEditor(self)
+        self.target_lines = {}          # test: target -> drawn ground [(n, z)]
+        self.ground_draw = None         # test: target whose line is being drawn
+        self._target_drag = None
         self.scope = []                 # stack of group names being edited
         self.draw_points = False
         self.selected = []              # node ids
@@ -346,7 +372,13 @@ class NodeDesigner(QtWidgets.QWidget):
         self._timer.timeout.connect(self.refresh)
         self.setWindowTitle(_tr("Template: %s") % template.Label)
         self._build_ui()
+        self._tabs.setCurrentIndex(TABS.index(self.mode))
         self.refresh()
+        # drawing is the main way: a new or a drawn template opens there
+        if not SK.is_empty(self.asm.get("sketch")) or not self.asm["graph"]["nodes"]:
+            self.set_mode(MODE_DRAW)
+        else:
+            self._sketch_bar.setVisible(False)
         QtCore.QTimer.singleShot(60, self.fit_all)
         if converted:
             self.set_status(_tr("This rule template is shown as nodes. It is rewritten only when you press Save."))
@@ -363,10 +395,11 @@ class NodeDesigner(QtWidgets.QWidget):
 
         top = QtWidgets.QHBoxLayout()
         self._tabs = QtWidgets.QTabBar()
+        self._tabs.addTab(_tr("Drawing"))
         self._tabs.addTab(_tr("Nodes"))
         self._tabs.addTab(_tr("Test"))
         self._tabs.setToolTip(_tr("Tab on the canvas switches the mode"))
-        self._tabs.currentChanged.connect(lambda i: self.set_mode(MODE_TEST if i else MODE_NODES))
+        self._tabs.currentChanged.connect(lambda i: self.set_mode(TABS[i]))
         top.addWidget(self._tabs)
         self._up = QtWidgets.QPushButton(_tr("Back"))
         self._up.setToolTip(_tr("Leave the custom node"))
@@ -388,7 +421,7 @@ class NodeDesigner(QtWidgets.QWidget):
         menu = QtWidgets.QMenu(self)
         menu.aboutToShow.connect(lambda m=menu: self._fill_add_menu(m, None))
         self._add_button.setMenu(menu)
-        tb.addWidget(self._add_button)
+        self._add_action = tb.addWidget(self._add_button)
         self._act_group = tb.addAction(_tr("Make custom node"), lambda: self.make_custom())
         self._act_group.setToolTip(_tr("Collapse the selected nodes into one node that can be "
                                    "repeated and saved to the library"))
@@ -403,6 +436,8 @@ class NodeDesigner(QtWidgets.QWidget):
         tb.addAction(_tr("Fit section"), self.fit)
         self._act_fit_nodes = tb.addAction(_tr("Fit nodes"), lambda: self.nodes.fit())
         lay.addWidget(tb)
+        self._sketch_bar = self.sketch.toolbar()
+        lay.addWidget(self._sketch_bar)
 
         split = QtWidgets.QSplitter(Qt.Horizontal)
         self._left = QtWidgets.QStackedWidget()
@@ -435,6 +470,11 @@ class NodeDesigner(QtWidgets.QWidget):
         split.setCollapsible(1, False)
         self._split = split
         self._sized = False
+        # Tab anywhere in the window: the test and back to the tab used before
+        sc = QtWidgets.QShortcut(QtGui.QKeySequence(Qt.Key_Tab), self)
+        sc.setContext(Qt.WidgetWithChildrenShortcut)
+        sc.activated.connect(self._tab_pressed)
+        self._tab_shortcut = sc
         lay.addWidget(split, 1)
         self._status = QtWidgets.QLabel()
         self._status.setStyleSheet("padding: 2px 6px;")
@@ -446,11 +486,12 @@ class NodeDesigner(QtWidgets.QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         gp = QtWidgets.QGroupBox(_tr("Parameters"))
         gl = QtWidgets.QVBoxLayout(gp)
-        self._params = QtWidgets.QTableWidget(0, 5)
-        self._params.setHorizontalHeaderLabels([_tr("Name"), _tr("Value"), _tr("Min"), _tr("Max"), _tr("Description")])
+        self._params = QtWidgets.QTableWidget(0, 6)
+        self._params.setHorizontalHeaderLabels([_tr("Name"), _tr("Value"), _tr("Min"), _tr("Max"),
+                                                _tr("Description"), DU.unit()])
         self._params.verticalHeader().setVisible(False)
-        self._params.horizontalHeader().setStretchLastSection(True)
-        for c, width in enumerate((88, 64, 46, 46)):
+        self._params.horizontalHeader().setStretchLastSection(False)
+        for c, width in ((0, 80), (1, 60), (2, 46), (3, 46), (4, 90), (5, 30)):
             self._params.setColumnWidth(c, width)
         self._params.itemChanged.connect(self._on_param_edited)
         gl.addWidget(self._params)
@@ -488,7 +529,7 @@ class NodeDesigner(QtWidgets.QWidget):
         if not self._sized:
             self._sized = True
             w = max(self.width(), 900)
-            self._split.setSizes([310, max(w - 310 - 260, 300), 260])
+            self._split.setSizes([310, max(w - 310 - 310, 300), 310])
             QtCore.QTimer.singleShot(80, self.fit_all)
 
     # ============================================================ history
@@ -574,6 +615,10 @@ class NodeDesigner(QtWidgets.QWidget):
                 fns = self._sources.at(base, frame)
             except Exception as e:
                 self.set_status(_tr("Profile / target: %s") % e)
+        if self.mode == MODE_TEST:
+            for name, line in self.target_lines.items():
+                if len(line) > 1 and name in decls and name not in self.assigned:
+                    fns[name] = lambda n, pts=sorted(line): _along(pts, n)
         for name, value in self.target_values.items():
             if name in decls and name not in fns:
                 fns[name] = lambda _n, v=value: v
@@ -610,7 +655,12 @@ class NodeDesigner(QtWidgets.QWidget):
             self.sel_point = None
         self._filling = True
         try:
-            if self.mode == MODE_NODES:
+            if self.mode == MODE_DRAW:
+                self.sketch.solve()
+                self._fill_params()
+                self._fill_targets()
+                self._fill_sketch_props()
+            elif self.mode == MODE_NODES:
                 self._fill_params()
                 self._fill_targets()
                 self._fill_props()
@@ -824,6 +874,9 @@ class NodeDesigner(QtWidgets.QWidget):
         self._add_button.setEnabled(nodes_mode and not self.draw_points)
         self._act_group.setEnabled(nodes_mode and not self.draw_points and bool(self.selected))
         self._act_draw.setEnabled(nodes_mode)
+        for act in (self._act_group, self._act_draw, self._act_fit_nodes):
+            act.setVisible(nodes_mode)
+        self._add_action.setVisible(nodes_mode)
         self._act_fit_nodes.setEnabled(nodes_mode and not self.draw_points)
         self._act_undo.setEnabled(bool(self._undo))
         self._act_redo.setEnabled(bool(self._redo))
@@ -837,23 +890,35 @@ class NodeDesigner(QtWidgets.QWidget):
             return
         if self.draw_points:
             self._act_draw.setChecked(False)
+        if self.mode == MODE_DRAW:
+            self.sketch.cancel()
+        if mode == MODE_TEST:
+            self._back = self.mode
+        self.ground_draw = None
         self.mode = mode
         self._sources = None            # surfaces may have been edited meanwhile
         self._tabs.blockSignals(True)
-        self._tabs.setCurrentIndex(1 if mode == MODE_TEST else 0)
+        self._tabs.setCurrentIndex(TABS.index(mode))
         self._tabs.blockSignals(False)
         self._left.setCurrentIndex(1 if mode == MODE_TEST else 0)
         self.nodes.setVisible(mode == MODE_NODES)
+        self._sketch_bar.setVisible(mode == MODE_DRAW)
+        if mode == MODE_DRAW:
+            self.scope = []
+            self.selected = []
         if mode == MODE_TEST:
             self._build_test()
-        # the section keeps its pan and zoom: both modes show one view
+        # the section keeps its pan and zoom: all modes show one view
         self.refresh()
-        (self.canvas if mode == MODE_TEST else self.nodes).setFocus()
-        self.set_status(_tr("Test: values here do not change the template. Tab = back to the nodes.")
-                        if mode == MODE_TEST else _tr("Nodes. Tab = test the construction."))
+        (self.nodes if mode == MODE_NODES else self.canvas).setFocus()
+        self.set_status({
+            MODE_DRAW: _tr("Drawing: draw the section, then fix its sizes. Tab = test."),
+            MODE_NODES: _tr("Nodes. Tab = test the construction."),
+            MODE_TEST: _tr("Test: values here do not change the template. Tab = back."),
+        }[mode])
 
     def toggle_mode(self):
-        self.set_mode(MODE_TEST if self.mode == MODE_NODES else MODE_NODES)
+        self.set_mode(self._back if self.mode == MODE_TEST else MODE_TEST)
 
     def set_draw(self, on):
         on = bool(on) and self.mode == MODE_NODES
@@ -911,9 +976,34 @@ class NodeDesigner(QtWidgets.QWidget):
             return
         text, ok = QtWidgets.QInputDialog.getText(
             self, _tr("Input %s") % port, _tr("Number or expression (empty = default):"),
-            text=str(node.get("values", {}).get(port, "")))
+            text=str(self._shown(node.get("values", {}).get(port, ""),
+                                 DU.port_kind(self.asm, self.scope_name, node, port))))
         if ok:
-            self.set_input(nid, port, text)
+            self.type_input(nid, port, text)
+
+    def _shown(self, value, kind):
+        """A stored value as the designer shows it (lengths in mm)."""
+        if value is None or value == "" or kind != DU.LEN:
+            return value
+        return DU.show(self.asm, value, kind)
+
+    def _stored(self, text, kind):
+        """A typed text as the template keeps it (lengths in metres)."""
+        value = _parse(text)
+        if value is None or kind != DU.LEN:
+            return value
+        return DU.read(self.asm, value, kind)
+
+    def type_input(self, nid, port, text):
+        """set_input for a text typed by the user (mm)."""
+        node = G.node_by_id(G.scope_of(self.asm, self.scope_name), nid)
+        value = self._stored(text, DU.port_kind(self.asm, self.scope_name, node, port))
+        return self.set_input(nid, port, "" if value is None else str(value))
+
+    def type_field(self, nid, name, text):
+        node = G.node_by_id(G.scope_of(self.asm, self.scope_name), nid)
+        value = self._stored(text, DU.field_kind(self.asm, self.scope_name, node, name))
+        return "" if value is None else value
 
     def set_input(self, nid, port, text):
         return self._edit(lambda: GE.set_value(self.asm, self.scope_name, nid, port, _parse(text)))
@@ -1028,10 +1118,21 @@ class NodeDesigner(QtWidgets.QWidget):
 
     def _fill_add_menu(self, menu, pos):
         menu.clear()
-        for title, types in ADD_MENU:
+        def entry(target, t):
+            fam = GE.family_of(t)
+            title = fam[0] if fam else G.NODE_TYPES[t][0]
+            target.addAction(_tr(title), lambda t=t: self.add_node(t, pos))
+
+        for title, sections in ADD_MENU:
             sub = menu.addMenu(_tr(title))
-            for t in types:
-                sub.addAction(_tr(G.NODE_TYPES[t][0]), lambda t=t: self.add_node(t, pos))
+            for section, types in sections:
+                if sub.actions():
+                    sub.addSeparator()
+                sub.addAction(_tr(section).upper()).setEnabled(False)
+                for t in types:
+                    entry(sub, t)
+        for t in EXTRA_MENU:
+            entry(menu, t)
         lib = menu.addMenu(_tr("Library (custom nodes)"))
         items = GE.library(library_folder())
         for title, data in items:
@@ -1065,28 +1166,43 @@ class NodeDesigner(QtWidgets.QWidget):
     def _fill_params(self):
         params = self.asm.get("params") or {}
         self._params.setRowCount(len(params))
+        kinds = DU.param_kinds(self.asm)
         for r, name in enumerate(params):
             spec = TE.param_spec(self.asm, name)
-            vals = [name, _fmt(spec["value"]), _fmt(spec["min"]), _fmt(spec["max"]), spec["desc"] or ""]
+            shown = [_fmt(self._shown(spec[key], kinds[name])) for key in ("value", "min", "max")]
+            vals = [name] + shown + [spec["desc"] or ""]
             for c, text in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(text)
                 it.setData(Qt.UserRole, name)
                 self._params.setItem(r, c, it)
+            it = QtWidgets.QTableWidgetItem()
+            it.setData(Qt.UserRole, name)
+            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if kinds[name] == DU.LEN else Qt.Unchecked)
+            it.setToolTip(_tr("Checked: a length, shown in mm. Unchecked: a plain number "
+                              "(count, slope, angle)"))
+            self._params.setItem(r, 5, it)
 
     def _on_param_edited(self, item):
         if self._filling:
             return
         name, col, text = item.data(Qt.UserRole), item.column(), item.text().strip()
 
+        kind = DU.param_kinds(self.asm).get(name, DU.LEN)
+
         def fn():
             if col == 0:
                 return GE.rename_param(self.asm, name, text)
+            if col == 5:
+                return TE.set_param_unit(self.asm, name, item.checkState() == Qt.Checked,
+                                         DU.factor(), GE.param_users(self.asm, name) > 0)
             if col == 1:
-                return TE.set_param(self.asm, name, value=_parse(text) if text else 0.0)
+                return TE.set_param(self.asm, name,
+                                    value=self._stored(text, kind) if text else 0.0)
             spec = TE.param_spec(self.asm, name)
             if col == 4:
                 return TE.set_param(self.asm, name, desc=text)
-            v = _parse(text)
+            v = self._stored(text, kind)
             if v is not None and not isinstance(v, float):
                 raise GE.EditError("min / max must be numbers")
             return TE.set_param(self.asm, name, spec["value"], v if col == 2 else spec["min"],
@@ -1095,7 +1211,7 @@ class NodeDesigner(QtWidgets.QWidget):
 
     def add_param(self, name=None, value=1.0):
         name = name or TE.unique_name((self.asm.get("params") or {}).keys(), "p")
-        self._edit(lambda: TE.set_param(self.asm, name, value),
+        self._edit(lambda: TE.set_param_unit(TE.set_param(self.asm, name, value), name, True),
                    _tr("Parameter %s added: type its name into a node input.") % name)
 
     def delete_param(self, name=None):
@@ -1117,7 +1233,7 @@ class NodeDesigner(QtWidgets.QWidget):
         targets = self.asm.get("targets") or {}
         self._targets.setRowCount(len(targets))
         for r, (name, decl) in enumerate(targets.items()):
-            for c, text in ((0, name), (2, _fmt(decl.get("default", 0.0))),
+            for c, text in ((0, name), (2, _fmt(self._shown(decl.get("default", 0.0), DU.LEN))),
                             (3, decl.get("desc", ""))):
                 it = QtWidgets.QTableWidgetItem(text)
                 it.setData(Qt.UserRole, name)
@@ -1138,7 +1254,8 @@ class NodeDesigner(QtWidgets.QWidget):
             if col == 0:
                 return GE.rename_target(self.asm, name, text)
             if col == 2:
-                return GE.set_target(self.asm, name, default=_parse(text) if text else 0.0)
+                return GE.set_target(self.asm, name,
+                                     default=self._stored(text, DU.LEN) if text else 0.0)
             return GE.set_target(self.asm, name, desc=text)
         self._edit(fn, _tr("Target %s changed.") % name)
 
@@ -1176,6 +1293,42 @@ class NodeDesigner(QtWidgets.QWidget):
         v.addStretch(1)
         self._props_scroll.setWidget(box)
 
+    def _fill_sketch_props(self):
+        box = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(box)
+        v.setContentsMargins(4, 4, 4, 4)
+        self.sketch.panel(v)
+        v.addStretch(1)
+        self._props_scroll.setWidget(box)
+
+    def _sketch_form(self, v):
+        """The drawing as Python text in the 'Drawing' node."""
+        lab = QtWidgets.QLabel(_tr("The drawing as Python text. Its figures and named points are "
+                                   "outputs, named dimensions are inputs. The text is only read, "
+                                   "never run."))
+        lab.setWordWrap(True)
+        v.addWidget(lab)
+        shown = DU.scale_sketch(self.asm, self.asm.get("sketch"), DU.factor())
+        edit = QtWidgets.QPlainTextEdit(SK.to_python(shown, DU.unit()))
+        edit.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+        edit.setFont(QFont("Consolas", 8))
+        edit.setMinimumHeight(260)
+        v.addWidget(edit)
+        for text, fn in ((_tr("Apply the text"), lambda: self.apply_sketch_text(edit.toPlainText())),
+                         (_tr("Open in Drawing"), lambda: self.set_mode(MODE_DRAW))):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(lambda _c=False, fn=fn: QtCore.QTimer.singleShot(0, fn))
+            v.addWidget(b)
+
+    def apply_sketch_text(self, text):
+        try:
+            sk = DU.scale_sketch(self.asm, SK.from_python(text), 1.0 / DU.factor())
+        except SK.SketchError as e:
+            self.set_status(str(e))
+            return False
+        self.sketch.commit(sk, _tr("The drawing was updated."))
+        return True
+
     def _line(self, value, fn, tip=""):
         e = QtWidgets.QLineEdit("" if value is None else _fmt(value))
         e.setToolTip(tip)
@@ -1200,9 +1353,25 @@ class NodeDesigner(QtWidgets.QWidget):
         title = _tr(G.NODE_TYPES.get(t, (t,))[0])
         head = QtWidgets.QLabel("<b>%s</b>" % title)
         v.addWidget(head)
+        if t == "sketch":
+            self._sketch_form(v)
+            return
         f = QtWidgets.QFormLayout()
         v.addLayout(f)
         names = [name for name, _d in G.NODE_TYPES[t][3]]
+        fam = GE.family_of(t)
+        if fam:
+            labels = [label for _t, label in fam[1]]
+            current = next(label for t_, label in fam[1] if t_ == t)
+
+            def mode(s, fam=fam):
+                new = next(t_ for t_, label in fam[1] if label == s)
+                QtCore.QTimer.singleShot(0, lambda: self._edit(
+                    lambda: GE.set_mode(self.asm, self.scope_name, nid, new)))
+            f.addRow(_tr("Mode"), self._combo(labels, current, mode))
+        if "anchor" in names:
+            f.addRow(_tr("Anchor"), self._combo(list(G.ANCHORS), G.field(node, "anchor"),
+                                           lambda s: self.set_field(nid, "anchor", s)))
         if t == "group" and gname in self.asm.get("groups", {}):
             f.addRow(_tr("Title"), self._line(self.asm["groups"][gname].get("title"), lambda s:
                                          self._edit(lambda: GE.set_title(self.asm, gname, s))))
@@ -1249,8 +1418,9 @@ class NodeDesigner(QtWidgets.QWidget):
                    if each else "Point number i from 0, n points; a, b, parameters")
             labels = (_tr("new dn ="), _tr("new dz =")) if each else ("dn(i) =", "dz(i) =")
             for key, label in zip(("fdn", "fdz"), labels):
-                f.addRow(_tr(label), self._line(G.field(node, key),
-                                           lambda s, k=key: self.set_field(nid, k, s or "0"), tip))
+                f.addRow(DU.label(_tr(label), DU.LEN), self._line(
+                    self._shown(G.field(node, key), DU.LEN),
+                    lambda s, k=key: self.set_field(nid, k, str(self.type_field(nid, k, s) or "0")), tip))
         if "mirror" in names:
             f.addRow(_tr("Mirror"), self._combo(["no", "yes"], G.field(node, "mirror"),
                                            lambda s: self.set_field(nid, "mirror", s)))
@@ -1259,11 +1429,21 @@ class NodeDesigner(QtWidgets.QWidget):
                                              lambda s: self.set_field(nid, "roll", s or "0"),
                                              _tr("Turn of a piece about the axis; k = piece number "
                                              "from 0, e.g. 30 if k % 2 else 0")))
+        if "copies" in names:
+            f.addRow(_tr("Identical copies"), self._combo(
+                ["no", "yes"], G.field(node, "copies"), lambda s: self.set_field(nid, "copies", s)))
+            hint = QtWidgets.QLabel(_tr("yes: one piece is built and copied along the axis as a rigid "
+                                        "body (fast, like precast rings); no: every piece follows the "
+                                        "curves of the axis"))
+            hint.setWordWrap(True)
+            hint.setStyleSheet("color: #666;")
+            v.addWidget(hint)
         if "expr" in names:
             label = {"loop_while": "Go on while", "filter": "Keep if",
                      "filter_points": "Keep if"}.get(t, "Formula")
-            f.addRow(_tr(label), self._line(G.field(node, "expr"),
-                                       lambda s: self.set_field(nid, "expr", s),
+            kind = DU.field_kind(self.asm, self.scope_name, node, "expr")
+            f.addRow(DU.label(_tr(label), kind), self._line(self._shown(G.field(node, "expr"), kind),
+                                       lambda s: self.set_field(nid, "expr", str(self.type_field(nid, "expr", s))),
                                        _tr(FORMULA_TIPS.get(t, "Uses a, b, c, d, parameters, s, "
                                                            "grade, z, i, n"))))
         if "fnext" in names:
@@ -1283,8 +1463,10 @@ class NodeDesigner(QtWidgets.QWidget):
                 0, lambda: self.edit_python(nid)))
             v.addWidget(b)
         if "value" in names:
-            f.addRow(_tr("Value"), self._line(G.field(node, "value"),
-                                         lambda s: self.set_field(nid, "value", _parse(s) or 0.0)))
+            kind = DU.field_kind(self.asm, self.scope_name, node, "value")
+            f.addRow(DU.label(_tr("Value"), kind), self._line(
+                self._shown(G.field(node, "value"), kind),
+                lambda s: self.set_field(nid, "value", self.type_field(nid, "value", s) or 0.0)))
         if "target" in names:
             f.addRow(_tr("Target"), self._combo(list(self.asm.get("targets") or {}),
                                            G.field(node, "target"),
@@ -1311,25 +1493,26 @@ class NodeDesigner(QtWidgets.QWidget):
                                                              if src else "?"))
                 f.addRow(name, label)
             elif typ in (G.NUM, G.NUMS):
-                e = self._line(node.get("values", {}).get(name),
-                               lambda s, p=name: self.set_input(nid, p, s),
+                kind = DU.port_kind(self.asm, self.scope_name, node, name)
+                e = self._line(self._shown(node.get("values", {}).get(name), kind),
+                               lambda s, p=name: self.type_input(nid, p, s),
                                _tr("Number or expression of parameters"))
-                e.setPlaceholderText(_fmt(default) if default is not None else "")
+                e.setPlaceholderText(_fmt(self._shown(default, kind)) if default is not None else "")
                 label = {"on": "on (condition)", "count": "count (repeat)"}.get(name, name)
                 if t == "group" and name == "count" and G.loop_of(node) == G.LOOP_WHILE:
                     label = _tr("at most, passes")
                 if t == "layout":
-                    label = {"length": "piece length, m", "step": "step, m",
-                             "first": "first piece at, m", "count": "count (0 = all)"}.get(name, name)
+                    label = {"length": "piece length", "step": "step",
+                             "first": "first piece at", "count": "count (0 = all)"}.get(name, name)
                 if t == "to_surface":
                     label = {"side": "side (+1 right, -1 left)", "cut": "cut slope",
-                             "fill": "fill slope", "dist": "search up to, m"}.get(name, name)
+                             "fill": "fill slope", "dist": "search up to"}.get(name, name)
                 if t == "target":
                     label = {"dn": "at offset", "dz": "raise by"}.get(name, name)
                 if t == "ring":
                     label = {"a1": "from angle", "a2": "to angle", "r_in": "inner radius",
                              "r_out": "outer radius"}.get(name, label)
-                f.addRow(_tr(label), e)
+                f.addRow(DU.label(_tr(label), kind), e)
             elif name == "along":
                 f.addRow(_tr("along"), QtWidgets.QLabel(_tr("<i>continuous</i>")))
             elif t not in ("shape", "join"):
@@ -1440,22 +1623,24 @@ class NodeDesigner(QtWidgets.QWidget):
         gp = QtWidgets.QGroupBox(_tr("Parameters (test values)"))
         f = QtWidgets.QFormLayout(gp)
         self._test_spins = {}
+        kinds = DU.param_kinds(self.asm)
         for name in (self.asm.get("params") or {}):
             spec = TE.param_spec(self.asm, name)
             if not TE.is_number(spec["value"]):
-                f.addRow(name, QtWidgets.QLabel("= %s" % spec["value"]))
+                f.addRow(name, QtWidgets.QLabel("= %s" % self._shown(spec["value"], kinds[name])))
                 continue
             value = float(self.overrides.get(name, spec["value"]))
             lo = float(spec["min"]) if spec["min"] is not None else None
             hi = float(spec["max"]) if spec["max"] is not None else None
-            spin = NumberSpin()
+            spin = DimSpin() if kinds[name] == DU.LEN else NumberSpin()
             spin.setDecimals(3)
             spin.setRange(-1e6, 1e6)
             spin.setSingleStep(0.1)
             spin.setKeyboardTracking(False)
             spin.setValue(value)
             spin.setToolTip(spec["desc"] or "")
-            whole = all(float(x).is_integer() for x in (spec["value"], lo, hi) if x is not None)
+            whole = kinds[name] != DU.LEN and all(
+                float(x).is_integer() for x in (spec["value"], lo, hi) if x is not None)
             if whole:
                 spin.setDecimals(0)
                 spin.setSingleStep(1.0)
@@ -1469,7 +1654,7 @@ class NodeDesigner(QtWidgets.QWidget):
                 slider.valueChanged.connect(
                     lambda i, s=spin, a=lo, b=hi, sl=slider: s.setValue(a + (b - a) * i / sl.maximum()))
                 f.addRow("", slider)
-            spin.valueChanged.connect(lambda x, n=name: self.set_test_value(n, x))
+            spin.valueChanged.connect(lambda _x, n=name, s=spin: self.set_test_value(n, s.value()))
             self._test_spins[name] = spin
         v.addWidget(gp)
         self._target_box(v)
@@ -1527,6 +1712,15 @@ class NodeDesigner(QtWidgets.QWidget):
             c.activated[int].connect(lambda i, c=c: QtCore.QTimer.singleShot(
                 0, lambda: fn(c.itemData(i))))
             return c
+        row = QtWidgets.QHBoxLayout()
+        for text, kind in ((_tr("+ Offset"), "offset"), (_tr("+ Level"), "elevation"),
+                           (_tr("+ Surface"), "surface")):
+            b = QtWidgets.QPushButton(text)
+            b.setToolTip(_tr("Create a target of this type"))
+            b.clicked.connect(lambda _c=False, k=kind: QtCore.QTimer.singleShot(
+                0, lambda: self.create_target(k)))
+            row.addWidget(b)
+        f.addRow(row)
         profiles = TS.candidates(doc, "elevation")
         f.addRow(_tr("along profile"), combo(profiles, self.along, self.set_along, "(none)"))
         self._target_combos, self._target_spins = {}, {}
@@ -1537,7 +1731,7 @@ class NodeDesigner(QtWidgets.QWidget):
                       lambda o, n=name: self.assign_target(n, o), NONE_TEXT)
             c.setToolTip(_tr("Object for this target (%s); needs a profile above") % kind)
             f.addRow("%s (%s)" % (name, kind), c)
-            spin = NumberSpin()
+            spin = DimSpin()
             spin.setDecimals(3)
             spin.setRange(-1e6, 1e6)
             spin.setKeyboardTracking(False)
@@ -1546,11 +1740,78 @@ class NodeDesigner(QtWidgets.QWidget):
             except AS.ExprError:
                 default = 0.0
             spin.setValue(self.target_values.get(name, default))
-            spin.valueChanged.connect(lambda x, n=name: self.set_target_value(n, x))
+            spin.valueChanged.connect(lambda _x, n=name, s=spin: self.set_target_value(n, s.value()))
             spin.setToolTip(_tr("Test value while no object is chosen (relative to the section origin)"))
             f.addRow("", spin)
             self._target_combos[name], self._target_spins[name] = c, spin
+            row = QtWidgets.QHBoxLayout()
+            if kind != "offset":
+                b = QtWidgets.QPushButton(_tr("Draw ground line"))
+                b.clicked.connect(lambda _c=False, n=name: self.draw_ground(n))
+                row.addWidget(b)
+            b = QtWidgets.QPushButton(_tr("Delete"))
+            b.clicked.connect(lambda _c=False, n=name: QtCore.QTimer.singleShot(
+                0, lambda: self.remove_target(n)))
+            row.addWidget(b)
+            f.addRow("", row)
         v.addWidget(gp)
+
+    def create_target(self, kind):
+        base, default = {"offset": ("offset", 2.0), "elevation": ("level", -1.0),
+                         "surface": ("ground", -2.0)}[kind]
+        name, k = base, 1
+        while name in (self.asm.get("targets") or {}):
+            k += 1
+            name = "%s%d" % (base, k)
+        self.add_target(name, kind, default)
+        self._build_test()
+        self.refresh()
+        return name
+
+    def remove_target(self, name):
+        self.target_lines.pop(name, None)
+        self.target_values.pop(name, None)
+        self.assigned.pop(name, None)
+        self._sources = None
+        self.delete_target(name)
+        self._build_test()
+        self.refresh()
+
+    def draw_ground(self, name):
+        """The next clicks on the section draw the test surface of a target."""
+        self.ground_draw = name
+        self.target_lines[name] = []
+        self.canvas.setFocus()
+        self.set_status(_tr("Click the points of the ground line; right button = done."))
+        self.refresh_later()
+
+    def _target_under(self, x, y):
+        """A level / offset line of the test under the cursor."""
+        tol = _PX / (abs(self.canvas.transform().m11()) or 1.0)
+        for name, decl in (self.asm.get("targets") or {}).items():
+            if name in self.assigned or len(self.target_lines.get(name, [])) > 1:
+                continue
+            fn = self._fns.get(name)
+            try:
+                value = fn(0.0) if fn else float(AS.eval_expr(decl.get("default", 0.0), {}))
+            except AS.ExprError:
+                continue
+            if value is None:
+                continue
+            if abs((x if decl.get("type") == "offset" else -y) - value) <= tol:
+                return name, decl.get("type")
+        return None
+
+    def _drag_target(self, x, y):
+        name, kind = self._target_drag
+        value = round(x if kind == "offset" else -y, 3)
+        self.target_values[name] = value
+        spin = getattr(self, "_target_spins", {}).get(name)
+        if spin is not None:
+            spin.blockSignals(True)
+            spin.setValue(value)
+            spin.blockSignals(False)
+        self.refresh()
 
     def set_preview_length(self, value):
         self.test_length = value
@@ -1586,7 +1847,7 @@ class NodeDesigner(QtWidgets.QWidget):
         for row, sh in enumerate(r["shapes"]):
             pts = sh["points"]
             if sh["kind"] == "Surface":
-                size = "%.2f m" % sum(TE.distance(a, b) for a, b in zip(pts, pts[1:]))
+                size = IU.fmt_dim(sum(TE.distance(a, b) for a, b in zip(pts, pts[1:])), suffix=True)
             else:
                 size = "%.2f m2" % abs(AS.polygon_area(pts))
             for c, text in enumerate((sh["name"], sh.get("fill", ""), size,
@@ -1660,17 +1921,32 @@ class NodeDesigner(QtWidgets.QWidget):
         r = self.result
         if r is None:
             return
+        if self.mode == MODE_DRAW:
+            self._draw_targets(sc, True)
+            self.sketch.draw(sc)
+            return
         grey = self.mode == MODE_NODES
         mark_pts, mark_shapes = self._highlighted()
         for k, (sh, placed, present) in enumerate(self.placed_shapes()):
             path = QtGui.QPainterPath()
-            pts = [self._xy(*p) for p in placed]
-            path.moveTo(pts[0])
-            for p in pts[1:]:
-                path.lineTo(p)
             surface = sh["kind"] == "Surface"
-            if not surface:
-                path.closeSubpath()
+            holes = sh.get("holes") or []
+            lay = sh.get("layout")
+            if lay and holes:       # turned like the outline
+                piece = Layout.piece_at(lay, self.context["s"], 0.0, self.preview_length())
+                try:
+                    holes = [Layout.placed(dict(sh, points=h), piece[0] if piece else 0,
+                                           (piece[1] if piece else self.context["s"])
+                                           + self.station_shift()) for h in holes]
+                except AS.ExprError:
+                    pass
+            for loop in [placed] + holes:
+                pts = [self._xy(*p) for p in loop]
+                path.moveTo(pts[0])
+                for p in pts[1:]:
+                    path.lineTo(p)
+                if not surface:
+                    path.closeSubpath()
             if k in mark_shapes:
                 pen = QPen(MARK, 2.6)
                 brush = QBrush(QColor(240, 140, 0, 60))
@@ -1790,6 +2066,11 @@ class NodeDesigner(QtWidgets.QWidget):
         pts = list(self.result["points"].values()) if self.result else []
         for sh in (self.result["shapes"] if self.result else []):
             pts += sh["points"]
+        if self.mode == MODE_DRAW:
+            pts += self.sketch.bounds_points()
+            if len(pts) < 2:
+                return QRectF(-5, -3, 10, 6)
+            pts.append((0.0, 0.0))
         if not pts:
             return QRectF(-5, -3, 10, 6)
         xs, ys = [p[0] for p in pts], [-p[1] for p in pts]
@@ -1823,6 +2104,21 @@ class NodeDesigner(QtWidgets.QWidget):
         return best
 
     def _on_press(self, event, x, y):
+        if self.mode == MODE_DRAW:
+            return self.sketch.press(event, x, -y)
+        if self.mode == MODE_TEST:
+            if self.ground_draw:
+                if event.button() == Qt.LeftButton:
+                    self.target_lines[self.ground_draw].append((round(x, 2), round(-y, 2)))
+                else:
+                    self.ground_draw = None
+                    self.set_status(_tr("Ground line ready."))
+                self.refresh()
+                return True
+            hit = self._target_under(x, y) if event.button() == Qt.LeftButton else None
+            if hit:
+                self._target_drag = hit
+                return True
         if not (self.draw_points and event.button() == Qt.LeftButton):
             return False
         hit = self._hit_point(x, y)
@@ -1835,9 +2131,17 @@ class NodeDesigner(QtWidgets.QWidget):
         return True
 
     def _on_move(self, event, x, y):
-        pass
+        if self.mode == MODE_DRAW:
+            self.sketch.move(event, x, -y)
+        elif self._target_drag:
+            self._drag_target(x, y)
 
     def _on_release(self, event, x, y):
+        if self.mode == MODE_DRAW:
+            return self.sketch.release(event, x, -y)
+        if self._target_drag:
+            self._target_drag = None
+            return True
         if self._drag is None:
             return False
         name, start = self._drag
@@ -1847,6 +2151,8 @@ class NodeDesigner(QtWidgets.QWidget):
         return True
 
     def _on_key(self, event):
+        if self.mode == MODE_DRAW:
+            return self.sketch.key(event)
         if event.key() == Qt.Key_Escape and self.draw_points:
             self.sel_point = None
             self.redraw()
@@ -1898,7 +2204,18 @@ class NodeDesigner(QtWidgets.QWidget):
                 name, ", ".join(box["kept"])))
 
     # ============================================================ keys
+    def _tab_pressed(self):
+        focus = QtWidgets.QApplication.focusWidget()
+        if isinstance(focus, QtWidgets.QPlainTextEdit) and not focus.isReadOnly():
+            focus.insertPlainText("\t")
+            return
+        self.toggle_mode()
+
     def event(self, ev):
+        if ev.type() == QtCore.QEvent.ShortcutOverride and self.mode == MODE_DRAW \
+                and ev.key() in (Qt.Key_M, Qt.Key_R) and not ev.modifiers():
+            ev.accept()             # FreeCAD must not take the tool letters
+            return True
         if ev.type() == QtCore.QEvent.ShortcutOverride and ev.modifiers() & Qt.ControlModifier \
                 and ev.key() in (Qt.Key_Z, Qt.Key_Y, Qt.Key_S):
             ev.accept()
@@ -1945,16 +2262,26 @@ class NodeDesigner(QtWidgets.QWidget):
         event.accept()
 
 
+def _along(pts, n):
+    """Elevation of a drawn ground line at n; level beyond its ends."""
+    if n <= pts[0][0]:
+        return pts[0][1]
+    for (n0, z0), (n1, z1) in zip(pts, pts[1:]):
+        if n <= n1:
+            return z0 + (z1 - z0) * (n - n0) / (n1 - n0) if n1 > n0 else z1
+    return pts[-1][1]
+
+
 def open_designer(template):
     """Open (or raise) the node designer of a template in FreeCAD's MDI area."""
     key = (template.Document.Name, template.Name)
     w = _open.get(key)
     if w is not None:
         try:
-            sub = w.parentWidget()
-            if sub is not None and hasattr(sub, "mdiArea"):
-                sub.show()
-                sub.mdiArea().setActiveSubWindow(sub)
+            from Views import Mdi
+            sub = Mdi.subwindow_of(w)
+            if sub is not None:
+                Mdi.activate(sub)
             else:
                 w.show()
                 w.raise_()
@@ -1966,7 +2293,8 @@ def open_designer(template):
     from Views.ViewLayoutManager import _get_mdi_area
     mdi = _get_mdi_area()
     if mdi is not None:
-        sub = mdi.addSubWindow(w)
+        from Views import Mdi
+        sub = Mdi.add(w)
         sub.setAttribute(Qt.WA_DeleteOnClose, True)
         sub.setWindowTitle(_tr("Template: %s") % template.Label)
         sub.showMaximized()

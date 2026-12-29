@@ -32,7 +32,7 @@ class InfraModel:
         model = InfraModel.get_or_create(App.ActiveDocument)
 
         # Query alignments
-        routes = model.get_alignments(atype="Route")
+        alignments = model.get_alignments()
 
         # Query sections for an alignment
         sections = model.get_sections(alignment_obj)
@@ -98,40 +98,11 @@ class InfraModel:
     #  Alignment queries
     # -------------------------------------------------------------------------
 
-    def get_alignments(self, atype=None):
-        """
-        Return all InfraAlignment objects in the document.
-
-        Args:
-            atype - filter by "Alignment", "Structure", or None for all.
-                    "Route" is accepted as legacy alias for "Alignment".
-
-        Returns:
-            list of FreeCAD objects sorted by Label
-        """
-        # Normalize legacy "Route" alias
-        if atype == "Route":
-            atype = "Alignment"
-
-        results = []
-        for obj in self._doc.Objects:
-            if _is_alignment(obj):
-                obj_type = obj.AlignmentType
-                # Treat legacy "Route" same as "Alignment"
-                if obj_type == "Route":
-                    obj_type = "Alignment"
-                if atype is None or obj_type == atype:
-                    results.append(obj)
+    def get_alignments(self):
+        """All InfraAlignment objects of the document, sorted by Label."""
+        results = [o for o in self._doc.Objects if _is_alignment(o)]
         results.sort(key=lambda o: o.Label)
         return results
-
-    def get_routes(self):
-        """Return all main Alignment axes (formerly called Routes)."""
-        return self.get_alignments(atype="Alignment")
-
-    def get_structures(self):
-        """Return all Structure alignments."""
-        return self.get_alignments(atype="Structure")
 
     def get_alignment_by_name(self, name):
         """
@@ -245,30 +216,6 @@ class InfraModel:
         return None
 
     # -------------------------------------------------------------------------
-    #  Structure queries
-    # -------------------------------------------------------------------------
-
-    def get_structures_on_alignment(self, alignment_obj):
-        """
-        Return all Structure alignments whose ParentAlignment is alignment_obj.
-
-        Args:
-            alignment_obj - main Alignment object (formerly called route_obj)
-
-        Returns:
-            list of Structure InfraAlignment objects
-        """
-        results = []
-        for obj in self._doc.Objects:
-            if (_is_alignment(obj) and
-                    obj.AlignmentType == "Structure" and
-                    obj.ParentAlignment is not None and
-                    obj.ParentAlignment.Name == alignment_obj.Name):
-                results.append(obj)
-        results.sort(key=lambda o: float(o.StationStart))
-        return results
-
-    # -------------------------------------------------------------------------
     #  Document summary
     # -------------------------------------------------------------------------
 
@@ -278,22 +225,17 @@ class InfraModel:
 
         Returns:
             {
-              "routes":     int,
-              "structures": int,
+              "alignments": int,
               "sections":   int,
               "total":      int,
             }
         """
-        routes     = len(self.get_routes())
-        structures = len(self.get_structures())
-        sections   = sum(
-            len(self.get_sections(a)) for a in self.get_routes()
-        )
+        alignments = self.get_alignments()
+        sections   = sum(len(self.get_sections(a)) for a in alignments)
         return {
-            "routes":     routes,
-            "structures": structures,
+            "alignments": len(alignments),
             "sections":   sections,
-            "total":      routes + structures + sections,
+            "total":      len(alignments) + sections,
         }
 
     def print_summary(self):
@@ -301,12 +243,10 @@ class InfraModel:
         s = self.summary()
         App.Console.PrintMessage(
             "[InfraModel] Document '%s':\n"
-            "  Routes:     %d\n"
-            "  Structures: %d\n"
+            "  Alignments: %d\n"
             "  Sections:   %d\n"
             "  Total:      %d\n"
-            % (self._doc.Name, s["routes"], s["structures"],
-               s["sections"], s["total"])
+            % (self._doc.Name, s["alignments"], s["sections"], s["total"])
         )
 
     # -------------------------------------------------------------------------
@@ -320,7 +260,6 @@ class InfraModel:
         Checks:
           - Sections with station outside alignment length
           - Duplicate section stations on same alignment
-          - Structure alignments with missing ParentAlignment
           - Sections with missing ParentAlignment
 
         Returns:
@@ -339,15 +278,6 @@ class InfraModel:
         # Check all alignments
         for alignment in self.get_alignments():
             total_len = float(alignment.TotalLength)
-
-            # Structure must have ParentAlignment
-            if (alignment.AlignmentType == "Structure" and
-                    alignment.ParentAlignment is None):
-                issues.append({
-                    "severity": "warning",
-                    "object":   alignment,
-                    "message":  "Structure '%s' has no ParentAlignment" % alignment.Label
-                })
 
             # Check sections
             sections  = self.get_sections(alignment)

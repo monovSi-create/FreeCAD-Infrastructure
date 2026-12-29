@@ -15,7 +15,7 @@ import FreeCAD as App
 from PySide2 import QtWidgets, QtCore, QtGui
 from PySide2.QtCore import Qt
 
-from Views.Widgets import LengthSpin, NumberSpin
+from Views.Widgets import LengthSpin, NumberSpin, DimSpin
 from CrossSection import SectionStyle as SS
 from CrossSection import SectionModel as M
 from CrossSection import SectionTools as T
@@ -44,8 +44,8 @@ class BoundsDialog(QtWidgets.QDialog):
         self.angle.setToolTip(_tr("Skew from perpendicular to the axis"))
         form.addRow(_tr("Skew angle:"), self.angle)
 
-        self.wl = LengthSpin()
-        self.wr = LengthSpin()
+        self.wl = DimSpin()
+        self.wr = DimSpin()
         self.z0 = LengthSpin()
         self.z1 = LengthSpin()
         for w, v in ((self.wl, section.WidthLeft), (self.wr, section.WidthRight),
@@ -55,7 +55,7 @@ class BoundsDialog(QtWidgets.QDialog):
             w.setValue(float(v))
         self.wl.setRange(0.01, 1e5)
         self.wr.setRange(0.01, 1e5)
-        form.addRow(_tr("Left boundary (m from the axis):"), self.wl)
+        form.addRow(_tr("Left boundary (from the axis):"), self.wl)
         form.addRow(_tr("Right boundary:"), self.wr)
         form.addRow(_tr("Lower boundary (elevation):"), self.z0)
         form.addRow(_tr("Upper boundary (elevation):"), self.z1)

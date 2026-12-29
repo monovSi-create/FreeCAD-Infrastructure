@@ -24,6 +24,7 @@ from FreeCAD import Vector
 from PySide2 import QtWidgets, QtCore, QtGui
 from PySide2.QtCore import Qt
 from Views.Widgets import NumberSpin, LengthSpin
+from InfraAlignment.InfraAlignmentFeature import is_alignment
 
 KEY_WORLD = "world"
 META_KEY = "InfraUCS"
@@ -80,8 +81,7 @@ def _alignments(doc=None):
     doc = _doc(doc)
     if doc is None:
         return []
-    return [o for o in doc.Objects if hasattr(o, "AlignmentType")
-            and hasattr(o, "Elements")]
+    return [o for o in doc.Objects if is_alignment(o)]
 
 
 def list_systems(doc=None):
@@ -166,7 +166,7 @@ def describe_point(world_pt, key=None, doc=None):
                 s, n, z = cm.world_to_station(world_pt)
                 import InfraUnits as U
                 return "%s  %s  n: %s  z: %s %s" % (
-                    obj.Label, cm.station_label(s), U.fmt_length(n, 2),
+                    obj.Label, cm.station_label(s), U.fmt_dim(n, suffix=True),
                     U.fmt_length(z), U.length_unit())
     except Exception:
         pass

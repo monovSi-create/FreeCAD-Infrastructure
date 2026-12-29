@@ -15,6 +15,7 @@
 from InfraI18n import tr as _tr
 import FreeCAD as App
 import FreeCADGui as Gui
+from InfraAlignment.InfraAlignmentFeature import is_alignment
 
 
 # Layout constants - used as keys in menus and commands
@@ -105,7 +106,8 @@ class ViewLayoutManager:
         # Embed in FreeCAD MDI
         mdi = _get_mdi_area()
         if mdi is not None:
-            sub = mdi.addSubWindow(widget)
+            from Views import Mdi
+            sub = Mdi.add(widget)
             sub.setWindowTitle(_tr("Infrastructure - %s") % layout_key)
             sub.show()
             widget.show()
@@ -130,17 +132,14 @@ class ViewLayoutManager:
     def _raise_existing(widget):
         """Bring an open layout to front. Return False if it is dead/closed."""
         try:
-            if not widget.isVisible() and widget.parentWidget() is None:
+            from Views import Mdi
+            if not widget.isVisible() and Mdi.keep(widget.parentWidget()) is None:
                 return False
-            sub = widget.parentWidget()
-            while sub is not None and sub.metaObject().className() != "QMdiSubWindow":
-                sub = sub.parentWidget()
+            from Views import Mdi
+            sub = Mdi.subwindow_of(widget)
             if sub is not None:
-                sub.show()
                 sub.setFocus()
-                mdi = sub.mdiArea()
-                if mdi is not None:
-                    mdi.setActiveSubWindow(sub)
+                Mdi.activate(sub)
             else:
                 widget.raise_()
             return True
@@ -296,7 +295,7 @@ class ViewLayoutManager:
         """
         # 1. Selected object
         for obj in Gui.Selection.getSelection():
-            if hasattr(obj, "AlignmentType"):
+            if is_alignment(obj):
                 return obj
 
         # 2. Bus state
@@ -309,7 +308,7 @@ class ViewLayoutManager:
         doc = App.ActiveDocument
         if doc:
             for obj in doc.Objects:
-                if hasattr(obj, "AlignmentType"):
+                if is_alignment(obj):
                     return obj
 
         return None
@@ -389,12 +388,5 @@ def _wrap(widget):
 
 def _get_mdi_area():
     """Return FreeCAD's main MDI area widget, or None."""
-    try:
-        main_win = Gui.getMainWindow()
-        for child in main_win.findChildren(
-            __import__("PySide2.QtWidgets", fromlist=["QMdiArea"]).QMdiArea
-        ):
-            return child
-    except Exception:
-        pass
-    return None
+    from Views import Mdi
+    return Mdi.area()

@@ -149,6 +149,18 @@ def _sample_edge(edge, steps=20):
     return pts
 
 
+def _near(shape, box):
+    """Only the solids / faces of a compound that reach the cutting rectangle:
+    a section with a whole tunnel of thousands of rings takes half a minute."""
+    if shape.ShapeType != "Compound":
+        return shape
+    kids = shape.childShapes()
+    if len(kids) < 20:
+        return shape
+    near = [k for k in kids if k.BoundBox.intersect(box)]
+    return Part.makeCompound(near) if near else None
+
+
 def cut_items(alignment, station, angle=0.0, wl=20.0, wr=20.0, z0=-10.0, z1=10.0,
               doc=None, steps=20):
     """What the cutting plane at a LOCAL station meets in the visible model
@@ -169,12 +181,17 @@ def cut_items(alignment, station, angle=0.0, wl=20.0, wr=20.0, z0=-10.0, z1=10.0
         base, across = plane_frame(alignment, station, angle)
     except Exception:
         return lines, points
+    box = face.BoundBox
+    box.enlarge(0.5)
     for obj in model_objects(doc):
         if obj is alignment:
             continue
         try:
             shape = world_shape(obj)
-            if shape.isNull() or (not shape.Edges and not shape.Faces):
+            if shape.isNull():
+                continue
+            shape = _near(shape, box)
+            if shape is None or (not shape.Edges and not shape.Faces):
                 continue
             cut = shape.section(face)
             if cut.isNull():

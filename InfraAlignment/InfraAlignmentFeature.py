@@ -14,12 +14,10 @@
 # Currently only LineElements are built from Points.
 # Arc/Clothoid support requires additional PI curve parameters (future UI).
 #
-# Two alignment subtypes:
-#   "Alignment" - main road axis with independent stationing (StartStation)
-#   "Structure" - secondary axis tied to a parent Alignment by station range + offset
-#
-# Migration: old documents saved with AlignmentType="Route" are silently
-# upgraded to "Alignment" on first execute().
+# There is ONE kind of alignment with its own stationing (StartStation). Old
+# documents had a property AlignmentType (Alignment / Structure / Route) and a
+# "Structure" property group: they are removed when the document is opened
+# (_migrate_alignment_type).
 
 import json
 import FreeCAD as App
@@ -51,20 +49,8 @@ class InfraAlignmentFeature:
 
     PROXY_TYPE = "InfraAlignmentFeature"
 
-    TYPE_ALIGNMENT = "Alignment"
-    TYPE_STRUCTURE = "Structure"
-
     def __init__(self, obj):
         obj.Proxy = self
-
-        # -- Subtype ----------------------------------------------------------
-        obj.addProperty(
-            "App::PropertyEnumeration",
-            "AlignmentType",
-            "InfraAlignment",
-            "Axis subtype: Alignment (main road axis) or Structure"
-        )
-        obj.AlignmentType = [self.TYPE_ALIGNMENT, self.TYPE_STRUCTURE]
 
         # -- PI points (primary user input) -----------------------------------
         obj.addProperty(
@@ -119,45 +105,15 @@ class InfraAlignmentFeature:
         )
         obj.StartStation = 0.0
 
-        # -- Structure-specific properties ------------------------------------
-        obj.addProperty(
-            "App::PropertyLink",
-            "ParentAlignment",
-            "Structure",
-            "Parent Alignment axis this structure is referenced to"
-        )
-        obj.ParentAlignment = None
-
-        obj.addProperty(
-            "App::PropertyFloat",
-            "StationStart",
-            "Structure",
-            "Start station on parent alignment (meters)"
-        )
-        obj.StationStart = 0.0
-
-        obj.addProperty(
-            "App::PropertyFloat",
-            "StationEnd",
-            "Structure",
-            "End station on parent alignment (meters)"
-        )
-        obj.StationEnd = 0.0
-
-        obj.addProperty(
-            "App::PropertyFloat",
-            "Offset",
-            "Structure",
-            "Lateral offset from parent axis (meters, + right, - left)"
-        )
-        obj.Offset = 0.0
-
         # -- Display style (saved with the document) --------------------------
         ensure_style_properties(obj)
 
         # -- Derived (offset) alignment: link to the parent + zones -----------
         ensure_derived_properties(obj)
         ensure_gap_property(obj)
+
+    def onDocumentRestored(self, obj):
+        _migrate_alignment_type(obj)
 
     # -------------------------------------------------------------------------
     #  FreeCAD recompute
@@ -174,7 +130,7 @@ class InfraAlignmentFeature:
           3. Build Part.Wire from element end-points for 3D Shape
           4. Update TotalLength
         """
-        # Migration: old documents may still have "Route" enum value
+        # Migration: documents that still have the axis types
         _migrate_alignment_type(obj)
 
         # Migration: documents saved before the style existed get its properties
@@ -347,23 +303,42 @@ def gaps_of(obj):
         return []
 
 
+def is_alignment(obj):
+    """True for an InfraAlignment object."""
+    return getattr(getattr(obj, "Proxy", None), "PROXY_TYPE", "") == InfraAlignmentFeature.PROXY_TYPE
+
+
+# properties of documents made when there were two kinds of axes
+_OLD_PROPS = ("AlignmentType", "ParentAlignment", "StationStart", "StationEnd", "Offset")
+
+
 def _migrate_alignment_type(obj):
     """
-    Upgrade AlignmentType="Route" (pre-0.2 documents) to "Alignment".
-    Safe to call on every execute() - no-op if already migrated.
+    Remove the old axis type. A "Structure" axis was stationed from
+    StationStart, which becomes its StartStation; its colour is kept.
+    No-op for objects without the old property.
     """
+    if "AlignmentType" not in obj.PropertiesList:
+        return
     try:
-        if obj.AlignmentType == "Route":
-            # Re-set enum list to include both values during migration
-            obj.AlignmentType = ["Alignment", "Structure", "Route"]
-            obj.AlignmentType = "Alignment"
-            obj.AlignmentType = ["Alignment", "Structure"]
-            App.Console.PrintLog(
-                "[InfraAlignment] Migrated AlignmentType Route -> Alignment "
-                "for '%s'\n" % obj.Label
-            )
-    except Exception:
-        pass
+        if obj.AlignmentType == "Structure":
+            start = float(getattr(obj, "StationStart", 0.0))
+            if start:
+                if "StartStation" not in obj.PropertiesList:
+                    obj.addProperty("App::PropertyFloat", "StartStation", "Alignment",
+                                    "Start station value (meters)")
+                obj.StartStation = start
+            if "LineColor" not in obj.PropertiesList:
+                ensure_style_properties(obj)
+                obj.LineColor = (30 / 255.0, 130 / 255.0, 1.0)   # the old blue
+        for name in _OLD_PROPS:
+            if name in obj.PropertiesList:
+                obj.removeProperty(name)
+        App.Console.PrintLog(
+            "[InfraAlignment] Axis type removed from '%s'\n" % obj.Label)
+    except Exception as e:
+        App.Console.PrintWarning(
+            "[InfraAlignment] Axis type of '%s' not removed: %s\n" % (obj.Label, e))
 
 
 def _collect_wire_points(elements):
@@ -406,20 +381,18 @@ import math
 #  Factory function
 # -------------------------------------------------------------------------
 
-def make_infra_alignment(name="InfraAlignment", alignment_type="Alignment"):
+def make_infra_alignment(name="InfraAlignment"):
     """
     Create an InfraAlignment object in the active document.
 
     Args:
-        name           - object name in FreeCAD tree
-        alignment_type - "Alignment" (main axis) or "Structure"
+        name - object name in FreeCAD tree
 
     Returns:
         FreeCAD object with InfraAlignmentFeature proxy
 
     Example:
-        obj = make_infra_alignment("MainRoad", "Alignment")
-        obj = make_infra_alignment("BridgeAxis", "Structure")
+        obj = make_infra_alignment("MainRoad")
     """
     doc = App.ActiveDocument
     if not doc:
@@ -427,11 +400,6 @@ def make_infra_alignment(name="InfraAlignment", alignment_type="Alignment"):
 
     obj = doc.addObject("Part::FeaturePython", name)
     InfraAlignmentFeature(obj)
-    obj.AlignmentType = alignment_type
-    if alignment_type == InfraAlignmentFeature.TYPE_STRUCTURE:
-        from InfraAlignment.AlignmentStyle import STRUCTURE_COLOR
-        obj.LineColor = STRUCTURE_COLOR
-
     # every alignment gets its development space (s, z): where profiles are
     # drawn and intersections with objects are shown
     try:
@@ -442,6 +410,6 @@ def make_infra_alignment(name="InfraAlignment", alignment_type="Alignment"):
                                  "created: %s\n" % str(e))
 
     App.Console.PrintLog(
-        "[InfraAlignment] Created '%s' type='%s'\n" % (name, alignment_type)
+        "[InfraAlignment] Created '%s'\n" % name
     )
     return obj

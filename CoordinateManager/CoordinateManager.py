@@ -145,12 +145,7 @@ class CoordinateManager:
     def start_station(self):
         """Absolute start station from alignment properties (meters)."""
         obj = self._obj
-        if hasattr(obj, "AlignmentType"):
-            if obj.AlignmentType in ("Alignment", "Route"):  # "Route" = legacy
-                return float(getattr(obj, "StartStation", 0.0))
-            else:
-                return float(getattr(obj, "StationStart", 0.0))
-        return 0.0
+        return float(getattr(obj, "StartStation", 0.0))
 
     def station_label(self, s):
         """

@@ -35,7 +35,6 @@ Parametric axis object supporting two types:
 | Type      | Description |
 |-----------|-------------|
 | Route     | Main alignment with stationing (PK), offset alignments |
-| Structure | Structure axis tied to a parent Route (station, offset) |
 
 **Two creation modes:**
 - **Interactive** — click points in 3D view (LMB=add, RMB=finish)
