@@ -21,6 +21,7 @@
 import math
 
 from InfraSolids import Assembly as AS
+import InfraUnits as U
 
 MAX_PIECES = 3000
 EPS = 1e-6
@@ -120,5 +121,6 @@ def describe(layout):
         return "continuous"
     length, step = layout.get("length") or 0.0, layout.get("step") or 0.0
     if step <= EPS:
-        return "one piece" + (" %g m" % length if length > EPS else "")
-    return "%g m every %g m" % (length if length > EPS else step, step)
+        return "one piece" + (" " + U.fmt_dim(length, suffix=True) if length > EPS else "")
+    return "%s every %s" % (U.fmt_dim(length if length > EPS else step, suffix=True),
+                            U.fmt_dim(step, suffix=True))

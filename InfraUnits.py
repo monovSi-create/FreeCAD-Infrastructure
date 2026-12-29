@@ -88,6 +88,43 @@ def fmt_length(value_m, nd=3, doc=None, suffix=False):
     return text + (" " + length_unit(doc) if suffix else "")
 
 
+# DIMENSIONS of sections and constructions (offsets, widths, thicknesses,
+# blocks, template and sketch values) are shown in MILLIMETRES in a metric
+# document, as on drawings; stations, elevations, coordinates and the radii /
+# curve lengths of alignments stay in metres (the helpers above).
+
+def dim_factor(doc=None):
+    """Display value of a dimension = model value (metres) * factor."""
+    return M_TO_FT if is_imperial(doc) else 1000.0
+
+
+def dim_unit(doc=None):
+    return "ft" if is_imperial(doc) else "mm"
+
+
+def to_dim(value_m, doc=None):
+    return value_m * dim_factor(doc)
+
+
+def from_dim(value, doc=None):
+    return value / dim_factor(doc)
+
+
+def dim_decimals(doc=None):
+    return 3 if is_imperial(doc) else 1
+
+
+def fmt_dim(value_m, doc=None, suffix=False):
+    """A dimension (metres) as short text: mm without trailing zeros."""
+    if value_m is None:
+        return ""
+    v = round(value_m * dim_factor(doc), dim_decimals(doc))
+    text = "%.*f" % (dim_decimals(doc), v if v else 0.0)
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text + (" " + dim_unit(doc) if suffix else "")
+
+
 def station_unit(doc=None):
     """Length of one 'PK' in model metres: 100 m or 100 ft."""
     return 100.0 * (FT_TO_M if is_imperial(doc) else 1.0)

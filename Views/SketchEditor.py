@@ -21,6 +21,8 @@ from InfraSolids import Assembly as AS
 from InfraSolids import GraphEdit as GE
 from InfraSolids import Sketch as SK
 from InfraSolids import SketchTools as SKT
+from InfraSolids import DimUI as DU
+import InfraUnits as IU
 from Views.TemplateDesigner import _fill_color, _fmt
 
 _PX = 9.0
@@ -549,9 +551,11 @@ class SketchEditor(QtCore.QObject):
             return False
         if radius is None:
             radius, ok = QtWidgets.QInputDialog.getText(
-                self.d, _tr("Fillet"), _tr("Radius (number or parameter):"), text="0.2")
+                self.d, _tr("Fillet"), _tr("Radius, %s (number or parameter):") % DU.unit(),
+                text=IU.fmt_dim(0.2))
             if not ok:
                 return False
+            radius = self._stored(radius)
         text = str(radius).strip()
         try:
             value = float(text.replace(",", "."))
@@ -687,6 +691,23 @@ class SketchEditor(QtCore.QObject):
             self.d, _tr("On target"), _tr("Target:"), names, 0, False)
         return name if ok else None
 
+    # -- millimetres: the drawing is stored in metres, read and typed in mm --
+    def _show(self, value, kind=DU.LEN):
+        if value is None or value == "" or kind != DU.LEN:
+            return value
+        return DU.show(self.d.asm, value, kind)
+
+    def _stored(self, text, kind=DU.LEN):
+        """A typed text as the drawing keeps it: a number or an expression."""
+        text = str(text).strip()
+        try:
+            value = float(text.replace(",", "."))
+        except ValueError:
+            value = text
+        if not text or kind != DU.LEN:
+            return value
+        return DU.read(self.d.asm, value, kind)
+
     def set_value(self, cid, text, name=None):
         text = str(text).strip()
         try:
@@ -780,16 +801,19 @@ class SketchEditor(QtCore.QObject):
             if isinstance(value, float):
                 value = round(abs(value) if self._constraint(key[1])["type"] in
                               ("dist_n", "dist_z") else value, 4)
-            text = _fmt(value)
+            ctype = self._constraint(key[1])["type"]
+            text = _fmt(self._show(value, DU.kind_of_constraint(ctype)))
         else:
             current = dict((tuple(r), v) for _t, r, v in self.free_dimensions(self.shown))
-            text = "%g" % round(current.get(tuple(key[2]), 0.0), 3)
+            ctype = key[1]
+            text = IU.fmt_dim(current.get(tuple(key[2]), 0.0))
         self.close_editor()
         edit = _ValueEdit(self.d.canvas.viewport(), text)
         edit.move(pos.x() - edit.width() // 2, pos.y() - 12)
 
         def done(e=edit, k=key):
-            value = e.text()
+            con = self._constraint(k[1]) if k[0] == "c" else None
+            value = self._stored(e.text(), DU.kind_of_constraint(con["type"] if con else k[1]))
             e.close()
             self.editor = None
             QtCore.QTimer.singleShot(0, lambda: self.type_value(k, value))
@@ -1011,15 +1035,15 @@ class SketchEditor(QtCore.QObject):
         if self.tool == "line" and self.chain:
             _pid, n, z = self.snap(n, z, shift)
             path = [SK.point_xy(self.shown, self.chain[-1]), (n, z)]
-            self._set_readout("%.3f" % math.hypot(n - path[0][0], z - path[0][1]), (n, z))
+            self._set_readout(IU.fmt_dim(math.hypot(n - path[0][0], z - path[0][1])), (n, z))
         elif self.first is not None:
             _pid, fn, fz = self.first
             if self.tool == "rect":
                 path = [(fn, fz), (n, fz), (n, z), (fn, z), (fn, fz)]
-                self._set_readout("%.3f x %.3f" % (abs(n - fn), abs(z - fz)), (n, z))
+                self._set_readout("%s x %s" % (IU.fmt_dim(abs(n - fn)), IU.fmt_dim(abs(z - fz))), (n, z))
             else:
                 r = math.hypot(n - fn, z - fz)
-                self._set_readout("R %.3f" % r, (n, z))
+                self._set_readout("R %s" % IU.fmt_dim(r), (n, z))
                 path = [(fn + r * math.cos(k * math.pi / 36), fz + r * math.sin(k * math.pi / 36))
                         for k in range(73)]
         elif self.arc_of is not None:
@@ -1231,8 +1255,11 @@ class SketchEditor(QtCore.QObject):
                 value = c.get("value")
                 if c["type"] in ("dist_n", "dist_z") and isinstance(value, float):
                     value = abs(value)
-                text = PREFIX[c["type"]] + ("%g" % round(value, 4) if isinstance(value, float)
-                                            else str(value))
+                if DU.kind_of_constraint(c["type"]) == DU.LEN:
+                    value = IU.fmt_dim(value) if isinstance(value, float) else self._show(value)
+                elif isinstance(value, float):
+                    value = "%g" % round(value, 4)
+                text = PREFIX[c["type"]] + str(value)
                 if c.get("name"):
                     text = "%s: %s" % (c["name"], text)
                 offset = (0, -16)
@@ -1275,7 +1302,7 @@ class SketchEditor(QtCore.QObject):
 
         if self.dimensions:
             for ctype, refs, value in self.free_dimensions(sk):
-                text = ("R " if ctype == "radius" else "") + "%g" % round(value, 3)
+                text = ("R " if ctype == "radius" else "") + IU.fmt_dim(value)
                 offset = (0, -14)
                 if ctype == "distance":
                     p, q = SK.point_xy(sk, refs[0]), SK.point_xy(sk, refs[1])
@@ -1341,8 +1368,8 @@ class SketchEditor(QtCore.QObject):
                 if item[0] == "s":
                     a, b = (SK.point_xy(self.shown, p)
                             for p in self.segment_ids(item[1], item[2]))
-                    v.addWidget(QtWidgets.QLabel(_tr("Side: length %g") % round(
-                        math.hypot(b[0] - a[0], b[1] - a[1]), 3)))
+                    v.addWidget(QtWidgets.QLabel(_tr("Side: length %s") % IU.fmt_dim(
+                        math.hypot(b[0] - a[0], b[1] - a[1]), suffix=True)))
                 self._figure_form(v, item[1])
         elif items:
             v.addWidget(QtWidgets.QLabel(_tr("%d elements selected") % len(items)))
@@ -1379,14 +1406,14 @@ class SketchEditor(QtCore.QObject):
         def number(key):
             def fn(text):
                 try:
-                    self.set_point(pid, **{key: float(text.replace(",", "."))})
+                    self.set_point(pid, **{key: IU.from_dim(float(text.replace(",", ".")))})
                 except ValueError:
                     self.d.set_status(_tr("A number is expected."))
             return fn
         f.addRow(_tr("Name"), self._edit_line(p.get("name", ""),
                                               lambda t: self.set_point(pid, name=t)))
-        f.addRow("n", self._edit_line(p["n"], number("n")))
-        f.addRow("z", self._edit_line(p["z"], number("z")))
+        f.addRow("n, %s" % DU.unit(), self._edit_line(IU.fmt_dim(p["n"]), number("n")))
+        f.addRow("z, %s" % DU.unit(), self._edit_line(IU.fmt_dim(p["z"]), number("z")))
         f.addRow(_tr("fixed"), self._check(p.get("fixed"),
                                            lambda on: self.set_point(pid, fixed=on)))
 
@@ -1411,15 +1438,20 @@ class SketchEditor(QtCore.QObject):
         if fig["type"] == "circle":
             def radius(text):
                 try:
-                    self.set_figure(name, "radius", float(text.replace(",", ".")))
+                    self.set_figure(name, "radius", IU.from_dim(float(text.replace(",", "."))))
                 except ValueError:
                     self.d.set_status(_tr("A number is expected."))
-            f.addRow(_tr("Radius"), self._edit_line(fig["radius"], radius))
+            f.addRow(DU.label(_tr("Radius"), DU.LEN),
+                     self._edit_line(IU.fmt_dim(fig["radius"]), radius))
         place = QtWidgets.QGroupBox(_tr("Placement"))
         place.setToolTip(_tr("Numbers or expressions of the parameters"))
         g = QtWidgets.QFormLayout(place)
-        g.addRow(_tr("shift n"), self._edit_line(SK.prop(fig, "dn"), setter("dn")))
-        g.addRow(_tr("shift z"), self._edit_line(SK.prop(fig, "dz"), setter("dz")))
+        def placed(key):
+            return lambda text: self.set_figure(name, key, str(self._stored(text or "0")))
+        g.addRow(DU.label(_tr("shift n"), DU.LEN),
+                 self._edit_line(self._show(SK.prop(fig, "dn")), placed("dn")))
+        g.addRow(DU.label(_tr("shift z"), DU.LEN),
+                 self._edit_line(self._show(SK.prop(fig, "dz")), placed("dz")))
         g.addRow(_tr("rotation, deg"), self._edit_line(SK.prop(fig, "angle"), setter("angle")))
         g.addRow(_tr("mirror"), self._check(SK.prop(fig, "mirror"), setter("mirror")))
         v.addWidget(place)
@@ -1440,9 +1472,11 @@ class SketchEditor(QtCore.QObject):
                 0, lambda: self.set_value(cid, b.itemData(i))))
             f.addRow(_tr("Target"), box)
             return
-        value = self._edit_line(c.get("value"), lambda t: self.set_value(cid, t))
+        kind = DU.kind_of_constraint(c["type"])
+        value = self._edit_line(self._show(c.get("value"), kind),
+                                lambda t: self.set_value(cid, str(self._stored(t, kind))))
         value.setToolTip(_tr("A number or an expression of the parameters, e.g. width / 2"))
-        f.addRow(_tr("Value"), value)
+        f.addRow(DU.label(_tr("Value"), kind), value)
         name = self._edit_line(c.get("name", ""), lambda t: self.set_value(cid, c.get("value"), t))
         name.setToolTip(_tr("A named dimension is an input of the Drawing node"))
         f.addRow(_tr("Name"), name)
@@ -1451,9 +1485,9 @@ class SketchEditor(QtCore.QObject):
         box = QtWidgets.QGroupBox(_tr("Move / turn / copy"))
         f = QtWidgets.QFormLayout(box)
         spins = []
-        from Views.Widgets import NumberSpin
+        from Views.Widgets import NumberSpin, DimSpin
         for label in ("n", "z", "deg"):
-            s = NumberSpin()
+            s = NumberSpin() if label == "deg" else DimSpin()
             s.setDecimals(3)
             s.setRange(-1e5, 1e5)
             s.setValue(0.0)
@@ -1503,7 +1537,7 @@ class SketchEditor(QtCore.QObject):
                 continue
             text = _tr(CON_NAMES.get(c["type"], c["type"]))
             if "value" in c:
-                text += " = %s" % _fmt(c["value"])
+                text += " = %s" % _fmt(self._show(c["value"], DU.kind_of_constraint(c["type"])))
             if c.get("name"):
                 text = "%s: %s" % (c["name"], text)
             rows.append((text, c["id"], ("c", c["id"]) in self.sel))

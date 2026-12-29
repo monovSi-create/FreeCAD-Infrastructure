@@ -15,6 +15,7 @@
 # Delete / X key removes the selected vertex or figure.
 
 from InfraI18n import tr as _tr
+import InfraUnits as U
 import FreeCAD as App
 
 from PySide2 import QtWidgets, QtCore, QtGui
@@ -312,14 +313,14 @@ class SectionEditMode:
                 z0 = min(z, z1 - MIN_SIZE)
             self._owner.set_bounds_live((wl, wr, z0, z1))
             self.rebuild_overlay()
-            self._owner._status.setText(_tr("Left %.2f  Right %.2f  z %.2f .. %.2f") % (wl, wr, z0, z1))
+            self._owner._status.setText(_tr("Left %s  Right %s  z %.2f .. %.2f") % (U.fmt_dim(wl, suffix=True), U.fmt_dim(wr, suffix=True), z0, z1))
             return True
         if self._state == DRAG and self._sel[0] is not None:
             n, z = self._snap_drag(n, z)
             self._drag_figs = M.move_point(self._owner.figures(), self._sel[0], self._sel[1], n, z)
             self._owner.redraw(self._drag_figs)
             self.rebuild_overlay()
-            self._owner._status.setText(_tr("n=%.3f  z=%.3f") % (n, z))
+            self._owner._status.setText(_tr("n=%s  z=%.3f") % (U.fmt_dim(n, suffix=True), z))
             return True
         if self._state in (DRAWING, RECT):
             last = self._pts[-1] if (self._state == DRAWING and self._pts) else None

@@ -21,6 +21,7 @@
 # left tool panel (Edit mode), the graphics view, status bar.
 
 from InfraI18n import tr as _tr
+import InfraUnits as U
 from InfraI18n import combo as _combo
 import math
 import FreeCAD as App
@@ -850,7 +851,7 @@ class SectionView(QtWidgets.QWidget):
         n = scene_x
         z = -scene_y / self._spin_vexag.value()
         import InfraUnits as U
-        text = "  n: %s %s   z: %s %s" % (U.fmt_length(n), U.length_unit(), U.fmt_length(z), U.length_unit())
+        text = "  n: %s   z: %s %s" % (U.fmt_dim(n, suffix=True), U.fmt_length(z), U.length_unit())
         if self._alignment is not None:
             try:
                 from CoordinateManager.CoordinateManager import CoordinateManager
@@ -982,7 +983,7 @@ class SectionScene(QtWidgets.QGraphicsScene):
             ring.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations, True)
             ring.setPos(n, -z * e)
             ring.setZValue(16)
-            ring.setToolTip(_tr("%s  n=%.3f  z=%.3f") % (label, n, z))
+            ring.setToolTip(_tr("%s  n=%s  z=%.3f") % (label, U.fmt_dim(n, suffix=True), z))
             dot = self.addEllipse(-1.5, -1.5, 3.0, 3.0, QPen(Qt.NoPen), QBrush(COLOR_CUT))
             dot.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresTransformations, True)
             dot.setPos(n, -z * e)
@@ -1076,15 +1077,24 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
             k += 1
         return out
 
+    def _factors(self):
+        """(offsets, elevations): display value = metres * factor."""
+        import InfraUnits as U
+        return U.dim_factor(), U.length_factor()
+
+    def _units(self):
+        import InfraUnits as U
+        return U.dim_unit(), U.length_unit()
+
     def _grid_steps(self):
         """(major n, minor n or None, major z, minor z or None) in DISPLAY
         units - nice numbers chosen from the zoom."""
         import InfraUnits as U
         vex, sx, sy = self._geom()
-        k = U.length_factor()
-        mn = self._step_for(sx / k, 90.0) if sx > 0 else 10.0
+        kn, k = self._factors()
+        mn = self._step_for(sx / kn, 90.0) if sx > 0 else 10.0 * kn
         mz = self._step_for(sy / k, 50.0) if sy > 0 else 1.0
-        minn = mn / 5.0 if sx > 0 and mn / 5.0 * sx / k >= 14.0 else None
+        minn = mn / 5.0 if sx > 0 and mn / 5.0 * sx / kn >= 14.0 else None
         minz = mz / 5.0 if sy > 0 and mz / 5.0 * sy / k >= 12.0 else None
         return mn, minn, mz, minz
 
@@ -1094,7 +1104,7 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
         if sx <= 0 or sy <= 0 or vex <= 0:
             return
         import InfraUnits as U
-        k = U.length_factor()
+        kn, k = self._factors()
         top, bottom, left, right = rect.top(), rect.bottom(), rect.left(), rect.right()
         painter.save()
         if self.show_grid:
@@ -1105,8 +1115,8 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
                 if not step:
                     continue
                 painter.setPen(pen)
-                for v in self._multiples(left * k, right * k, step):
-                    x = v / k
+                for v in self._multiples(left * kn, right * kn, step):
+                    x = v / kn
                     painter.drawLine(QtCore.QPointF(x, top), QtCore.QPointF(x, bottom))
             z_lo, z_hi = -bottom / vex * k, -top / vex * k
             for step, pen in ((minz, minor), (mz, major)):
@@ -1133,14 +1143,14 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
         out = {"offsets": [], "elevations": [], "offset_step": None, "elevation_step": None}
         if sx <= 0 or sy <= 0 or vex <= 0:
             return out
-        k = U.length_factor()
+        kn, k = self._factors()
         vp = self.viewport()
         w, h = vp.width(), vp.height()
         mn, _a, mz, _b = self._grid_steps()
         out["offset_step"], out["elevation_step"] = mn, mz
         lo, hi = self.mapToScene(0, 0).x(), self.mapToScene(w, 0).x()
-        for v in self._multiples(lo * k, hi * k, mn):
-            out["offsets"].append((v, self.mapFromScene(QtCore.QPointF(v / k, 0)).x()))
+        for v in self._multiples(lo * kn, hi * kn, mn):
+            out["offsets"].append((v, self.mapFromScene(QtCore.QPointF(v / kn, 0)).x()))
         z_lo = -self.mapToScene(0, h).y() / vex * k
         z_hi = -self.mapToScene(0, 0).y() / vex * k
         for v in self._multiples(z_lo, z_hi, mz):
@@ -1182,7 +1192,7 @@ class SectionGraphicsView(QtWidgets.QGraphicsView):
                 tw = fm.horizontalAdvance(text)
                 p.drawText(int(x - tw / 2), fm.ascent() + 2, text)
                 p.drawText(int(x - tw / 2), h - th + fm.ascent() + 2, text)
-            unit = U.length_unit()
+            unit = self._units()[0]
             p.drawText(w - fm.horizontalAdvance(unit) - 4, fm.ascent() + 2, unit)
             top_off = th
         if self.show_elevation_labels and rv["elevation_step"] is not None:

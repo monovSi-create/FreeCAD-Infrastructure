@@ -166,7 +166,7 @@ def describe_point(world_pt, key=None, doc=None):
                 s, n, z = cm.world_to_station(world_pt)
                 import InfraUnits as U
                 return "%s  %s  n: %s  z: %s %s" % (
-                    obj.Label, cm.station_label(s), U.fmt_length(n, 2),
+                    obj.Label, cm.station_label(s), U.fmt_dim(n, suffix=True),
                     U.fmt_length(z), U.length_unit())
     except Exception:
         pass

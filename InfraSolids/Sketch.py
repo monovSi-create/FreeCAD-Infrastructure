@@ -1060,9 +1060,9 @@ def remove_boolean(sk, index):
 # The text is DATA: it is read with the parser only, nothing is ever executed,
 # so a template from somebody else cannot run code through it.
 
-def to_python(sk):
+def to_python(sk, unit="metres"):
     s = normalized(sk)
-    lines = ["# the drawing of the section: s = sketch (n to the right, z up, metres)"]
+    lines = ["# the drawing of the section: s = sketch (n to the right, z up, %s)" % unit]
 
     def call(fn, args, kw):
         parts = [repr(a) for a in args] + ["%s=%r" % (k, v) for k, v in kw]

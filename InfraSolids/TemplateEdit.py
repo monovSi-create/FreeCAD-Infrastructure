@@ -333,13 +333,17 @@ def param_spec(asm, name):
     """{"value", "min", "max", "desc"} of a parameter."""
     v = (asm.get("params") or {}).get(name)
     if isinstance(v, dict):
-        return {"value": v.get("value", 0.0), "min": v.get("min"),
-                "max": v.get("max"), "desc": v.get("desc", "")}
+        out = {"value": v.get("value", 0.0), "min": v.get("min"),
+               "max": v.get("max"), "desc": v.get("desc", "")}
+        if v.get("unit"):               # "mm" / "number" (what the designer shows)
+            out["unit"] = v["unit"]
+        return out
     return {"value": v, "min": None, "max": None, "desc": ""}
 
 
 def _store_spec(spec):
-    if spec.get("min") is None and spec.get("max") is None and not spec.get("desc"):
+    if spec.get("min") is None and spec.get("max") is None and not spec.get("desc") \
+            and not spec.get("unit"):
         return spec["value"]
     out = {"value": spec["value"]}
     for k in ("min", "max"):
@@ -347,6 +351,8 @@ def _store_spec(spec):
             out[k] = spec[k]
     if spec.get("desc"):
         out["desc"] = spec["desc"]
+    if spec.get("unit"):
+        out["unit"] = spec["unit"]
     return out
 
 
@@ -378,6 +384,23 @@ def set_param(asm, name, value=None, vmin=None, vmax=None, desc=None, keep=True)
         spec["desc"] = desc or ""
     if spec["min"] is not None and spec["max"] is not None and spec["min"] > spec["max"]:
         raise EditError("minimum of %s is above its maximum" % name)
+    a["params"][name] = _store_spec(spec)
+    return a
+
+
+def set_param_unit(asm, name, is_length, factor=1.0, used=True):
+    """Say what a parameter is: a length (shown in mm) or a plain number. An
+    UNUSED parameter keeps the number on screen (a count typed as 2 before it
+    was marked stays 2); a used one keeps its stored value."""
+    a = normalized(asm)
+    spec = param_spec(a, name)
+    was = spec.get("unit")
+    spec["unit"] = "mm" if is_length else "number"
+    if not used and was is not None and was != spec["unit"]:
+        k = 1.0 / factor if is_length else factor
+        for key in ("value", "min", "max"):
+            if isinstance(spec[key], (int, float)) and not isinstance(spec[key], bool):
+                spec[key] = float("%.10g" % (spec[key] * k))
     a["params"][name] = _store_spec(spec)
     return a
 

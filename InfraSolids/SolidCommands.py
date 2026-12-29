@@ -19,7 +19,7 @@ import FreeCADGui as Gui
 
 from PySide2 import QtWidgets, QtCore
 
-from Views.Widgets import NumberSpin, LengthSpin
+from Views.Widgets import NumberSpin, LengthSpin, DimSpin
 from InfraAlignment.InfraAlignmentFeature import is_alignment
 
 
@@ -38,6 +38,13 @@ def _spin(value, lo=-1e9, hi=1e9, decimals=3, suffix=" m"):
     sp.setDecimals(decimals)
     sp.setValue(value)
     sp.setSuffix(suffix)
+    return sp
+
+
+def _dim(value, lo=-1e9, hi=1e9):
+    sp = DimSpin()
+    sp.setRange(lo, hi)
+    sp.setValue(value)
     return sp
 
 
@@ -61,9 +68,9 @@ class _ExtrudeDialog(QtWidgets.QDialog):
         start = float(profile.ParentAxis.StartStation)
         total = float(profile.ParentAxis.TotalLength)
         self.station = _spin(start + 0.5 * total)
-        self.width = _spin(8.0, 0.001, 1e6)
-        self.height = _spin(1.0, 0.001, 1e6)
-        self.top = _spin(0.0)
+        self.width = _dim(8.0, 0.001, 1e6)
+        self.height = _dim(1.0, 0.001, 1e6)
+        self.top = _dim(0.0)
         if have_shape:
             form.addRow(_tr("Station of the section shape"), self.station)
         else:
@@ -148,7 +155,7 @@ class _ArrayDialog(QtWidgets.QDialog):
                 source.Label, path.Label,
                 _tr("profile: elevation follows") if is_profile
                 else _tr("alignment: plan only"))))
-        self.spacing = _spin(10.0, 0.01, 1e6)
+        self.spacing = _dim(10.0, 0.01, 1e6)
         self.frm = _spin(start)
         self.to = _spin(start + total)
         form.addRow(_tr("Spacing"), self.spacing)
@@ -395,11 +402,21 @@ class _TemplateSolidDialog(QtWidgets.QDialog):
     def _fill(self, _i=0):
         asm = self._ST.read_assembly(self.template())
         params = list((asm.get("params") or {}).keys())
+        from InfraSolids import DimUI as DU
+        kinds = DU.param_kinds(asm)
+        self._k = {n: DU.number(1.0, kinds[n]) for n in params}
         self.table.setRowCount(len(params))
         for r, name in enumerate(params):
             spec = self._TE.param_spec(asm, name)
-            for c, text in enumerate((name, str(spec["value"]), "")):
+            value = spec["value"]
+            if DU.is_number(value):
+                value = "%.10g" % (float(value) * self._k[name])
+            elif kinds[name] == DU.LEN:
+                value = DU.show(asm, value)
+            title = "%s, %s" % (name, DU.unit()) if kinds[name] == DU.LEN else name
+            for c, text in enumerate((title, str(value), "")):
                 it = QtWidgets.QTableWidgetItem(text)
+                it.setData(QtCore.Qt.UserRole, name)
                 if c < 2:
                     it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
                 self.table.setItem(r, c, it)
@@ -409,7 +426,8 @@ class _TemplateSolidDialog(QtWidgets.QDialog):
         for r in range(self.table.rowCount()):
             text = (self.table.item(r, 2).text() if self.table.item(r, 2) else "").strip()
             if text:
-                out[self.table.item(r, 0).text()] = float(text.replace(",", "."))
+                name = self.table.item(r, 0).data(QtCore.Qt.UserRole)
+                out[name] = float(text.replace(",", ".")) / self._k[name]
         return out
 
 

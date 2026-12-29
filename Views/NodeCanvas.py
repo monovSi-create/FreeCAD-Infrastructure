@@ -17,6 +17,7 @@ from PySide2.QtCore import Qt, QPointF, QRectF
 from PySide2.QtGui import QColor, QPen, QBrush, QPainterPath, QFont
 
 from InfraSolids import Graph as G
+from InfraSolids import DimUI as DU
 from InfraSolids import PyNode as PY
 from Views import NodeHelp as NH
 
@@ -241,9 +242,11 @@ class NodeView(QtWidgets.QGraphicsView):
             wired = {}
             for w in graph.get("wires", []):
                 wired.setdefault(w[2], set()).add(w[3])
+            known = DU.names(asm)
             for node in graph.get("nodes", []):
                 ins, outs = G.ports(asm, node, scope)
-                item = NodeItem(self, node, self._title(asm, node), self._subtitle(node),
+                shown = DU.shown_node(asm, scope, node, ins, wired.get(node["id"], set()), known)
+                item = NodeItem(self, shown, self._title(asm, node), self._subtitle(shown),
                                 ins, outs, wired.get(node["id"], set()), errors.get(node["id"]))
                 self._scene.addItem(item)
                 item.setSelected(node["id"] in selected)

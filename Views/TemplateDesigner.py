@@ -139,6 +139,16 @@ class _Input:
 
 
 class TemplateCanvas(SectionGraphicsView):
+    mm_template = False         # the node designer: dz is a dimension too
+
+    def _factors(self):
+        k_n, k_z = super()._factors()
+        return k_n, k_n if self.mm_template else k_z
+
+    def _units(self):
+        u_n, u_z = super()._units()
+        return u_n, u_n if self.mm_template else u_z
+
     def __init__(self, scene, designer):
         super().__init__(scene, designer)
         self._designer = designer

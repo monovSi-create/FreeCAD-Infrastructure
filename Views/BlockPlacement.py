@@ -126,8 +126,8 @@ class PlacementSession(QtCore.QObject):
 
     def _relabel(self):
         names = FIELDS[self.mode]
-        unit = U.length_unit()
         for i in range(3):
+            unit = U.dim_unit() if self._is_dim(i) else U.length_unit()
             tail = "" if (self.mode == INS.AXIS and i == 0) else " [%s]" % unit
             self.labels[i].setText(names[i] + tail)
         self.padlock.setEnabled(self.mode == INS.AXIS)
@@ -149,7 +149,13 @@ class PlacementSession(QtCore.QObject):
         if self.mode == INS.AXIS and i == 0:
             from InfraAlignment.AlignmentStyle import format_station
             return format_station("{pk}+{rest:05.2f}", v)
+        if self._is_dim(i):
+            return U.fmt_dim(v)
         return "%.3f" % U.to_display(v)
+
+    def _is_dim(self, i):
+        # the offset from the axis is a dimension, the rest are metres
+        return self.mode == INS.AXIS and i == 1
 
     def _show(self):
         for i, ed in enumerate(self.edits):
@@ -163,6 +169,8 @@ class PlacementSession(QtCore.QObject):
             return float(a or 0) * 100.0 + float(b or 0) if not t.startswith("-") else \
                 -(abs(float(a)) * 100.0 + float(b))
         v = float(t)
+        if self._is_dim(i):
+            return U.from_dim(v)
         return v if (self.mode == INS.AXIS and i == 0) else U.from_display(v)
 
     # -- what the views feed ------------------------------------------------------
